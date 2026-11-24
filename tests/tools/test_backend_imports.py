@@ -14,7 +14,8 @@ import pytest
 LOCAL = "domyn.agents.tools.builtin.backends.local"
 AUTO = "domyn.agents.tools.builtin.backends.auto"
 DOCKER = "domyn.agents.tools.builtin.backends.docker"
-BACKEND_MODULES = (LOCAL, AUTO, DOCKER)
+SSH = "domyn.agents.tools.builtin.backends.ssh"
+BACKEND_MODULES = (LOCAL, AUTO, DOCKER, SSH)
 
 
 def _run(code: str, allowed: str | None) -> subprocess.CompletedProcess[str]:
@@ -100,6 +101,8 @@ class TestEachAlone:
             # `AutoBackend` is a `DockerBackend`: it comes with Docker.
             ('["docker"]', {AUTO, DOCKER}),
             ('["local", "docker"]', {LOCAL, AUTO, DOCKER}),
+            # Without `local` too: only its browser runs on this machine, built when asked.
+            ('["ssh"]', {SSH}),
         ],
     )
     def test_only_what_is_allowed_imports(self, allowed: str, importable: set[str]) -> None:
@@ -145,8 +148,7 @@ class TestAWrongValue:
         assert "backends" in done.stderr
 
     def test_unset_is_every_backend(self) -> None:
-        code = "import domyn.agents.tools.builtin.backends.local, domyn.agents.tools.builtin.backends.auto"
-        _ok(code, None)
+        _ok(f"import {', '.join(BACKEND_MODULES)}", None)
 
 
 class TestTheCli:

@@ -4,7 +4,7 @@ No configuration can change these, from a file or from a database: the loader wr
 no environment variable, and ``${VAR}`` only reads one.
 
 * ``DOMYN_ALLOWED_BACKENDS``: the built-in command backends this process has, as a JSON list
-  of ``local`` and ``docker``; unset, both. A backend left out cannot be built and its
+  of ``local``, ``docker`` and ``ssh``; unset, all three. A backend left out cannot be built and its
   module cannot be imported. ``local`` also covers the file tools' bodies run in this
   process; ``auto`` is not a backend but a choice between the two, so it needs neither
   name. Our Docker container sets ``["local"]`` for the domyn running inside it.
@@ -41,7 +41,9 @@ class HostSettings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="DOMYN_", frozen=True)
 
-    allowed_backends: frozenset[Literal["local", "docker"]] = frozenset({"local", "docker"})
+    allowed_backends: frozenset[Literal["local", "docker", "ssh"]] = frozenset(
+        {"local", "docker", "ssh"}
+    )
     code_from_config: Literal["allow", "deny"] = "allow"
     user_agent: str = Field(default_factory=default_user_agent, pattern=USER_AGENT_PATTERN)
 

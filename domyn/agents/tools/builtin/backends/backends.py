@@ -18,13 +18,14 @@ from domyn.agents.tools.builtin.backends.base import (
     CommandBackend,
     refuse_if_disabled,
 )
-from domyn.agents.tools.builtin.backends.options import DockerBackendOptions
+from domyn.agents.tools.builtin.backends.options import DockerBackendOptions, SshBackendOptions
 from domyn.agents.tools.builtin.workspace import Workspace
 
 if TYPE_CHECKING:
     from domyn.agents.tools.builtin.backends.docker import DockerBackend
+    from domyn.agents.tools.builtin.backends.ssh import SshBackend
 
-BACKEND_NAMES: tuple[str, ...] = ("auto", "local", "docker")
+BACKEND_NAMES: tuple[str, ...] = ("auto", "local", "docker", "ssh")
 
 
 def build_backend(
@@ -35,6 +36,7 @@ def build_backend(
     allowed_env: Iterable[str] = (),
     state_dir: str | os.PathLike[str] | None = None,
     docker: DockerBackendOptions | None = None,
+    ssh: SshBackendOptions | None = None,
 ) -> CommandBackend:
     """Resolve a backend by name.
 
@@ -62,7 +64,7 @@ def build_backend(
             # A choice between the two, with one left: this machine, or the refusal below.
             # This is also a `domyn` the agent runs in our container, which has `local` only.
             name = "local"
-    if name in ("local", "docker"):
+    if name in ("local", "docker", "ssh"):
         refuse_if_disabled(name)
     if name == "local":
         from domyn.agents.tools.builtin.backends.local import this_machine
@@ -89,6 +91,10 @@ def build_backend(
         return DockerBackend(
             workspace, options=docker, allowed_env=allowed_env, state_dir=state_dir
         )
+    if name == "ssh":
+        from domyn.agents.tools.builtin.backends.ssh import SshBackend
+
+        return SshBackend(workspace, options=ssh, allowed_env=allowed_env)
     raise BackendUnavailableError(
         f"unknown command backend '{name}' (available: {', '.join(BACKEND_NAMES)}, git_bash on Windows). "
         "Refusing to fall back to running on this machine."
@@ -101,3 +107,9 @@ def is_docker_backend(backend: object) -> "TypeGuard[DockerBackend]":
     imported, nothing can be an instance of it."""
     module = sys.modules.get("domyn.agents.tools.builtin.backends.docker.backend")
     return module is not None and isinstance(backend, module.DockerBackend)
+
+
+def is_ssh_backend(backend: object) -> "TypeGuard[SshBackend]":
+    """Whether ``backend`` is an ``SshBackend``, as ``is_docker_backend`` asks it."""
+    module = sys.modules.get("domyn.agents.tools.builtin.backends.ssh.backend")
+    return module is not None and isinstance(backend, module.SshBackend)

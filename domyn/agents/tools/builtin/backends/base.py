@@ -38,8 +38,13 @@ parameter is safe, a required one is a breaking change.
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import PurePath
+from typing import TYPE_CHECKING
 
 from domyn.agents.tools.builtin.session import HOME_DIRNAME, StateFolders
+
+if TYPE_CHECKING:
+    from domyn.agents.tools.builtin.disk import Disk
+    from domyn.agents.tools.builtin.workspace import Workspace
 
 
 class BackendUnavailableError(RuntimeError):
@@ -60,7 +65,7 @@ class BackendUnavailableError(RuntimeError):
 
 
 def _disabled(name: str) -> str | None:
-    """Why the built-in backend ``name`` (``local``, ``docker``) cannot be used here, or
+    """Why the built-in backend ``name`` (``local``, ``docker``, ``ssh``) cannot be used here, or
     ``None``. Imported here, not with this module: the CLI imports the backends before it
     loads ``.env``, which may set the variable. Looked up on each call, so that a test
     replacing the settings is seen."""
@@ -179,6 +184,13 @@ class CommandBackend(ABC):
         appended to its result (the Docker backend names the hosts its proxy refused), or
         ``""``. Here so the shell tool asks any backend without knowing which it is."""
         return ""
+
+    def file_disk(self) -> "tuple[Workspace, Disk] | None":
+        """Where the file tools find the files when they are on another machine but the
+        bodies run in this process: that machine's workspace and the disk that reads it.
+        Asked after ``start``. ``None``, the default, for the files of this machine, or
+        of a ``tool_host``, where the bodies run beside the files."""
+        return None
 
     # Not abstract, and empty on purpose: a backend with nothing to set up —
     # the local one — should not have to write two empty methods to say so.
