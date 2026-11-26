@@ -842,7 +842,9 @@ def parse_sweep(output: str) -> dict[str, dict[str, Any]]:
         began, clock, touched = _as_int(started) or 0, _as_int(now) or 0, _as_int(mtime) or 0
         found[handle] = {
             # The exit file is written last, so it settles it whatever the pid
-            # says: a wrapper left a zombie by a PID 1 that does not reap.
+            # says: a wrapper left a zombie by a PID 1 that does not reap, or one
+            # still compacting the log once more after the command, under Git
+            # Bash for a few hundred milliseconds.
             "running": alive == "1" and exit_code == "-",
             "exit_code": None if exit_code == "-" else _as_int(exit_code),
             "killed": killed == "1",
