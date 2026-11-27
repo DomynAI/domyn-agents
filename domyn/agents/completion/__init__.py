@@ -49,6 +49,14 @@ from domyn.agents.completion.state import (
     read_submission,
 )
 from domyn.agents.completion.submit import submit_tool
+from domyn.agents.completion.verify import (
+    Command,
+    Outcome,
+    Plan,
+    Verification,
+    Verifier,
+    discover,
+)
 
 __all__ = [
     "CHECKLIST_NAME",
@@ -58,10 +66,16 @@ __all__ = [
     "LOOP_GUARD_NAME",
     "SUBMISSION_NAME",
     "TOOL_LEAK_GUARD_NAME",
+    "Command",
     "CompletionState",
+    "Outcome",
+    "Plan",
     "Submission",
     "SubmissionRefused",
+    "Verification",
+    "Verifier",
     "completion_gate",
+    "discover",
     "loop_guard",
     "read_submission",
     "submit_tool",

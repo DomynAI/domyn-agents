@@ -26,7 +26,16 @@ COMPLETION_DIR = ".domyn/completion"
 CHECKLIST_NAME = "checklist.md"
 SUBMISSION_NAME = "submission.json"
 
-_SKIP_DIRS = {".git", ".hg", ".svn", ".domyn", "__pycache__", ".venv", "node_modules", ".mypy_cache"}
+_SKIP_DIRS = {
+    ".git",
+    ".hg",
+    ".svn",
+    ".domyn",
+    "__pycache__",
+    ".venv",
+    "node_modules",
+    ".mypy_cache",
+}
 
 _MAX_FILES = 50_000
 """Above this, the folder is not the workspace the work happens in but a parent of it."""

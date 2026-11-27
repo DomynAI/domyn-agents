@@ -763,3 +763,27 @@ class TestTheSubmissionReport:
         state.submit("wrote answer.txt", "cat answer.txt -> done")
 
         assert run_headless.report_submission(workspace) == 0
+
+    def test_verify_needs_the_gate(self, tmp_path: Path) -> None:
+        result = _invoke("--model_name", "m", "--state-dir", str(tmp_path / "s"), "--verify", "x")
+        assert result.exit_code == 2
+        assert "--completion-gate" in result.output
+
+    def test_verify_mounts_the_submit_tool_with_a_verifier(
+        self, tmp_path: Path, started: dict[str, Any]
+    ) -> None:
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "test_it.py").write_text("def test_ok():\n    assert True\n")
+        result = _invoke(
+            "--model_name",
+            "m",
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--workspace",
+            str(tmp_path),
+            "--completion-gate",
+            "--verify",
+            "x",
+        )
+        assert result.exit_code == 3, result.output
+        assert "submit" in [tool.name for tool in started["agent"].tools]

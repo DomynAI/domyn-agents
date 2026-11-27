@@ -71,6 +71,7 @@ from domyn.agents.completion import (
     completion_gate as build_completion_gate,
     loop_guard as build_loop_guard,
     submit_tool,
+    Verifier,
 )
 from domyn.agents.interfaces.cli import Theme
 from domyn.agents.interfaces.cli.config import (
@@ -574,6 +575,17 @@ def run_headless_command(
         "--loop-guard",
         help="Stop the run when it repeats the same calls without making progress",
     ),
+    verify: bool = typer.Option(
+        False,
+        "--verify",
+        help=(
+            "Run the project's own build and tests before accepting a submission "
+            "(needs --completion-gate); the baseline is taken before the run starts"
+        ),
+    ),
+    verify_timeout: float = typer.Option(
+        600.0, "--verify-timeout", min=1.0, help="Seconds each verification command may take"
+    ),
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Show internal events (LLM, hooks, agent lifecycle)"
     ),
@@ -595,6 +607,8 @@ def run_headless_command(
             "--completion-gate checks the tree the work happens in, which here is /: "
             "start it in the project's folder or give --workspace."
         )
+    if verify and not completion_gate:
+        raise _fail("--verify checks a submission: it needs --completion-gate.")
     given_config: str | None = None
     standing: str | None = None
     if config is not None:
@@ -673,7 +687,12 @@ def run_headless_command(
         # After the config is loaded and before the session starts: the tool and the
         # hook are Python objects, which a configuration file cannot name.
         state = CompletionState(tree)
-        agent.tools.append(submit_tool(state))
+        verifier = Verifier(tree, timeout_s=verify_timeout) if verify else None
+        if verifier is not None:
+            # Before the session starts, so a suite that was already red is not
+            # reported as the run's doing.
+            verifier.capture_baseline()
+        agent.tools.append(submit_tool(state, verifier))
         agent.hooks.append(build_completion_gate(state))
     if loop_guard:
         agent.hooks.append(build_loop_guard())

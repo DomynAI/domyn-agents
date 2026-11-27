@@ -58,11 +58,7 @@ def completion_gate(
                 event_type=ExecutionEventType.USER_INPUT,
                 author=GATE_NAME,
                 content=[
-                    Part(
-                        text=unsubmitted_body(
-                            state.findings(), last=state.nudges >= max_nudges
-                        )
-                    )
+                    Part(text=unsubmitted_body(state.findings(), last=state.nudges >= max_nudges))
                 ],
             ),
         )

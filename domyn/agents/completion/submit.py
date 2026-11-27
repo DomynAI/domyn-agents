@@ -14,10 +14,16 @@ tool result the model reads and acts on, not an error that ends the turn.
 from typing import Any
 
 from domyn.agents.completion.state import COMPLETION_DIR, CompletionState, SubmissionRefused
+from domyn.agents.completion.verify import Verifier
 
 
-def submit_tool(state: CompletionState) -> Any:
-    """The ``submit`` tool, bound to one run's :class:`CompletionState`."""
+def submit_tool(state: CompletionState, verifier: Verifier | None = None) -> Any:
+    """The ``submit`` tool, bound to one run's :class:`CompletionState`.
+
+    With a *verifier*, the project's own build and tests run before the submission
+    is recorded: a submission the project disagrees with is refused, and the tail of
+    what the check printed is what the model is told.
+    """
 
     def submit(reason: str, evidence: str, checklist_satisfied: bool = True) -> str:
         """Hand in the work. This is how the run ends.
@@ -34,6 +40,10 @@ def submit_tool(state: CompletionState) -> Any:
             checklist_satisfied: False only when you know an item is unmet; the
                 submission is then recorded as incomplete rather than refused.
         """
+        if verifier is not None:
+            verification = verifier.verify()
+            if not verification.ok:
+                return f"Refused: independent verification: {verification.message()}. The run has not ended."
         try:
             submission = state.submit(reason, evidence, checklist_satisfied)
         except SubmissionRefused as exc:
