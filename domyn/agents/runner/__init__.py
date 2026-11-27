@@ -2572,6 +2572,8 @@ class Runner:
                             continue
                         if not event.is_partial:
                             # Final response - close agent and execute post-hooks before exiting
+                            continue_with: BaseEvent | None = None
+                            continue_requested_by: str | None = None
                             try:
                                 await agent_iterator.aclose()
                             finally:
@@ -2585,7 +2587,39 @@ class Runner:
                                     context = hook_exec.context
                                     if should_continue:
                                         should_continue = not hook_exec.break_execution
+                                    if hook_exec.continue_with is not None:
+                                        continue_with = hook_exec.continue_with
+                                        # The hook's own name: an agent hook's event
+                                        # carries it in the metadata, not in an action.
+                                        continue_requested_by = hook_exec.event.metadata.get(
+                                            "hook_name"
+                                        ) or (
+                                            hook_exec.event.action.name
+                                            if hook_exec.event.action
+                                            else None
+                                        )
                                     yield hook_exec.event
+
+                            # A hook that asked to continue re-enters the loop instead of
+                            # ending the turn: the same ending a sub-agent's AGENT_END
+                            # gets in `_return_to_parent`, for the root agent and for a
+                            # planner that answers and stops. `break_execution` wins,
+                            # and the cap is the runner's (`_continue_turn`).
+                            if continue_with is not None and should_continue:
+                                transition = _ParentTransition(context=context)
+                                async for continued in self._continue_turn(
+                                    state,
+                                    context,
+                                    continue_with,
+                                    continue_requested_by,
+                                    transition,
+                                ):
+                                    yield continued
+                                context = transition.context
+                                if transition.iterator is not None:
+                                    agent_iterator = transition.iterator
+                                    should_continue = transition.should_continue
+                                    continue
 
                             # Yield AGENT_END event and exit
                             event = BaseEvent(
