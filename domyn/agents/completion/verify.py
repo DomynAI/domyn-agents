@@ -31,6 +31,9 @@ TAIL_CHARS = 2000
 
 _MAKE_TARGETS = ("test", "check")
 
+_FAILURE_PREFIXES = ("FAILED ", "--- FAIL:", "FAIL: ", "✗ ", "not ok ")
+"""The lines the common runners print for one failing test. Enough to compare two runs."""
+
 
 @dataclass(frozen=True)
 class Command:
@@ -76,6 +79,25 @@ class Verification:
         if self.ok:
             return "; ".join(self.notes) if self.notes else "the project's own checks pass"
         return "; ".join(self.blocking)
+
+
+def failure_signatures(output: str) -> set[str]:
+    """The failing tests named in *output*, one signature per line.
+
+    Comparing names is what makes "already failing" mean something: a suite that
+    was red on one test and is red on that test and another has regressed, and a
+    suite that was red on one and is red on the same one has not. A runner that
+    names nothing gives an empty set, and then any failure is new.
+    """
+    found: set[str] = set()
+    for line in output.splitlines():
+        stripped = line.strip()
+        for prefix in _FAILURE_PREFIXES:
+            if stripped.startswith(prefix):
+                name = stripped[len(prefix) :]
+                found.add(name.split(" - ")[0].split(" (")[0].strip())
+                break
+    return found
 
 
 def _read_json(path: Path) -> dict:
@@ -189,6 +211,7 @@ class Verifier:
         self.tail_chars = tail_chars
         self.plan = discover(self.directory)
         self._baseline: bool | None = None
+        self._baseline_failures: set[str] = set()
 
     # -- running -----------------------------------------------------------
 
@@ -219,11 +242,21 @@ class Verifier:
         return Outcome(" ".join(command.argv), done.returncode == 0, output[-self.tail_chars :])
 
     def capture_baseline(self) -> bool | None:
-        """Run the tests before the work, so a red suite is not blamed on the run."""
+        """Run the tests before the work, so a red suite is not blamed on the run.
+
+        What is kept is not only whether the suite was red but which tests were:
+        a task that starts from a failing test — the usual shape of a repair task
+        — would otherwise be unverifiable, every failure being "pre-existing".
+        """
         if not self.plan.test:
             return None
-        self._baseline = all(self._run(command).ok for command in self.plan.test)
-        return self._baseline
+        ok = True
+        for command in self.plan.test:
+            outcome = self._run(command)
+            ok = ok and outcome.ok
+            self._baseline_failures |= failure_signatures(outcome.output)
+        self._baseline = ok
+        return ok
 
     def verify(self) -> Verification:
         """Run the plan now and say whether the work can be handed in."""
@@ -249,18 +282,20 @@ class Verifier:
             outcomes.append(outcome)
             if not outcome.ok:
                 tail = outcome.output.strip()[-600:]
-                if self._baseline is False:
+                new = failure_signatures(outcome.output) - self._baseline_failures
+                if self._baseline is False and not new:
                     return Verification(
                         ok=True,
                         notes=[
-                            f"the tests fail ({outcome.command}) and were already failing "
-                            f"before the run: {tail}"
+                            f"the tests fail ({outcome.command}) on the same tests as before "
+                            f"the run: {tail}"
                         ],
                         outcomes=outcomes,
                     )
+                named = ", ".join(sorted(new)[:5]) if new else "the suite"
                 return Verification(
                     ok=False,
-                    blocking=[f"the tests fail ({outcome.command}): {tail}"],
+                    blocking=[f"the tests fail ({outcome.command}) on {named}: {tail}"],
                     outcomes=outcomes,
                 )
         return Verification(ok=True, notes=["the project's own checks pass"], outcomes=outcomes)

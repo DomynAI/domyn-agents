@@ -94,7 +94,7 @@ class TestVerification:
         assert verifier.capture_baseline() is False
         verification = verifier.verify()
         assert verification.ok
-        assert "already failing" in verification.message()
+        assert "the same tests as before" in verification.message()
 
     def test_a_suite_that_regressed_blocks_even_with_a_baseline(self, tmp_path: Path) -> None:
         self._python_project(tmp_path, "def test_ok():\n    assert True\n")
@@ -102,6 +102,24 @@ class TestVerification:
         assert verifier.capture_baseline() is True
         (tmp_path / "tests" / "test_it.py").write_text("def test_ok():\n    assert False\n")
         assert not verifier.verify().ok
+
+    def test_a_new_failure_on_a_red_suite_blocks(self, tmp_path: Path) -> None:
+        self._python_project(tmp_path, "def test_one():\n    assert False\n")
+        verifier = Verifier(tmp_path)
+        verifier.capture_baseline()
+        (tmp_path / "tests" / "test_it.py").write_text(
+            "def test_one():\n    assert False\n\ndef test_two():\n    assert False\n"
+        )
+        verification = verifier.verify()
+        assert not verification.ok
+        assert "test_two" in verification.message()
+
+    def test_fixing_a_red_suite_is_a_pass(self, tmp_path: Path) -> None:
+        self._python_project(tmp_path, "def test_one():\n    assert False\n")
+        verifier = Verifier(tmp_path)
+        verifier.capture_baseline()
+        (tmp_path / "tests" / "test_it.py").write_text("def test_one():\n    assert True\n")
+        assert verifier.verify().ok
 
     def test_nothing_declared_is_reported_as_unchecked(self, tmp_path: Path) -> None:
         verification = Verifier(tmp_path).verify()
