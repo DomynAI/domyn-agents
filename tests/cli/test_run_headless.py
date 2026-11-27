@@ -636,7 +636,8 @@ class TestTheCompletionGate:
             "--completion-gate",
             "x",
         )
-        assert result.exit_code == 0, result.output
+        # The run ends unsubmitted, which is exit 3: the mounting is what is checked here.
+        assert result.exit_code == 3, result.output
         assert "submit" in [tool.name for tool in started["agent"].tools]
         assert "completion_gate" in [hook.name for hook in started["agent"].hooks]
 
@@ -676,7 +677,7 @@ class TestTheCompletionGate:
             "--completion-gate",
             "x",
         )
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 3, result.output
         written = yaml.safe_load((state / "config.yaml").read_text())
         instructions = written["agents"][0]["standing_instructions"]["source"]["agent"]
         assert "submit" in instructions
@@ -689,3 +690,76 @@ class TestTheCompletionGate:
         result = _invoke("--config", str(path), "--completion-gate", "x", endpoint=False)
         assert result.exit_code == 2
         assert "--config" in result.output
+
+
+class TestTheSubmissionReport:
+    """A gated run has two endings, and a scorer must be able to tell them apart."""
+
+    @pytest.fixture(autouse=True)
+    def _key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("RUN_HEADLESS_TEST_KEY", "sk-test")
+
+    def _gate_run(self, tmp_path: Path, **extra: Any) -> Any:
+        answer = {
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "done"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"completion_tokens": 1},
+        }
+        with respx.mock:
+            respx.post(f"{ENDPOINT}/chat/completions").mock(
+                return_value=httpx.Response(200, json=answer)
+            )
+            return _invoke(
+                "--model_name",
+                "m",
+                "--state-dir",
+                str(tmp_path / "s"),
+                "--workspace",
+                str(tmp_path),
+                "--completion-gate",
+                *extra,
+                "write it",
+            )
+
+    def test_an_unsubmitted_run_says_so_and_exits_three(self, tmp_path: Path) -> None:
+        result = self._gate_run(tmp_path)
+        assert result.exit_code == 3
+        assert "submitted: no" in result.output
+        assert "submission.json" in result.output
+
+    def test_a_run_without_the_gate_says_nothing_about_submitting(self, tmp_path: Path) -> None:
+        answer = {
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "done"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"completion_tokens": 1},
+        }
+        with respx.mock:
+            respx.post(f"{ENDPOINT}/chat/completions").mock(
+                return_value=httpx.Response(200, json=answer)
+            )
+            result = _invoke("--model_name", "m", "--state-dir", str(tmp_path / "s"), "write it")
+        assert result.exit_code == 0
+        assert "submitted" not in result.output
+
+    def test_a_submitted_run_says_yes_and_names_the_reason(self, tmp_path: Path) -> None:
+        from domyn.agents.completion import CompletionState
+
+        workspace = tmp_path / "work"
+        workspace.mkdir()
+        state = CompletionState(workspace)
+        (workspace / "answer.txt").write_text("done\n")
+        state.checklist_path.parent.mkdir(parents=True)
+        state.checklist_path.write_text("- [x] the file exists\n")
+        state.submit("wrote answer.txt", "cat answer.txt -> done")
+
+        assert run_headless.report_submission(workspace) == 0

@@ -65,7 +65,9 @@ from domyn.agents.cli.commands.run.command import (
     start_session,
 )
 from domyn.agents.completion import (
+    COMPLETION_DIR,
     CompletionState,
+    read_submission,
     completion_gate as build_completion_gate,
     loop_guard as build_loop_guard,
     submit_tool,
@@ -404,6 +406,27 @@ def _read_task(prompt: str | None, prompt_file: Path | None) -> str:
     return text
 
 
+EXIT_UNSUBMITTED = 3
+"""A gated run that ended without handing anything in. Distinct from 0 and from 2."""
+
+
+def report_submission(workspace: str | Path) -> int:
+    """Say whether the run handed something in, and give the exit code that says it too.
+
+    A gated run has two endings and a scorer has to be able to tell them apart
+    without reading the workspace: `submitted: yes` and 0, or `submitted: no` and
+    :data:`EXIT_UNSUBMITTED`.
+    """
+    submission = read_submission(workspace)
+    if submission is None:
+        typer.echo("submitted: no")
+        typer.echo(f"  nothing was handed in: no {COMPLETION_DIR}/submission.json in {workspace}")
+        return EXIT_UNSUBMITTED
+    typer.echo("submitted: yes")
+    typer.echo(f"  {len(submission.changed)} file(s) changed: {submission.reason}")
+    return 0
+
+
 def _read_instructions(
     instructions: Path | None, no_instructions: bool, *, completion_gate: bool = False
 ) -> str | None:
@@ -672,4 +695,6 @@ def run_headless_command(
             follow_ups_until=plan.follow_ups_until if plan is not None else None,
         )
     )
+    if completion_gate and exit_code == 0:
+        exit_code = report_submission(workspace)
     raise typer.Exit(exit_code)
