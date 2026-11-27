@@ -28,6 +28,9 @@ SUBMISSION_NAME = "submission.json"
 
 _SKIP_DIRS = {".git", ".hg", ".svn", ".domyn", "__pycache__", ".venv", "node_modules", ".mypy_cache"}
 
+_MAX_FILES = 50_000
+"""Above this, the folder is not the workspace the work happens in but a parent of it."""
+
 _OWN_PREFIX = ".domyn/"
 """The run's own bookkeeping. A checklist is paperwork, not work on the task."""
 
@@ -89,6 +92,11 @@ def _fingerprint(directory: Path) -> dict[str, tuple[int, int]]:
             except OSError:
                 continue
             seen[str(path.relative_to(directory))] = (stat.st_size, stat.st_mtime_ns)
+            if len(seen) > _MAX_FILES:
+                raise ValueError(
+                    f"{directory} holds more than {_MAX_FILES} files: give the completion "
+                    "state the folder the work happens in, not a parent of it"
+                )
     return seen
 
 

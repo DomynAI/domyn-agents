@@ -610,3 +610,82 @@ class TestTheRepl:
         )
         assert repl._prefs.auto_approve is True
         assert CliState.load().auto_approve is False
+
+
+class TestTheCompletionGate:
+    """`--completion-gate`: the run ends on a submission, not on a summary."""
+
+    def test_nothing_is_mounted_without_the_flag(
+        self, tmp_path: Path, started: dict[str, Any]
+    ) -> None:
+        assert _invoke("--model_name", "m", "--state-dir", str(tmp_path / "s"), "x").exit_code == 0
+        names = [tool.name for tool in started["agent"].tools]
+        assert "submit" not in names
+        assert [hook.name for hook in started["agent"].hooks] == []
+
+    def test_the_gate_mounts_the_tool_and_the_hook(
+        self, tmp_path: Path, started: dict[str, Any]
+    ) -> None:
+        result = _invoke(
+            "--model_name",
+            "m",
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--workspace",
+            str(tmp_path),
+            "--completion-gate",
+            "x",
+        )
+        assert result.exit_code == 0, result.output
+        assert "submit" in [tool.name for tool in started["agent"].tools]
+        assert "completion_gate" in [hook.name for hook in started["agent"].hooks]
+
+    def test_the_loop_guard_can_be_mounted_alone(
+        self, tmp_path: Path, started: dict[str, Any]
+    ) -> None:
+        result = _invoke(
+            "--model_name", "m", "--state-dir", str(tmp_path / "s"), "--loop-guard", "x"
+        )
+        assert result.exit_code == 0, result.output
+        assert [hook.name for hook in started["agent"].hooks] == ["loop_guard"]
+        assert "submit" not in [tool.name for tool in started["agent"].tools]
+
+    def test_the_gate_needs_a_tree_other_than_the_whole_machine(
+        self, tmp_path: Path, started: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Started in /, the tree it would judge is the whole machine.
+        monkeypatch.chdir("/")
+        result = _invoke(
+            "--model_name", "m", "--state-dir", str(tmp_path / "s"), "--completion-gate", "x"
+        )
+        assert result.exit_code == 2
+        assert "--workspace" in result.output
+        assert not started
+
+    def test_the_gated_instructions_ask_for_a_submission_not_a_summary(
+        self, tmp_path: Path, started: dict[str, Any]
+    ) -> None:
+        state = tmp_path / "s"
+        result = _invoke(
+            "--model_name",
+            "m",
+            "--state-dir",
+            str(state),
+            "--workspace",
+            str(tmp_path),
+            "--completion-gate",
+            "x",
+        )
+        assert result.exit_code == 0, result.output
+        written = yaml.safe_load((state / "config.yaml").read_text())
+        instructions = written["agents"][0]["standing_instructions"]["source"]["agent"]
+        assert "submit" in instructions
+        assert ".domyn/completion/checklist.md" in instructions
+        assert "Finish with a short summary" not in instructions
+
+    def test_the_gate_cannot_be_given_with_a_configuration_file(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(yaml.safe_dump(_config()))
+        result = _invoke("--config", str(path), "--completion-gate", "x", endpoint=False)
+        assert result.exit_code == 2
+        assert "--config" in result.output

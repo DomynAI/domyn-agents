@@ -64,6 +64,12 @@ from domyn.agents.cli.commands.run.command import (
     resolve_agent_from_file,
     start_session,
 )
+from domyn.agents.completion import (
+    CompletionState,
+    completion_gate as build_completion_gate,
+    loop_guard as build_loop_guard,
+    submit_tool,
+)
 from domyn.agents.interfaces.cli import Theme
 from domyn.agents.interfaces.cli.config import (
     CLI_DEFAULT_PROVIDER_NAME,
@@ -228,6 +234,40 @@ def time_plan(budget: float, started: float) -> TimePlan:
     return TimePlan(messages=messages, follow_ups_until=started + budget - 2 * reserve)
 
 
+COMPLETION_INSTRUCTIONS = """\
+# Working on your own
+
+You are working alone in a Linux environment, with a shell and file tools. The message you were
+given is a task to carry out, not a question to answer: nobody will read a plan or reply to a
+question, and the run ends when you submit.
+
+- **Do the work yourself.** Run the commands, write and edit the files, start the services. Do not
+  describe steps for someone else to follow, and do not offer to do something: do it.
+- **Do not ask questions.** When something is unclear, choose the most reasonable reading of the
+  request, act on it, and say in one line what you assumed.
+- **Get what you need.** Install missing tools and packages, create missing folders, and fix errors
+  you run into on the way rather than stopping at them.
+- **Follow the request exactly.** Use the file names, paths, function and command names, ports,
+  formats and output wording it asks for, as written.
+- **Check your work.** Before you finish, run what you built and confirm it does what was asked: the
+  program runs, the service answers, the output matches. If it does not, fix it and check again.
+  Take the expected values from the request, never from your own output: a check that can only
+  agree with your work proves nothing.
+- **Leave it working.** A server that has to keep running stays running when you finish; files go
+  where the request says they go.
+- **Keep the checklist.** Write `.domyn/completion/checklist.md` with one `- [ ]` line per
+  requirement in the request, and tick a line only when you have run the check that proves it.
+- **Hand it in with `submit`.** The run ends when `submit` is accepted and by nothing else. It is
+  refused while the tree is unchanged since the run started, while the checklist is missing or
+  empty, and while the reason or the evidence is empty: fix what it names and submit again.
+"""
+"""The standing instructions of a `domyn run-headless --completion-gate` session.
+
+The same as `DEFAULT_INSTRUCTIONS`, minus the ending it asks for. "Finish with a short summary"
+is exactly the ending the gate refuses: a run with nobody reading the summary ends on evidence
+and a checklist, or it does not end at all.
+"""
+
 DEFAULT_MAX_ITERATIONS = 1000
 BUILD_OPTIONS = {
     "base_url": "--model_url",
@@ -364,13 +404,15 @@ def _read_task(prompt: str | None, prompt_file: Path | None) -> str:
     return text
 
 
-def _read_instructions(instructions: Path | None, no_instructions: bool) -> str | None:
+def _read_instructions(
+    instructions: Path | None, no_instructions: bool, *, completion_gate: bool = False
+) -> str | None:
     if no_instructions:
         if instructions is not None:
             raise _fail("Give --instructions or --no-instructions, not both.")
         return None
     if instructions is None:
-        return DEFAULT_INSTRUCTIONS
+        return COMPLETION_INSTRUCTIONS if completion_gate else DEFAULT_INSTRUCTIONS
     try:
         return instructions.read_text("utf-8")
     except OSError as exc:
@@ -496,6 +538,19 @@ def run_headless_command(
             "(default: a new temporary folder). Never ~/.domyn."
         ),
     ),
+    completion_gate: bool = typer.Option(
+        False,
+        "--completion-gate",
+        help=(
+            "End the run on a submission instead of on a summary: the agent gets a submit "
+            "tool and is sent back to work while no submission exists (needs --workspace)"
+        ),
+    ),
+    loop_guard: bool = typer.Option(
+        False,
+        "--loop-guard",
+        help="Stop the run when it repeats the same calls without making progress",
+    ),
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Show internal events (LLM, hooks, agent lifecycle)"
     ),
@@ -508,9 +563,23 @@ def run_headless_command(
     """
     started = time.monotonic()
     task = _read_task(prompt, prompt_file)
+    # The folder commands start in and the work is judged in: --workspace, else where
+    # domyn was started (a container's WORKDIR).
+    start = str(Path.cwd())
+    tree = workspace if workspace is not None else start
+    if completion_gate and config is None and Path(tree).expanduser().resolve() == Path("/"):
+        raise _fail(
+            "--completion-gate checks the tree the work happens in, which here is /: "
+            "start it in the project's folder or give --workspace."
+        )
     given_config: str | None = None
     standing: str | None = None
     if config is not None:
+        if completion_gate:
+            raise _fail(
+                "--completion-gate mounts a tool and a hook on the agent the built-in "
+                "configuration builds: it cannot be given with --config."
+            )
         if given := _given(ctx, BUILD_OPTIONS):
             raise _fail(
                 f"{', '.join(given)} build the configuration, which --config gives: "
@@ -525,9 +594,10 @@ def run_headless_command(
             raise _fail(
                 "Give --model_url and --model_name, or --config to run a configuration file."
             )
-        standing = _read_instructions(instructions, no_instructions)
-        start = str(Path.cwd())
-        if standing is DEFAULT_INSTRUCTIONS and workspace is None:
+        standing = _read_instructions(
+            instructions, no_instructions, completion_gate=completion_gate
+        )
+        if standing in (DEFAULT_INSTRUCTIONS, COMPLETION_INSTRUCTIONS) and workspace is None:
             # Where a task's relative paths and "the current directory" lead: a container
             # starts in its WORKDIR (/app), and a model that guesses `/` writes there.
             standing += START_FOLDER_NOTE.format(folder=start)
@@ -560,7 +630,7 @@ def run_headless_command(
             reasoning_effort=None if reasoning_effort == NO_REASONING_EFFORT else reasoning_effort,
             max_iterations=max_iterations,
             instructions=standing,
-            workspace=workspace if workspace is not None else start,
+            workspace=tree,
             extra_roots=["/"] if workspace is None else [],
         )
         (folder / CONFIG_FILENAME).write_text(yaml.safe_dump(built, sort_keys=False), "utf-8")
@@ -576,6 +646,14 @@ def run_headless_command(
     agent, raw = resolved
     agent = configure_session_agent(agent, SessionOptions())
     plan = time_plan(time_budget, started) if time_budget is not None else None
+    if completion_gate:
+        # After the config is loaded and before the session starts: the tool and the
+        # hook are Python objects, which a configuration file cannot name.
+        state = CompletionState(tree)
+        agent.tools.append(submit_tool(state))
+        agent.hooks.append(build_completion_gate(state))
+    if loop_guard:
+        agent.hooks.append(build_loop_guard())
     exit_code = asyncio.run(
         start_session(
             agent,
