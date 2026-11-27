@@ -14,6 +14,9 @@ This package adds the missing ending:
   only ending a gated run has.
 * :func:`~domyn.agents.completion.gate.completion_gate` — the ``post_agent_call``
   hook that re-enters the loop, with the facts, while no submission exists.
+* :func:`~domyn.agents.completion.guards.loop_guard` and
+  :func:`~domyn.agents.completion.guards.tool_leak_guard` — the two failures that
+  cost a run for reasons that are not the model's.
 
 Nothing here is a core feature: the gate is a hook because the runner already
 lets a ``post_agent_call`` hook re-enter the loop (``HookResult.continue_with``),
@@ -30,6 +33,12 @@ Mount them together::
 """
 
 from domyn.agents.completion.gate import DEFAULT_MAX_NUDGES, GATE_NAME, completion_gate
+from domyn.agents.completion.guards import (
+    LOOP_GUARD_NAME,
+    TOOL_LEAK_GUARD_NAME,
+    loop_guard,
+    tool_leak_guard,
+)
 from domyn.agents.completion.state import (
     CHECKLIST_NAME,
     COMPLETION_DIR,
@@ -46,11 +55,15 @@ __all__ = [
     "COMPLETION_DIR",
     "DEFAULT_MAX_NUDGES",
     "GATE_NAME",
+    "LOOP_GUARD_NAME",
     "SUBMISSION_NAME",
+    "TOOL_LEAK_GUARD_NAME",
     "CompletionState",
     "Submission",
     "SubmissionRefused",
     "completion_gate",
+    "loop_guard",
     "read_submission",
     "submit_tool",
+    "tool_leak_guard",
 ]
