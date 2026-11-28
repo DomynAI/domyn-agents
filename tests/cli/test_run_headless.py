@@ -692,6 +692,68 @@ class TestTheCompletionGate:
         assert "--config" in result.output
 
 
+class TestTheGateWithTheRestOfTheSession:
+    """The session is faked, so nothing is submitted: these runs end with exit code 3."""
+
+    @pytest.fixture(autouse=True)
+    def _in_a_project(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        (tmp_path / "project").mkdir()
+        monkeypatch.chdir(tmp_path / "project")
+
+    def test_a_gated_run_ends_on_its_submission_with_no_review(
+        self, tmp_path: Path, started: dict[str, Any]
+    ) -> None:
+        result = _invoke(
+            "--model_name", "m", "--state-dir", str(tmp_path / "s"), "--completion-gate", "x"
+        )
+        assert result.exit_code == 3, result.output
+        assert list(started["follow_ups"]) == []
+
+    def test_review_turns_given_still_apply_with_the_gate(
+        self, tmp_path: Path, started: dict[str, Any]
+    ) -> None:
+        result = _invoke(
+            "--model_name",
+            "m",
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--completion-gate",
+            "--review-turns",
+            "1",
+            "x",
+        )
+        assert result.exit_code == 3, result.output
+        assert list(started["follow_ups"]) == [REVIEW_PROMPT]
+
+    def test_the_landing_message_asks_for_the_submission(
+        self, tmp_path: Path, started: dict[str, Any]
+    ) -> None:
+        result = _invoke(
+            "--model_name",
+            "m",
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--completion-gate",
+            "--time-budget",
+            "900",
+            "x",
+        )
+        assert result.exit_code == 3, result.output
+        assert started["timed_messages"][-1][1].endswith("then submit.")
+        # The gate's tools and hooks, and no second landing hook: the plan above is the one.
+        assert [hook.name for hook in started["agent"].hooks] == ["completion_gate"]
+
+    def test_the_gated_instructions_are_the_default_ones_with_another_ending(self) -> None:
+        from domyn.agents.cli.commands.run_headless.command import COMPLETION_INSTRUCTIONS
+
+        head = DEFAULT_INSTRUCTIONS[: DEFAULT_INSTRUCTIONS.index("- **Finish with a short")]
+        assert COMPLETION_INSTRUCTIONS.startswith(
+            head.replace("the session ends when you stop", "the run ends when you submit")
+        )
+        assert "Hand it in with `submit`" in COMPLETION_INSTRUCTIONS
+        assert "short summary" not in COMPLETION_INSTRUCTIONS
+
+
 class TestTheSubmissionReport:
     """A gated run has two endings, and a scorer must be able to tell them apart."""
 

@@ -69,6 +69,18 @@ Without `--config`, the session runs with the following.
 - **Time**: no limit of its own. `--time-budget <seconds>` tells the session how long it has, counted from its start, for a run that is stopped from outside when time is up (a benchmark's time limit, a CI job's): the agent is told at half time how much is left, and when the last 2/15 of the time begins (at least 45 seconds, at most 12 minutes) it is told to start nothing new and leave every file and service in place. The review turn is not started with less than twice that left. The session itself stops nothing: when the time runs out, whoever runs it does.
 - **Replies**: not streamed. Each reply arrives whole, and is waited for however long the model takes: a call is not cut while the model is still thinking, only when the server cannot be reached or the connection dies (see [LLM providers](../guides/llm-providers.md#provider-specific-options)). A `--config` file sets `stream` on its own agents.
 
+## Ending on a submission
+
+By default the session ends when the agent ends its turn, after the review turn. `--completion-gate` makes it end on a submission instead, for runs whose result is judged by someone else:
+
+- The agent gets a `submit` tool and standing instructions that ask for a checklist, `.domyn/completion/checklist.md`, with one line per requirement, ticked only once the check that proves it has run. `submit` is refused while the folder the work happens in is unchanged since the start, while the checklist is missing or empty, or without a reason and evidence; the agent is told why and goes on.
+- An agent that stops without submitting is sent back to work, with what the run found in the folder, a few times at most.
+- No review turn follows a submission (`--review-turns` given explicitly still applies), and with `--time-budget` the landing message asks for the submission.
+- The folder is the one commands start in: refused when that is `/`, so start the session in the project's folder or give `--workspace`.
+- At the end the session prints `submitted: yes` or `submitted: no`, and exits with 3 when nothing was submitted.
+
+`--verify` (with `--completion-gate`) runs the project's own build and tests before accepting a submission, found from its files (CI, `Makefile`, `package.json`, `pyproject.toml`, `CMakeLists.txt`…), and refuses one that breaks what passed before the run; `--verify-timeout` limits each command (600 seconds by default). `--loop-guard` stops a run that repeats the same calls without progress, and sends back a reply that wrote a tool call as text.
+
 ## Running a configuration of your own
 
 `--config <file>` runs a configuration file instead of the one built from the options above: the format of `~/.domyn/config.yaml`, or of any [YAML application](../guides/configuration.md). The file decides the model, the tools and where they run, the skills, the standing instructions and the limits, and is used as written.

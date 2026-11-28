@@ -67,11 +67,15 @@ from domyn.agents.cli.commands.run.command import (
 from domyn.agents.completion import (
     COMPLETION_DIR,
     CompletionState,
-    read_submission,
-    completion_gate as build_completion_gate,
-    loop_guard as build_loop_guard,
-    submit_tool,
     Verifier,
+    read_submission,
+    submit_tool,
+)
+from domyn.agents.completion import (
+    completion_gate as build_completion_gate,
+)
+from domyn.agents.completion import (
+    loop_guard as build_loop_guard,
 )
 from domyn.agents.interfaces.cli import Theme
 from domyn.agents.interfaces.cli.config import (
@@ -114,8 +118,9 @@ question, and the session ends when you stop.
   asked, through the interface the request names: the command, the program, the service, the
   library's real classes, on the real input. Read back the files you produced. Use the system's own
   interpreter and tools, as whoever checks it will. When a project has tests, run them before and
-  after your change, and leave the ones that passed passing. If a check fails, fix it and check
-  again.
+  after your change, and leave the ones that passed passing. Take the expected values from the
+  request and its inputs, never from your own output: a check that can only agree with your work
+  proves nothing. If a check fails, fix it and check again.
 - **Leave it working.** A server that has to keep running stays running when you finish; files go
   where the request says they go. Scratch files go in `/tmp`, not in the project.
 
@@ -210,13 +215,14 @@ class TimePlan:
     follow_ups_until: float
 
 
-def time_plan(budget: float, started: float) -> TimePlan:
+def time_plan(budget: float, started: float, *, ending: str = "end your turn") -> TimePlan:
     """The `TimePlan` of ``budget`` seconds counted from ``started`` (``time.monotonic()``).
 
     The reserve is codeaf's: 2/15 of the budget, at least 45 seconds and at most 12
     minutes. Whatever the harness running domyn does at the deadline (a benchmark kills
     the agent and grades what is on disk), work cut off mid-change is the worst
-    outcome, and the model cannot see the clock unless it is told."""
+    outcome, and the model cannot see the clock unless it is told. ``ending`` is how the
+    run ends, as the landing message names it: "submit" under ``--completion-gate``."""
     reserve = min(max(budget * LANDING_SHARE, LANDING_MIN_SECONDS), LANDING_MAX_SECONDS)
     reserve = min(reserve, budget / 2)
     total = _duration_words(budget)
@@ -231,45 +237,32 @@ def time_plan(budget: float, started: float) -> TimePlan:
         f"About {_duration_words(reserve)} remain before this session is stopped. Start "
         "nothing new. Make sure every file and service the task asks for is in place and "
         "working now, finish or undo what is half done, do now whatever the task asks for "
-        "at the end (a commit, a report), then end your turn.",
+        f"at the end (a commit, a report), then {ending}.",
     )
     messages = (half, landing) if half[0] < landing[0] else (landing,)
     return TimePlan(messages=messages, follow_ups_until=started + budget - 2 * reserve)
 
 
-COMPLETION_INSTRUCTIONS = """\
-# Working on your own
+_STOP_SECTION = "## When the work is done, stop"
+_SUMMARY_LINE = "- **Finish with a short summary**"
 
-You are working alone in a Linux environment, with a shell and file tools. The message you were
-given is a task to carry out, not a question to answer: nobody will read a plan or reply to a
-question, and the run ends when you submit.
-
-- **Do the work yourself.** Run the commands, write and edit the files, start the services. Do not
-  describe steps for someone else to follow, and do not offer to do something: do it.
-- **Do not ask questions.** When something is unclear, choose the most reasonable reading of the
-  request, act on it, and say in one line what you assumed.
-- **Get what you need.** Install missing tools and packages, create missing folders, and fix errors
-  you run into on the way rather than stopping at them.
-- **Follow the request exactly.** Use the file names, paths, function and command names, ports,
-  formats and output wording it asks for, as written.
-- **Check your work.** Before you finish, run what you built and confirm it does what was asked: the
-  program runs, the service answers, the output matches. If it does not, fix it and check again.
-  Take the expected values from the request, never from your own output: a check that can only
-  agree with your work proves nothing.
-- **Leave it working.** A server that has to keep running stays running when you finish; files go
-  where the request says they go.
+COMPLETION_INSTRUCTIONS = (
+    DEFAULT_INSTRUCTIONS[: DEFAULT_INSTRUCTIONS.index(_SUMMARY_LINE)].replace(
+        "and the session ends when you stop.", "and the run ends when you submit."
+    )
+    + """\
 - **Keep the checklist.** Write `.domyn/completion/checklist.md` with one `- [ ]` line per
   requirement in the request, and tick a line only when you have run the check that proves it.
 - **Hand it in with `submit`.** The run ends when `submit` is accepted and by nothing else. It is
   refused while the tree is unchanged since the run started, while the checklist is missing or
   empty, and while the reason or the evidence is empty: fix what it names and submit again.
 """
+)
 """The standing instructions of a `domyn run-headless --completion-gate` session.
 
-The same as `DEFAULT_INSTRUCTIONS`, minus the ending it asks for. "Finish with a short summary"
-is exactly the ending the gate refuses: a run with nobody reading the summary ends on evidence
-and a checklist, or it does not end at all.
-"""
+`DEFAULT_INSTRUCTIONS` up to its ending, which the gate replaces: "Finish with a short summary"
+is exactly the ending the gate refuses, so a run with nobody reading the summary ends on
+evidence and a checklist, or it does not end at all."""
 
 DEFAULT_MAX_ITERATIONS = 1000
 BUILD_OPTIONS = {
@@ -682,7 +675,16 @@ def run_headless_command(
         raise typer.Exit(1)
     agent, raw = resolved
     agent = configure_session_agent(agent, SessionOptions())
-    plan = time_plan(time_budget, started) if time_budget is not None else None
+    plan = (
+        time_plan(time_budget, started, ending="submit" if completion_gate else "end your turn")
+        if time_budget is not None
+        else None
+    )
+    if completion_gate and not _given(ctx, {"review_turns": "--review-turns"}):
+        # A submission is the run's end, as in codeaf: a review after it would be work on
+        # a tree already handed in. The gate itself asks for the checks, one per line of
+        # the checklist. Given explicitly, --review-turns still applies.
+        review_turns = 0
     if completion_gate:
         # After the config is loaded and before the session starts: the tool and the
         # hook are Python objects, which a configuration file cannot name.
@@ -715,5 +717,5 @@ def run_headless_command(
         )
     )
     if completion_gate and exit_code == 0:
-        exit_code = report_submission(workspace)
+        exit_code = report_submission(tree)
     raise typer.Exit(exit_code)
