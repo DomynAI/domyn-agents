@@ -383,6 +383,8 @@ class Repl:
         single_turn: bool = False,
         datetime_format: str = "%Y-%m-%dT%H:%M:%S [%A]",
         follow_ups: Sequence[str] = (),
+        timed_messages: Sequence[tuple[float, str]] = (),
+        follow_ups_until: float | None = None,
     ) -> None:
         """``auto_approve`` starts the session with auto-approve on whatever
         ``state.yaml`` says, without remembering it there: for a session nobody is at
@@ -391,7 +393,14 @@ class Repl:
         ``single_turn`` ends the session when the first turn ends, with no read of
         the input: the initial prompt is the whole conversation, save ``follow_ups``,
         sent in order as further user turns each time a turn ends, before the session
-        ends (`domyn run-headless`'s review turn)."""
+        ends (`domyn run-headless`'s review turn).
+
+        ``timed_messages`` are ``(time.monotonic() deadline, text)`` pairs: each text is
+        sent into the running turn as a user message once its time has come, at the
+        turn's next boundary, as a message typed mid-turn is (one that comes due
+        between turns goes into the next). ``follow_ups_until``, a ``time.monotonic()``
+        value, is when ``follow_ups`` stop being started: one due after it is dropped
+        and the session ends. Both are `domyn run-headless`'s time budget."""
         self._agent = agent
         # Tasks started in the background (the backend's container); held so they are
         # not collected while they run.
@@ -428,6 +437,8 @@ class Repl:
             self._prefs.auto_approve = True
         self._single_turn = single_turn
         self._follow_ups: deque[str] = deque(follow_ups)
+        self._timed_messages: deque[tuple[float, str]] = deque(sorted(timed_messages))
+        self._follow_ups_until = follow_ups_until
         if resumed is not None:
             self._state.resume_conversation(resumed)
         self._spinner = Spinner(console, theme)
@@ -659,7 +670,9 @@ class Repl:
                 if self._single_turn:
                     return 130
             if self._single_turn:
-                if self._follow_ups:
+                if self._follow_ups and (
+                    self._follow_ups_until is None or time.monotonic() < self._follow_ups_until
+                ):
                     pending_user_text = self._follow_ups.popleft()
                     continue
                 return 0
@@ -702,6 +715,7 @@ class Repl:
             await self._spinner.start()
         completed = False
         stopped = False
+        timed = asyncio.create_task(self._send_timed_messages()) if self._timed_messages else None
         try:
             await self._reload_if_changed()
             await self._drive(pending_event)
@@ -710,6 +724,10 @@ class Repl:
             stopped = True
             raise
         finally:
+            if timed is not None:
+                timed.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await timed
             # The reader first: it is the thing holding the terminal, and an
             # exception on its way out of _drive (Ctrl-C) passes through here too
             # and must not reach the handler in _loop with a live editor on screen.
@@ -770,6 +788,38 @@ class Repl:
             # in view while the next message is being typed, which is when it is
             # wanted. It stays quiet on its own when there is nothing to say.
             await self._render_context_indicator()
+
+    async def _send_timed_messages(self) -> None:
+        """Send each of ``timed_messages`` into the running turn when its time comes.
+
+        Pushed as a scheduled user message, so the model reads it at the turn's next
+        boundary, where the planner rebuilds its messages. One the runner did not take
+        (the turn was ending) stays first in line for the next turn."""
+        from domyn.agents.runner import PushTiming
+
+        while self._timed_messages:
+            at, text = self._timed_messages[0]
+            delay = at - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            try:
+                sent = await self._runner.push_parts(
+                    APPLICATION_NAME,
+                    self._state.conversation_id,
+                    [Part(text=text)],
+                    event_type=ExecutionEventType.USER_INPUT,
+                    timing=PushTiming.SCHEDULED,
+                )
+            except Exception as exc:
+                get_logger().warning(f"could not send a timed message: {type(exc).__name__}")
+                get_logger().debug(f"timed message detail: {exc}")
+                return
+            if not sent.delivered:
+                # No turn registered yet, or this one is ending: try again shortly,
+                # and the next turn picks it up if this one does not.
+                await asyncio.sleep(0.1)
+                continue
+            self._timed_messages.popleft()
 
     def _drop_waiting(self) -> None:
         """Forget every message and command still waiting on the stopped turn, and say so."""

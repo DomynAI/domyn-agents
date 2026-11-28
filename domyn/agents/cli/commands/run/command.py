@@ -244,10 +244,13 @@ async def start_session(
     single_turn: bool = False,
     steering: bool = True,
     follow_ups: Sequence[str] = (),
+    timed_messages: Sequence[tuple[float, str]] = (),
+    follow_ups_until: float | None = None,
 ) -> int:
     """Print the status line, then hand over to the REPL.
 
-    ``auto_approve``, ``single_turn``, ``steering`` and ``follow_ups`` go to the `Repl` as they are:
+    ``auto_approve``, ``single_turn``, ``steering``, ``follow_ups``, ``timed_messages`` and
+    ``follow_ups_until`` go to the `Repl` as they are:
     `domyn run-headless` turns the first two on and the third off.
 
     Skills and standing instructions are already on the agent (attached by the
@@ -341,6 +344,8 @@ async def start_session(
         auto_approve=auto_approve,
         single_turn=single_turn,
         follow_ups=follow_ups,
+        timed_messages=timed_messages,
+        follow_ups_until=follow_ups_until,
     )
     if resumed is not None:
         conversations.render_history(console, theme, resumed, verbose=verbose)
