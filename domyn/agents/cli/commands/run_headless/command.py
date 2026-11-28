@@ -168,8 +168,10 @@ that you changed nothing the task did not ask for (with `git status` in a reposi
 Fix whatever falls short and run its check again. Do not start work that is not on the list.
 The review checks the work; it does not widen it. Do not take an irreversible step here that the
 work did not take (rewriting history, deleting or regenerating data), and do not undo a choice
-the work made unless a check shows it wrong. Remove scratch files you left in the project. End with what this review changed, or "No changes"
-if everything already held.
+the work made unless a check shows it wrong. Remove scratch files you left in the project. If the
+task asks for a last step (a commit, a report) and this review changed anything, take that step
+again, so the fix is in what gets graded. End with what this review changed, or "No changes" if
+everything already held.
 """
 """What `domyn run-headless` sends as a user turn when the agent ends its turn on the task.
 

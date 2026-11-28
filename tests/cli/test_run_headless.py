@@ -849,3 +849,10 @@ class TestTheSubmissionReport:
         )
         assert result.exit_code == 3, result.output
         assert "submit" in [tool.name for tool in started["agent"].tools]
+
+
+class TestTheReviewKeepsTheFixGraded:
+    def test_a_fix_after_the_last_step_takes_that_step_again(self) -> None:
+        # DeepSWE grades base..HEAD: a fix the review leaves uncommitted is lost.
+        assert "a commit" in REVIEW_PROMPT
+        assert "take that step\nagain" in REVIEW_PROMPT
