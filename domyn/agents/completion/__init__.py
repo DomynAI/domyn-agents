@@ -45,7 +45,7 @@ from domyn.agents.completion.state import (
     SUBMISSION_NAME,
     CompletionState,
     Submission,
-    SubmissionRefused,
+    SubmissionRefusedError,
     read_submission,
 )
 from domyn.agents.completion.submit import submit_tool
@@ -71,7 +71,7 @@ __all__ = [
     "Outcome",
     "Plan",
     "Submission",
-    "SubmissionRefused",
+    "SubmissionRefusedError",
     "Verification",
     "Verifier",
     "completion_gate",

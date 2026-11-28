@@ -113,10 +113,7 @@ def _has_make_target(directory: Path, target: str) -> bool:
         text = (directory / "Makefile").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
-    for line in text.splitlines():
-        if line.startswith(f"{target}:"):
-            return True
-    return False
+    return any(line.startswith(f"{target}:") for line in text.splitlines())
 
 
 def _python_plan(directory: Path) -> Plan | None:

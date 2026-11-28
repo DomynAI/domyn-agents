@@ -13,7 +13,7 @@ tool result the model reads and acts on, not an error that ends the turn.
 
 from typing import Any
 
-from domyn.agents.completion.state import COMPLETION_DIR, CompletionState, SubmissionRefused
+from domyn.agents.completion.state import COMPLETION_DIR, CompletionState, SubmissionRefusedError
 from domyn.agents.completion.verify import Verifier
 
 
@@ -46,7 +46,7 @@ def submit_tool(state: CompletionState, verifier: Verifier | None = None) -> Any
                 return f"Refused: independent verification: {verification.message()}. The run has not ended."
         try:
             submission = state.submit(reason, evidence, checklist_satisfied)
-        except SubmissionRefused as exc:
+        except SubmissionRefusedError as exc:
             return f"Refused: {exc}. The run has not ended."
         changed = ", ".join(submission.changed[:5]) or "no files"
         more = "" if len(submission.changed) <= 5 else f" and {len(submission.changed) - 5} more"

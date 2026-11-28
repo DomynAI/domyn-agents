@@ -9,7 +9,7 @@ import pytest
 from domyn.agents.completion import (
     COMPLETION_DIR,
     CompletionState,
-    SubmissionRefused,
+    SubmissionRefusedError,
     read_submission,
 )
 
@@ -21,8 +21,17 @@ def _git(directory: Path, *args: str) -> None:
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     _git(tmp_path, "init")
-    _git(tmp_path, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit",
-         "--allow-empty", "-m", "start")
+    _git(
+        tmp_path,
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "user.name=t",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "start",
+    )
     return tmp_path
 
 
@@ -108,7 +117,7 @@ def test_submit_refuses_an_empty_reason_or_evidence(
     (repo / "answer.txt").write_text("done\n")
     state.checklist_path.parent.mkdir(parents=True)
     state.checklist_path.write_text("- [x] done\n")
-    with pytest.raises(SubmissionRefused, match=expected):
+    with pytest.raises(SubmissionRefusedError, match=expected):
         state.submit(reason, evidence)
 
 
@@ -117,7 +126,7 @@ def test_submit_refuses_while_the_checklist_has_open_items(repo: Path) -> None:
     (repo / "answer.txt").write_text("done\n")
     state.checklist_path.parent.mkdir(parents=True)
     state.checklist_path.write_text("- [x] one\n- [ ] two\n")
-    with pytest.raises(SubmissionRefused, match="unchecked"):
+    with pytest.raises(SubmissionRefusedError, match="unchecked"):
         state.submit("wrote it", "cat answer.txt")
     assert not state.submitted
 

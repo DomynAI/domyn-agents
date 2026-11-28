@@ -44,7 +44,7 @@ _OWN_PREFIX = ".domyn/"
 """The run's own bookkeeping. A checklist is paperwork, not work on the task."""
 
 
-class SubmissionRefused(Exception):
+class SubmissionRefusedError(Exception):
     """The submission does not meet the conditions, and the message says which."""
 
 
@@ -223,20 +223,20 @@ class CompletionState:
         """Record the submission, or refuse it with the reason why.
 
         Raises:
-            SubmissionRefused: the run has nothing to hand in.
+            SubmissionRefusedError: the run has nothing to hand in.
         """
         if not reason.strip():
-            raise SubmissionRefused("the reason is empty: say what was done, in one line")
+            raise SubmissionRefusedError("the reason is empty: say what was done, in one line")
         if not evidence.strip():
-            raise SubmissionRefused(
+            raise SubmissionRefusedError(
                 "the evidence is empty: name the command you ran and what it printed"
             )
         missing = self.findings()
         if missing:
-            raise SubmissionRefused("; ".join(missing))
+            raise SubmissionRefusedError("; ".join(missing))
         unchecked = self.unchecked_items()
         if unchecked and checklist_satisfied:
-            raise SubmissionRefused(
+            raise SubmissionRefusedError(
                 "the checklist still has unchecked items: " + "; ".join(unchecked[:5])
             )
         submission = Submission(

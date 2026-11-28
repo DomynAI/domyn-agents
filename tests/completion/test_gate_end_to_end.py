@@ -32,7 +32,9 @@ def _answer(text: str = "done") -> dict[str, Any]:
     }
 
 
-async def _run(tmp_path: Path, *, gate: bool, answer: dict[str, Any] | None = None) -> list[BaseEvent]:
+async def _run(
+    tmp_path: Path, *, gate: bool, answer: dict[str, Any] | None = None
+) -> list[BaseEvent]:
     workspace = tmp_path / "work"
     workspace.mkdir()
     path = tmp_path / "config.yaml"

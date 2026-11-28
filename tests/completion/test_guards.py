@@ -86,7 +86,7 @@ async def test_a_non_tool_event_is_ignored() -> None:
 
 @pytest.mark.asyncio
 async def test_a_leaked_tool_call_is_corrected() -> None:
-    leaked = _text('I will read the file now <｜DSML｜tool_calls> {"name": "read_file"}')
+    leaked = _text('I will read the file now <\uff5cDSML\uff5ctool_calls> {"name": "read_file"}')
     result = (await _run(tool_leak_guard(), context=_context([leaked])))[0]
     assert result.continue_with is not None
     text = " ".join(part.text or "" for part in result.continue_with.content)

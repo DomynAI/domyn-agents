@@ -29,7 +29,7 @@ _LEAK_PATTERNS = tuple(
     re.compile(pattern)
     for pattern in (
         r"<\|?\s*DSML\s*\|?>",  # DeepSeek's own tool-call markup
-        r"｜DSML｜",
+        "\uff5cDSML\uff5c",  # the same, with the full-width bars DeepSeek writes
         r"<\|?python_tag\|?>",
         r"<function_calls>",
         r"<antml:invoke",

@@ -12,8 +12,19 @@ from domyn.agents.completion import CompletionState, submit_tool
 def state(tmp_path: Path) -> CompletionState:
     subprocess.run(["git", "-C", str(tmp_path), "init"], check=True, capture_output=True)
     subprocess.run(
-        ["git", "-C", str(tmp_path), "-c", "user.email=t@example.com", "-c", "user.name=t",
-         "commit", "--allow-empty", "-m", "start"],
+        [
+            "git",
+            "-C",
+            str(tmp_path),
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=t",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "start",
+        ],
         check=True,
         capture_output=True,
     )
