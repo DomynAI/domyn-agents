@@ -133,6 +133,11 @@ calls tuned a hook already ten times inside its limit, and the trial timed out; 
 work is done, stop" lines the same task took half the calls and time, and passed. "Each one shown by
 a check you ran" is what keeps that rule from ending work on an impression."""
 
+START_FOLDER_NOTE = (
+    "\nYou start in `{folder}`: commands run there, and relative paths are read from there.\n"
+)
+"""Added to `DEFAULT_INSTRUCTIONS` with the folder `domyn run-headless` was started in."""
+
 LANDING_SHARE = 2 / 15
 """The share of ``--time-budget`` kept at its end for landing the work, within
 `LANDING_MIN_SECONDS` and `LANDING_MAX_SECONDS`."""
@@ -225,6 +230,7 @@ def run_headless_config(
     compaction_max_tokens: int | None = DEFAULT_COMPACTION_MAX_TOKENS,
     instructions: str | None,
     workspace: str,
+    extra_roots: list[str] | None = None,
 ) -> dict[str, Any]:
     """The ``config.yaml`` of a `domyn run-headless` session.
 
@@ -297,6 +303,7 @@ def run_headless_config(
                 "name": CLI_DEFAULT_TOOL_BUNDLE_NAME,
                 "bundles": ["files", "shell"],
                 "workspace": workspace,
+                "extra_roots": list(extra_roots or []),
                 # Commands run where domyn runs: a harness's sandbox is the machine
                 # or container it was started in.
                 "backend": "local",
@@ -445,10 +452,14 @@ def run_headless_command(
             "and when the time to land the work begins (default: no limit)"
         ),
     ),
-    workspace: str = typer.Option(
-        "/",
+    workspace: str | None = typer.Option(
+        None,
         "--workspace",
-        help="The folder the file tools may read and write under (default: the whole machine)",
+        help=(
+            "The only folder the file tools may read and write under, where commands run "
+            "(default: commands start in the current folder, the file tools reach the whole "
+            "machine)"
+        ),
     ),
     state_dir: Path | None = typer.Option(
         None,
@@ -488,6 +499,11 @@ def run_headless_command(
                 "Give --model_url and --model_name, or --config to run a configuration file."
             )
         standing = _read_instructions(instructions, no_instructions)
+        start = str(Path.cwd())
+        if standing is DEFAULT_INSTRUCTIONS and workspace is None:
+            # Where a task's relative paths and "the current directory" lead: a container
+            # starts in its WORKDIR (/app), and a model that guesses `/` writes there.
+            standing += START_FOLDER_NOTE.format(folder=start)
         if api_key_env is not None and not os.environ.get(api_key_env):
             raise _fail(f"--api-key-env names {api_key_env}, which is not set.")
         # Startup put ~/.domyn/credentials in the environment, before any option was
@@ -518,7 +534,8 @@ def run_headless_command(
             reasoning_effort=None if reasoning_effort == NO_REASONING_EFFORT else reasoning_effort,
             max_iterations=max_iterations,
             instructions=standing,
-            workspace=workspace,
+            workspace=workspace if workspace is not None else start,
+            extra_roots=["/"] if workspace is None else [],
         )
         (folder / CONFIG_FILENAME).write_text(yaml.safe_dump(built, sort_keys=False), "utf-8")
     # The folder plays ~/.domyn from here on: approvals, state.yaml, conversations.db and

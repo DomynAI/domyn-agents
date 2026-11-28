@@ -1045,8 +1045,8 @@ def config_paths(config: dict[str, Any]) -> list[tuple[str, Any]]:
     """Every value in ``config`` that names a file or folder, with where it is.
 
     The places the loader reads a path from: the ``local_dir`` skills and instructions
-    of every agent, the code of ``tools`` and ``hooks``, a tool bundle's workspace and
-    browser, an OAuth provider's token store, a memory file, written or only read,
+    of every agent, the code of ``tools`` and ``hooks``, a tool bundle's workspace, extra
+    roots and browser, an OAuth provider's token store, a memory file, written or only read,
     other than the global memory (`is_global_memory`: the user's own, wherever the
     project runs). A browser
     ``binary`` without a ``/`` is a program looked up on ``PATH``, not a path.
@@ -1080,6 +1080,9 @@ def config_paths(config: dict[str, Any]) -> list[tuple[str, Any]]:
         name = bundle.get("name")
         if bundle.get("workspace"):
             found.append((f"tool bundle {name!r} workspace", bundle["workspace"]))
+        extra_roots = bundle.get("extra_roots")
+        for root in extra_roots if isinstance(extra_roots, list) else []:
+            found.append((f"tool bundle {name!r} extra_roots", root))
         browser = bundle.get("browser")
         if isinstance(browser, dict):
             if browser.get("executable_path"):

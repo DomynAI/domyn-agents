@@ -230,6 +230,11 @@ class BuiltinBundleConfig(BaseModel):
     name: str
     bundles: list[str] = PydanticField(default_factory=lambda: list(DEFAULT_BUNDLES))
     workspace: str | None = None
+    extra_roots: list[str] = PydanticField(default_factory=list)
+    """Folders the file tools may reach besides ``workspace``, which stays where
+    commands run and relative paths start (`Workspace.extra_roots`). `domyn
+    run-headless` gives ``/`` here: the whole machine within reach, the folder it was
+    started in as the place to start from."""
     backend: str = "auto"
     """Where ``run_command`` runs: ``auto`` (a Docker container when Docker can be
     used, else this machine, with a warning), ``docker`` (a container, or refuse to
@@ -270,7 +275,7 @@ class BuiltinBundleConfig(BaseModel):
         ``llm_provider`` is the provider of the agent the bundle is built for,
         which decides whether ``files`` comes with ``read_image`` (see `bundle`).
         """
-        space = Workspace.at(self.workspace, also=list(extra_roots))
+        space = Workspace.at(self.workspace, also=[*self.extra_roots, *extra_roots])
         backend = build_backend(
             self.backend,
             space,
