@@ -21,6 +21,9 @@ What differs from an interactive session, because nobody answers:
 * **Auto-approve is on** for every tool call. The hardline rules still apply.
 * **One turn.** The task is the only message; the session ends when the agent ends
   its turn, without reading the input.
+* **A clock, when given one** (``--time-budget``, seconds from the start): the agent is
+  told at half time how much is left, and when the time kept for landing the work begins
+  (`time_plan`) to start nothing new and leave the work in place.
 * **Standing instructions** say so (`DEFAULT_INSTRUCTIONS`): work alone, do the work,
   do not ask. Given inline, so no file is needed; ``--instructions`` replaces them.
 * **No step cap** to speak of (``--max-iterations``, 1000 by default against the
@@ -43,6 +46,8 @@ import os
 import shlex
 import sys
 import tempfile
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -127,6 +132,59 @@ reference solution. Without a stop rule the model went on past done: on ``git-mu
 calls tuned a hook already ten times inside its limit, and the trial timed out; with the "When the
 work is done, stop" lines the same task took half the calls and time, and passed. "Each one shown by
 a check you ran" is what keeps that rule from ending work on an impression."""
+
+LANDING_SHARE = 2 / 15
+"""The share of ``--time-budget`` kept at its end for landing the work, within
+`LANDING_MIN_SECONDS` and `LANDING_MAX_SECONDS`."""
+LANDING_MIN_SECONDS = 45.0
+LANDING_MAX_SECONDS = 720.0
+
+
+def _duration_words(seconds: float) -> str:
+    """``seconds`` as a person says it: "40 seconds", "1 minute", "12 minutes"."""
+    if seconds < 90:
+        return f"{round(seconds)} seconds"
+    minutes = round(seconds / 60)
+    return f"{minutes} minute{'s' if minutes != 1 else ''}"
+
+
+@dataclass(frozen=True)
+class TimePlan:
+    """What `domyn run-headless` does with a time budget, in ``time.monotonic()`` terms.
+
+    ``messages`` go into the running turn when their time comes (`Repl`'s
+    ``timed_messages``): one at half time saying how much is left, and one when the
+    landing reserve begins, saying to start nothing new and leave the work in place."""
+
+    messages: tuple[tuple[float, str], ...]
+
+
+def time_plan(budget: float, started: float) -> TimePlan:
+    """The `TimePlan` of ``budget`` seconds counted from ``started`` (``time.monotonic()``).
+
+    The reserve is codeaf's: 2/15 of the budget, at least 45 seconds and at most 12
+    minutes. Whatever the harness running domyn does at the deadline (a benchmark kills
+    the agent and grades what is on disk), work cut off mid-change is the worst
+    outcome, and the model cannot see the clock unless it is told."""
+    reserve = min(max(budget * LANDING_SHARE, LANDING_MIN_SECONDS), LANDING_MAX_SECONDS)
+    reserve = min(reserve, budget / 2)
+    total = _duration_words(budget)
+    half = (
+        started + budget / 2,
+        f"Time check: half of the {total} this session has are gone, about "
+        f"{_duration_words(budget / 2)} remain. The session is stopped when they run out, "
+        "and what is on disk then is what counts.",
+    )
+    landing = (
+        started + budget - reserve,
+        f"About {_duration_words(reserve)} remain before this session is stopped. Start "
+        "nothing new. Make sure every file and service the task asks for is in place and "
+        "working now, finish or undo what is half done, do now whatever the task asks for "
+        "at the end (a commit, a report), then end your turn.",
+    )
+    messages = (half, landing) if half[0] < landing[0] else (landing,)
+    return TimePlan(messages=messages)
+
 
 DEFAULT_MAX_ITERATIONS = 1000
 BUILD_OPTIONS = {
@@ -361,6 +419,15 @@ def run_headless_command(
     no_instructions: bool = typer.Option(
         False, "--no-instructions", help="Run with no standing instructions"
     ),
+    time_budget: float | None = typer.Option(
+        None,
+        "--time-budget",
+        min=1,
+        help=(
+            "Seconds the session has, counted from its start: the agent is told at half time "
+            "and when the time to land the work begins (default: no limit)"
+        ),
+    ),
     workspace: str = typer.Option(
         "/",
         "--workspace",
@@ -384,6 +451,7 @@ def run_headless_command(
     and the key the variable --api-key-env names, or --config names a configuration file
     to run. Every tool call is approved automatically.
     """
+    started = time.monotonic()
     task = _read_task(prompt, prompt_file)
     given_config: str | None = None
     standing: str | None = None
@@ -446,6 +514,7 @@ def run_headless_command(
         raise typer.Exit(1)
     agent, raw = resolved
     agent = configure_session_agent(agent, SessionOptions())
+    plan = time_plan(time_budget, started) if time_budget is not None else None
     exit_code = asyncio.run(
         start_session(
             agent,
@@ -459,6 +528,7 @@ def run_headless_command(
             auto_approve=True,
             single_turn=True,
             steering=False,
+            timed_messages=plan.messages if plan is not None else (),
         )
     )
     raise typer.Exit(exit_code)
