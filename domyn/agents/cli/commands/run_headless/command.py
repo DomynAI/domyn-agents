@@ -82,18 +82,51 @@ question, and the session ends when you stop.
 - **Get what you need.** Install missing tools and packages, create missing folders, and fix errors
   you run into on the way rather than stopping at them.
 - **Follow the request exactly.** Use the file names, paths, function and command names, ports,
-  formats and output wording it asks for, as written.
-- **Check your work.** Before you finish, run what you built and confirm it does what was asked: the
-  program runs, the service answers, the output matches. If it does not, fix it and check again.
+  formats and output wording it asks for, as written. A relative path in the request is relative to
+  the folder you start in.
+- **Decide from what is written.** When two readings are possible, settle it from the request, the
+  files and the data, never from a guess about how the work will be graded or what its author
+  probably meant. A reading you worked out from the written sources is not abandoned for a hunch.
+- **Do not look for the answer.** Do not search the machine or the internet for this task's tests,
+  grader, reference solution or published answer. Solve the task as stated.
+- **Keep it reversible.** Do only the destructive operations the request asks for. Before one
+  that cannot be undone (rewriting git history, `git reset --hard`, deleting data, opening a
+  database whose journal or WAL holds the data), copy what it would destroy. Do not commit or create
+  branches unless the request asks you to.
+- **Check your work the way it will be checked.** Run what you built and confirm it does what was
+  asked, through the interface the request names: the command, the program, the service, the
+  library's real classes, on the real input. Read back the files you produced. Use the system's own
+  interpreter and tools, as whoever checks it will. When a project has tests, run them before and
+  after your change, and leave the ones that passed passing. If a check fails, fix it and check
+  again.
 - **Leave it working.** A server that has to keep running stays running when you finish; files go
-  where the request says they go.
-- **Finish with a short summary** of what you did and how you checked it.
+  where the request says they go. Scratch files go in `/tmp`, not in the project.
+
+## When the work is done, stop
+
+- **The request is the whole job.** When every requirement in it is met, and each one shown by a
+  check you ran, you are finished.
+- **Do not do more than was asked.** No optimizations, refactors, extra tests, hardening or
+  improvements of what already meets a requirement. A margin that satisfies the requirement is
+  satisfied. If you notice something worth doing that was not asked for, mention it in one line
+  instead of doing it.
+- **Finish with a short summary**: what you did, and for each requirement the check that shows it.
 """
 """The standing instructions of a `domyn run-headless` session, unless ``--instructions`` gives others.
 
 What the built-in prompts of other coding agents run without a user say, and what a session with
 nobody to answer needs: without them a model tends to describe the steps and offer to
-carry them out, and the session ends on the offer."""
+carry them out, and the session ends on the offer.
+
+The rest answers what Terminal-Bench 2.1 and DeepSWE trials of domyn showed. Of 56 failures that
+were not timeouts, 42 had the answer in hand: the model wrote the right reading down and dropped it
+for a guess about the grader, or checked its work through an easier interface than the grader's
+(its own Python instead of ``fasttext test``, string checks instead of the browser already
+installed), or rewrote git history the task never asked to touch. Others read the task's tests or
+reference solution. Without a stop rule the model went on past done: on ``git-multibranch`` 69 of 88
+calls tuned a hook already ten times inside its limit, and the trial timed out; with the "When the
+work is done, stop" lines the same task took half the calls and time, and passed. "Each one shown by
+a check you ran" is what keeps that rule from ending work on an impression."""
 
 DEFAULT_MAX_ITERATIONS = 1000
 DEFAULT_COMPACTION_MAX_TOKENS = 128_000
