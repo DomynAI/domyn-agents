@@ -95,6 +95,9 @@ class TestTheConfiguration:
         # Passed explicitly as None, so the provider's 0.7 is not merged in: sent as null.
         assert agent.llm_provider.generation_params["temperature"] is None
         assert agent.planner.max_iterations == 1000  # type: ignore[attr-defined]
+        assert agent.planner.forward_verbatim_enabled is False  # type: ignore[attr-defined]
+        manager = agent.planner.context_manager  # type: ignore[attr-defined]
+        assert "FORWARD_VERBATIM" not in manager._build_system_prompt(agent, None, "task")
         loaded = await load_declared(agent)
         assert loaded is not None
         assert "Do not ask questions." in loaded.agent[0].text
