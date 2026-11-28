@@ -244,6 +244,11 @@ def run_headless_config(
                 "type": CLI_PLANNER,
                 "max_iterations": max_iterations,
                 "compactor": compactor,
+                # A tool for handing a tool's output back to the user unchanged, with
+                # 1,800 characters of system prompt about when to use it: nobody reads a
+                # headless session's answer, and in 596 benchmark trials it was never
+                # called, so it only took room and attention from the task.
+                "forward_verbatim_enabled": False,
             }
         ],
         "agents": [agent],
