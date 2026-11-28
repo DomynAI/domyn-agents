@@ -166,7 +166,9 @@ limit the task sets is not met: leave a margin. Run the project's tests if it ha
 that you changed nothing the task did not ask for (with `git status` in a repository).
 
 Fix whatever falls short and run its check again. Do not start work that is not on the list.
-Remove scratch files you left in the project. End with what this review changed, or "No changes"
+The review checks the work; it does not widen it. Do not take an irreversible step here that the
+work did not take (rewriting history, deleting or regenerating data), and do not undo a choice
+the work made unless a check shows it wrong. Remove scratch files you left in the project. End with what this review changed, or "No changes"
 if everything already held.
 """
 """What `domyn run-headless` sends as a user turn when the agent ends its turn on the task.
@@ -177,7 +179,13 @@ requirement misread or checked through an easier interface than the grader's. Ru
 in the standing instructions are read before tens of thousands of tokens of work; a turn that asks
 for the check after the work does it with the work in front of it. On GLM-5.3-Flash a first version
 of this turn took Terminal-Bench 2.1 from 67.4 to 70.1. The list is closed, so the review checks what
-was asked and does not become a reason to keep working."""
+was asked and does not become a reason to keep working.
+
+It does not widen the work either. On ``sanitize-git-repo`` the task's turn replaced the secrets in
+the files and, following "Keep it reversible", left the git history alone; the review then read
+"not present in the repository" as including the history and rewrote it, removing the commit the
+grader compares against. A review that re-reads every sentence finds a wider reading of some
+sentence, and an irreversible step taken on it cannot be checked back."""
 
 START_FOLDER_NOTE = (
     "\nYou start in `{folder}`: commands run there, and relative paths are read from there.\n"
