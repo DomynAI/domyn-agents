@@ -131,25 +131,33 @@ work is done, stop" lines the same task took half the calls and time, and passed
 a check you ran" is what keeps that rule from ending work on an impression."""
 
 REVIEW_PROMPT = """\
-Before you stop, review your work against the task with fresh eyes, as whoever checks it will.
+Before you stop, check your work against the task as whoever grades it will.
 
-Re-read the task message and every spec, design or policy file it points to, sentence by sentence.
-For each requirement, say where your work meets it and how you know: a command you ran, or a check
-that would fail without your change. Look hardest at reported symptoms, written rules with a
-condition, what the system *may* do, ordering and concurrency, and exact names, paths and formats.
-Where you settled a doubt by assumption, check it again against the written sources: a reported
-symptom or a written rule outranks a guess about how the work will be checked.
+Re-read the task message and every file it points to. Write the list of its requirements, one line
+each, and nothing that is not in it. For each one give the check that shows it met: a command you
+ran and what it printed. A check counts only if it would fail without your work and goes through
+the interface the task names: its command, program, service or real library classes, on the real
+input, with the system's own interpreter. Read back the files you produced rather than trusting what
+you meant to write.
 
-Fix whatever falls short and verify it again. Remove scratch files you left in the project. End
-with what this review changed, or "No changes" if everything already held.
+Where you settled a doubt by assumption, check it again against what is written: a reading worked
+out from the task and its files outranks a guess about how it will be graded. A value close to a
+limit the task sets is not met: leave a margin. Run the project's tests if it has any, and check
+that you changed nothing the task did not ask for (with `git status` in a repository).
+
+Fix whatever falls short and run its check again. Do not start work that is not on the list.
+Remove scratch files you left in the project. End with what this review changed, or "No changes"
+if everything already held.
 """
 """What `domyn run-headless` sends as a user turn when the agent ends its turn on the task.
 
-Models stop when a first version works, typically with most of their time left: on
-Terminal-Bench 4.1 domyn ended every task in under 2 % of its budget, each failure a requirement
-it had read and then argued away. Rules to the same end added to the standing instructions, read
-before tens of thousands of tokens of work, did not change that in those trials; a turn that asks
-for the check after the work does it with the work in front of it."""
+Models stop when a first version works, with most of their time left: on Terminal-Bench 2.1 the
+median trial of domyn ended in 4.4 minutes against limits of 15 to 60, and 30 of 56 failures were a
+requirement misread or checked through an easier interface than the grader's. Rules to the same end
+in the standing instructions are read before tens of thousands of tokens of work; a turn that asks
+for the check after the work does it with the work in front of it. On GLM-5.3-Flash a first version
+of this turn took Terminal-Bench 2.1 from 67.4 to 70.1. The list is closed, so the review checks what
+was asked and does not become a reason to keep working."""
 
 DEFAULT_REVIEW_TURNS = 1
 

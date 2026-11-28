@@ -32,7 +32,7 @@ domyn run-headless --model_url http://localhost:8000/v1 --model_name Qwen/Qwen3-
 | | `domyn run "<message>"` | `domyn run-headless "<task>"` |
 |---|---|---|
 | Tool calls | asked about, unless you turned on `/auto` | all approved, as with `/auto`: the [short list of commands refused even then](tools-and-approvals.md#approvals) still is |
-| After the first answer | waits for your next message | exits |
+| After the first answer | waits for your next message | asks the agent once to review its work against the task (below), then exits |
 | A message starting with `/` | a [slash command](sessions.md#commands) | the task, sent as written (`/app/data.csv has a bad row…`) |
 | What the agent is told | your standing instructions | that it works alone: do the work, ask nothing, check the result (below) |
 | Configuration | `~/.domyn/config.yaml` or a project, from `domyn setup` | built from the command line, or a file given with `--config` |
@@ -64,7 +64,8 @@ Without `--config`, the session runs with the following.
 - **Tools**: the [file tools and `run_command`](tools-and-approvals.md), on the machine `domyn run-headless` runs on (never in a Docker container). Commands see every variable of the environment it was started with, the key's included, and use the Python environment they find rather than one of their own. The file tools reach everything under `--workspace`, which is `/` unless you give a folder.
 - **Skills**: none. The built-in [skills](../guides/skills.md) are not installed; a `--config` file can declare skills of its own.
 - **Standing instructions**: a short text telling the model it works alone, that the message is a task to carry out rather than a question, that nobody will answer a question or read a plan, to install what is missing and fix errors on the way, to follow the request's names and paths exactly, to settle a doubt from what is written rather than from a guess about the grader, not to look for the task's tests or answer, to copy what an irreversible operation would destroy and not to commit unless asked, to check the result through the interface the request names (and run a project's tests before and after), to leave services running, to stop once every requirement is shown met by a check rather than doing more than was asked, and to end with a short summary. Without it a model tends to describe the steps and offer to carry them out, and with nobody to accept, the session ends on the offer. `--instructions <file>` replaces the text with the file's, `--no-instructions` runs without any. See [Standing instructions](../guides/standing-instructions.md).
-- **Steps**: up to 1000 model calls in the turn (`--max-iterations`).
+- **A review turn**: when the agent ends its turn on the task, the session sends it one more message asking it to list the task's requirements, show for each the check that proves it, through the interface the task names, fix what falls short and do nothing that is not on the list. The session ends when that turn ends. `--review-turns <n>` sends it n times, `--review-turns 0` ends with the task's turn.
+- **Steps**: up to 1000 model calls in each turn (`--max-iterations`).
 - **Replies**: not streamed. Each reply arrives whole, and is waited for however long the model takes: a call is not cut while the model is still thinking, only when the server cannot be reached or the connection dies (see [LLM providers](../guides/llm-providers.md#provider-specific-options)). A `--config` file sets `stream` on its own agents.
 
 ## Running a configuration of your own
@@ -75,7 +76,7 @@ Without `--config`, the session runs with the following.
 domyn run-headless --config my-agent.yaml --prompt-file task.md
 ```
 
-- The session is still unattended: every tool call approved, one turn, no follow-up. The standing instructions are the file's own, so the text above is not added: declare it in the file if you want it (a session without it tends to stop at a plan).
+- The session is still unattended: every tool call approved, the task's turn and the review turn, nothing read from the input. The standing instructions are the file's own, so the text above is not added: declare it in the file if you want it (a session without it tends to stop at a plan).
 - The options that build the configuration (`--model_url`, `--model_name`, `--api-key-env`, `--context-window`, `--max-tokens`, `--temperature`, `--reasoning-effort`, `--max-iterations`, `--instructions`, `--no-instructions`, `--workspace`) cannot be given with it: set them in the file. `--prompt-file`, `--state-dir` and `--verbose` work as without it.
 - The file's `${VAR}` references are read from the environment, a `.env` and `~/.domyn/credentials`, so a configuration `domyn setup` wrote finds the key it saved.
 - The file is copied unchanged into the state folder as its `config.yaml`, and the session runs that copy. `${DOMYN_PROJECT_DIR}` in it means the state folder; relative paths mean the folder you run `domyn run-headless` from, as everywhere.
