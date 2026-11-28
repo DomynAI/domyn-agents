@@ -306,6 +306,13 @@ class TestRefusals:
         with pytest.raises(BackendUnavailableError, match="Run domyn from a project folder"):
             await backend.prepare()
 
+    @pytest.mark.asyncio
+    async def test_an_extra_root_of_the_whole_machine_is_refused(self, tmp_path: Path) -> None:
+        # Extra roots are mounted read-write like skill folders: `/` would be the host.
+        backend = DockerBackend(Workspace.at(tmp_path, also=["/"]))
+        with pytest.raises(BackendUnavailableError, match="Run domyn from a project folder"):
+            await backend.check()
+
     def test_the_home_folder_is_allowed_with_the_global_domyn_folder_hidden(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -27,6 +27,7 @@ from domyn.agents.interfaces.cli.state import CliState
 from domyn.agents.loader import load_application_from_file
 from domyn.agents.planner_strategy.context_management.budget import CONTEXT_USAGE_METADATA_KEY
 from domyn.agents.planner_strategy.context_management.compaction import DEFAULT_RESERVE_TOKENS
+from domyn.agents.tools.builtin import BuiltinBundleConfig
 from tests.cli.test_repl_session import ScriptedProvider, _repl
 
 ENDPOINT = "http://127.0.0.1:8787/v1"
@@ -416,6 +417,39 @@ class TestAConfigFile:
         )
         assert result.exit_code == 0, result.output
         assert os.environ["SETUP_ONLY_KEY"] == "from-credentials"
+
+    def test_commands_start_where_it_was_started_and_the_files_reach_everything(
+        self, tmp_path: Path, started: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app_dir = tmp_path / "app"
+        app_dir.mkdir()
+        monkeypatch.chdir(app_dir)
+        result = _invoke("--model_name", "m", "--state-dir", str(tmp_path / "s"), "x")
+        assert result.exit_code == 0, result.output
+        written = yaml.safe_load((tmp_path / "s" / "config.yaml").read_text())
+        bundle = written["tool_bundles"][0]
+        assert bundle["workspace"] == str(app_dir)
+        assert bundle["extra_roots"] == ["/"]
+        tools = BuiltinBundleConfig(**bundle).build()
+        # A relative path is the task's folder, and anything else is still in reach.
+        assert tools.workspace.resolve("extract.js") == app_dir.resolve() / "extract.js"
+        assert tools.workspace.contains(Path("/tmp").resolve())
+        standing = written["agents"][0]["standing_instructions"]["source"]["agent"]
+        assert standing.startswith(DEFAULT_INSTRUCTIONS)
+        assert f"You start in `{app_dir}`" in standing
+
+    def test_a_workspace_given_is_the_only_folder(
+        self, tmp_path: Path, started: dict[str, Any]
+    ) -> None:
+        result = _invoke(
+            "--model_name", "m", "--state-dir", str(tmp_path / "s"), "--workspace", "/srv", "x"
+        )
+        assert result.exit_code == 0, result.output
+        written = yaml.safe_load((tmp_path / "s" / "config.yaml").read_text())
+        assert written["tool_bundles"][0]["workspace"] == "/srv"
+        assert written["tool_bundles"][0]["extra_roots"] == []
+        standing = written["agents"][0]["standing_instructions"]["source"]["agent"]
+        assert standing == DEFAULT_INSTRUCTIONS
 
     def test_no_time_budget_sends_no_timed_message(
         self, tmp_path: Path, started: dict[str, Any]
