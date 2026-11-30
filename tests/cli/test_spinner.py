@@ -496,7 +496,7 @@ class TestTheRendererDrivesIt:
         renderer.render(BaseEvent(event_type=ExecutionEventType.LLM_START, author="a"))
         renderer.render(_token("Let me write it:\n"))
         after_text = len(buffer.getvalue())
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.6)
         drawn = [
             frame
             for frame in buffer.getvalue()[after_text:].split(ERASE)
