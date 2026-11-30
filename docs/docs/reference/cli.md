@@ -18,6 +18,7 @@ The `domyn` command is installed with the package (see [Installation](../getting
 | [`domyn skill`](#domyn-skill) | Show a skill, or stop loading it |
 | [`domyn export`](#domyn-export) | Save the configuration, with its skills and instructions, into a new folder to share |
 | [`domyn clean`](#domyn-clean) | Delete old conversations (with their files) and memories |
+| [`domyn serve`](#domyn-serve) | Serve an agent over HTTP, in chats, from Kafka topics or on a relay |
 | [`domyn connect`](#domyn-connect) | Connect an agent to the Domyn platform as a relay worker |
 
 The commands available inside a `domyn run` session, such as `/model` or `/resume`, are listed in [Sessions and commands](../cli/sessions.md).
@@ -196,6 +197,28 @@ It works on one history: the default one in `~/.domyn`, or a [project](../cli/co
 | `--project` | `str` | | Cleans a project's history instead of the default one. |
 
 `--older-than` and `--all` apply to whatever you choose: `domyn clean --memory --older-than 90` forgets memories older than three months and leaves every conversation; `domyn clean --conversations --memory --all` empties both. To drop single memories, use `/memory forget`. Approvals, background-process logs and browser files are never touched.
+
+## `domyn serve`
+
+```bash
+domyn serve FILE                                # over HTTP
+domyn serve config.yaml --channel multi         # the channels in the file's serve block
+domyn serve FILE_OR_MODULE:SYMBOL --channel relay
+```
+
+Runs an agent as a service. It is not listed by `domyn --help`, but `domyn serve --help` works. See [Serving an agent](../guides/serving.md) for the channels, the `serve` block and what each channel does.
+
+| Option | Environment variable | Type | Default | Description |
+|---|---|---|---|---|
+| `--channel`, `-c` | | `str` | `rest` | `rest`: a local HTTP server. `multi`: the channels listed under `serve.channels` in the YAML file. `relay`: a relay channel, as [`domyn connect`](#domyn-connect). |
+| `--host` | | `str` | `0.0.0.0` | With `rest`, the address to listen on. |
+| `--port` | | `int` | `8000` | With `rest`, the port to listen on. |
+| `--agent-name` | | `str` | | With `rest` and a `.py` file, the agent to serve. Without it, the root agent is found. |
+| `--max-concurrency` | | `int` | `8` | With `multi` and `relay`, turns run at the same time. Beyond that, as many more wait, and further requests are refused. |
+| `--platform-tools` / `--no-platform-tools` | | flag | on when the SDK is installed, else off | With `multi` and `relay`, as for [`domyn connect`](#domyn-connect). |
+| `--tool-refresh-interval` | | `float` | `0` | With `multi` and `relay`, as for [`domyn connect`](#domyn-connect). |
+
+With `relay`, the options of [`domyn connect`](#domyn-connect) apply too: `--channel-id`, `--space-id`, `--configuration-id`, `--base-url` and `--target`, with the same environment variables.
 
 ## `domyn connect`
 

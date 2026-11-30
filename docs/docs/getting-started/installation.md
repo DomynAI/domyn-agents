@@ -100,8 +100,9 @@ The base package covers agents, tools, every built-in LLM provider and the CLI. 
 | `tracing` | OpenTelemetry tracing |
 | `langgraph` | Serving a LangGraph graph through Domyn Agents, for example with `domyn connect` |
 | `langchain` | LangChain and `langchain-openai`, to build such a graph with LangChain models |
-| `slack` | Slack channel |
-| `telegram` | Telegram channel |
+| `slack` | [Slack channel](../guides/serving.md#slack) |
+| `telegram` | [Telegram channel](../guides/serving.md#telegram) |
+| `kafka` | [Kafka channel](../guides/serving.md#kafka) |
 | `audio` | [Transcription](../guides/transcription.md) on your machine, for voice notes and voice input (Python 3.12 to 3.14) |
 
 Name several extras in one install, for example `domyn[cli,tracing]`.

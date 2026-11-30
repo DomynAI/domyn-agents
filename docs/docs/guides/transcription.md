@@ -115,7 +115,7 @@ from domyn.agents.channels import TelegramChannel
 channel = TelegramChannel(token=token, transcriber={"type": "local"})
 ```
 
-With the local transcriber, the first voice note downloads the model, so that one answer takes longer.
+With the local transcriber, the first voice note downloads the model, so that one answer takes longer. With `domyn serve`, a channel's transcriber is set in the `serve` block of the YAML file: see [Serving an agent](serving.md#in-chats-and-from-topics---channel-multi).
 
 ## Licenses
 

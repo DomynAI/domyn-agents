@@ -41,6 +41,7 @@ Channel values
                    - type: telegram
                      token_env: TELEGRAM_BOT_TOKEN   # env var holding the bot token
                      transcriber: {type: local}       # voice notes to text (audio extra)
+                     progress: {read_file: Reading}   # optional: a status message of steps
                    - type: slack
                      bot_token_env: SLACK_BOT_TOKEN
                      app_token_env: SLACK_APP_TOKEN
@@ -722,10 +723,20 @@ def _build_channel_from_config(entry: dict[str, Any]) -> Any:
             )
             raise typer.Exit(1) from exc
         token = _env("token_env", "TELEGRAM_BOT_TOKEN")
+        progress = entry.get("progress")
+        if progress is not None and not (
+            isinstance(progress, dict) and all(isinstance(v, str) for v in progress.values())
+        ):
+            console.print(
+                "[red]ERROR:[/red] channel 'telegram': progress must map tool or agent names "
+                "to the labels shown, e.g. {search: Searching the web}."
+            )
+            raise typer.Exit(1)
         return TelegramChannel(
             token=token,
             poll_timeout=entry.get("poll_timeout", 30),
             transcriber=_channel_transcriber(entry),
+            progress=progress,
         )
 
     if channel_type == "slack":

@@ -256,7 +256,9 @@ class TestBuildChannelFromConfig:
         monkeypatch.setenv("MY_BOT_TOKEN", "tg-token")
         with patch("domyn.agents.channels.telegram.TelegramChannel") as mock_cls:
             _build_channel_from_config({"type": "telegram", "token_env": "MY_BOT_TOKEN"})
-        mock_cls.assert_called_once_with(token="tg-token", poll_timeout=30, transcriber=None)
+        mock_cls.assert_called_once_with(
+            token="tg-token", poll_timeout=30, transcriber=None, progress=None
+        )
 
     def test_telegram_channel_missing_token_exits_with_1(
         self, monkeypatch: pytest.MonkeyPatch
