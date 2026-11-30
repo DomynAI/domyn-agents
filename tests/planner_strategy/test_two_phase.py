@@ -740,6 +740,27 @@ class TestTheSummarizerItself:
         assert provider.seen == []
 
     @pytest.mark.asyncio
+    async def test_an_earlier_summary_larger_than_the_room_leaves_some(self) -> None:
+        """After a switch to a smaller window it took all the room, so nothing newer
+        fit and the summary could never be shortened again."""
+        provider = _Provider()
+        estimator = HeuristicEstimator()
+        budget = Budget(
+            context_window=8_000, reserve_tokens=2_500, current_tokens=0, estimator=estimator
+        )
+        await ConversationSummarizer().summarize(
+            [
+                LLMMessage(role="user", content=SUMMARY_MARKER + "x" * 20_000 + " ZEBRA"),
+                LLMMessage(role="assistant", content="the newest reply"),
+            ],
+            llm_provider=provider,
+            budget=budget,
+        )
+        assert estimator.estimate_messages(provider.seen[0]) <= budget.threshold_tokens
+        prompt = str(provider.seen[0][-1].content)
+        assert "ZEBRA" in prompt and "the newest reply" in prompt
+
+    @pytest.mark.asyncio
     async def test_the_prompt_asks_for_what_matters(self) -> None:
         """Failures are what a summary usually loses, and losing them costs real
         work: the agent repeats a failed attempt."""

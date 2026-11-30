@@ -1934,16 +1934,23 @@ class ConversationSummarizer(BaseModel):
                 fits = min(budget, len(text) * room // tokens)
                 room -= min(room, tokens)
             if len(text) > fits:
-                budget = 0
+                budget -= min(budget, fits)
                 return _start_and_end(text, fits)
             budget -= len(text)
             return text
 
+        # An earlier summary larger than the room (after a switch to a smaller
+        # window) takes at most half of it, so newer messages still get some.
+        reserved = room - room // 2 if others and room is not None else 0
+        if room is not None:
+            room -= reserved
         first = []
         for text in summaries:
             piece = take(text)
             if piece is not None:
                 first.append(piece)
+        if room is not None:
+            room += reserved
         kept: list[str] = []
         for text in reversed(others):
             piece = take(text) if budget > 0 else None
