@@ -685,6 +685,61 @@ class TestTheSummarizerItself:
         assert "START" in prompt and "END" in prompt
 
     @pytest.mark.asyncio
+    async def test_many_short_messages_fit_the_threshold(self) -> None:
+        """The separators, the note on what was left out and the two messages'
+        envelopes are part of the request too."""
+        provider = _Provider()
+        estimator = HeuristicEstimator()
+        budget = Budget(
+            context_window=8_000, reserve_tokens=2_000, current_tokens=0, estimator=estimator
+        )
+        await ConversationSummarizer().summarize(
+            [LLMMessage(role="assistant", content="ok") for _ in range(5_000)],
+            llm_provider=provider,
+            budget=budget,
+        )
+        assert estimator.estimate_messages(provider.seen[0]) <= budget.threshold_tokens
+
+    @pytest.mark.asyncio
+    async def test_a_paste_in_little_room_keeps_its_start_and_end(self) -> None:
+        """Under two thousand characters of room, the paste used to be left out whole
+        and the summary replaced it all the same."""
+        provider = _Provider()
+        estimator = HeuristicEstimator()
+        budget = Budget(
+            context_window=8_000, reserve_tokens=7_100, current_tokens=0, estimator=estimator
+        )
+        await ConversationSummarizer().summarize(
+            [
+                LLMMessage(role="user", content="START " + "x" * 100_000 + " ZEBRA"),
+                LLMMessage(role="assistant", content="noted"),
+            ],
+            llm_provider=provider,
+            budget=budget,
+        )
+        assert estimator.estimate_messages(provider.seen[0]) <= budget.threshold_tokens
+        prompt = str(provider.seen[0][-1].content)
+        assert "START" in prompt and "ZEBRA" in prompt and "noted" in prompt
+
+    @pytest.mark.asyncio
+    async def test_nothing_is_summarized_when_no_message_fits(self) -> None:
+        """A summary of the note alone would replace the paste it never read."""
+        provider = _Provider()
+        budget = Budget(
+            context_window=8_000,
+            reserve_tokens=7_800,
+            current_tokens=0,
+            estimator=HeuristicEstimator(),
+        )
+        with pytest.raises(ValueError):
+            await ConversationSummarizer().summarize(
+                [LLMMessage(role="user", content="x" * 100_000)],
+                llm_provider=provider,
+                budget=budget,
+            )
+        assert provider.seen == []
+
+    @pytest.mark.asyncio
     async def test_the_prompt_asks_for_what_matters(self) -> None:
         """Failures are what a summary usually loses, and losing them costs real
         work: the agent repeats a failed attempt."""

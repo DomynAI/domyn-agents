@@ -1880,24 +1880,27 @@ class ConversationSummarizer(BaseModel):
         goes to the same model, and one it rejects leaves the turn with no way out.
         """
         carry = carry_reasoning and self.reasoning is SummaryReasoning.CARRY
-        system = self.system_prompt + (self.reasoning_prompt if carry else "")
-        ask = self.focus_preamble + focus.strip() if focus.strip() else ""
         room = None
         if budget is not None:
-            prompt = system + self.user_preamble + ask
-            room = max(0, budget.threshold_tokens - budget.estimator.estimate_text(prompt))
+            envelopes = budget.estimator.estimate_messages(self._request("", carry, focus))
+            room = max(0, budget.threshold_tokens - envelopes)
         transcript = self._transcript(messages, room, budget.estimator if budget else None)
-        response = await llm_provider.generate(
-            [
-                LLMMessage(role="system", content=system),
-                LLMMessage(role="user", content=self.user_preamble + transcript + ask),
-            ]
-        )
+        response = await llm_provider.generate(self._request(transcript, carry, focus))
         text = (getattr(response, "content", "") or "").strip()
         summary = _parse_summary(text) if carry else Summary(text=text)
         if not summary.text:
             raise ValueError("the summarizer returned nothing")
         return summary
+
+    def _request(self, transcript: str, carry: bool = False, focus: str = "") -> list[LLMMessage]:
+        system = self.system_prompt + (self.reasoning_prompt if carry else "")
+        request = self.user_preamble + transcript
+        if focus.strip():
+            request += self.focus_preamble + focus.strip()
+        return [
+            LLMMessage(role="system", content=system),
+            LLMMessage(role="user", content=request),
+        ]
 
     def _transcript(
         self, messages: list[LLMMessage], room: int | None = None, estimator: Any = None
@@ -1911,23 +1914,28 @@ class ConversationSummarizer(BaseModel):
         it is all that is left of what came before it. The message that crosses the
         cap keeps its start and its end, so a long paste is not lost whole. What was
         cut is stated rather than silently absent, so the summary does not present
-        itself as complete.
+        itself as complete. Raises when no message fits: a summary of that note
+        alone would replace what it never read.
         """
         rendered = [(message, self._render(message)) for message in messages]
         summaries = [text for message, text in rendered if text and _is_summary(message)]
         others = [text for message, text in rendered if text and not _is_summary(message)]
         budget = self.max_transcript_chars
+        separator = "\n\n"
+        if room is not None and estimator is not None:
+            note = f"[{len(others)} earlier messages omitted, too long to include]"
+            room = max(0, room - estimator.estimate_text(note + separator))
 
         def take(text: str) -> str | None:
             nonlocal budget, room
             fits = budget
             if room is not None and estimator is not None:
-                tokens = max(1, estimator.estimate_text(text))
+                tokens = max(1, estimator.estimate_text(text + separator))
                 fits = min(budget, len(text) * room // tokens)
                 room -= min(room, tokens)
             if len(text) > fits:
                 budget = 0
-                return _start_and_end(text, fits) if fits >= self.max_chars_per_message else None
+                return _start_and_end(text, fits)
             budget -= len(text)
             return text
 
@@ -1943,6 +1951,8 @@ class ConversationSummarizer(BaseModel):
                 break
             kept.append(piece)
         kept.reverse()
+        if others and not kept:
+            raise ValueError("no message of the span fits under the threshold")
 
         dropped = len(others) - len(kept)
         if dropped:
@@ -1950,7 +1960,7 @@ class ConversationSummarizer(BaseModel):
                 f"summarizer input capped: {dropped} of {len(others)} messages left out"
             )
             kept.insert(0, f"[{dropped} earlier messages omitted, too long to include]")
-        return "\n\n".join(first + kept)
+        return separator.join(first + kept)
 
     def _render(self, message: LLMMessage) -> str:
         """One message as plain text, for the summarizer to read."""
@@ -2410,10 +2420,12 @@ def _parse_summary(text: str) -> Summary:
     return Summary(text=body.strip(), reasoning=reasoning or None)
 
 
-def _start_and_end(text: str, size: int) -> str:
+def _start_and_end(text: str, size: int) -> str | None:
     """``text`` in about ``size`` characters: its start and its end, with the count of
-    what was left out between them."""
-    half = max(0, size - 60) // 2
+    what was left out between them. ``None`` when not even a start and an end fit."""
+    half = (size - 60) // 2
+    if half <= 0:
+        return None
     left_out = len(text) - 2 * half
     return f"{text[:half]} …({left_out} characters left out)… {text[len(text) - half :]}"
 
