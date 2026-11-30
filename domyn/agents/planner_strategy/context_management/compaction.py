@@ -1709,6 +1709,8 @@ class Compactor(BaseModel):
             and last.source_event_id
             and _is_request(last)
             and tokens > rejected_tokens // 2
+            # Already a note: left out again, nothing would change and the retry would loop.
+            and last.source_event_id not in read_record(state, key).excluded
         ):
             excluded = {last.source_event_id: tokens}
             self.leave_out(conversation, excluded, state, key)

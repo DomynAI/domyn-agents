@@ -481,15 +481,22 @@ def _source_event_is_agent_end(context: InteractionContext, source_id: str) -> b
     return False
 
 
-def _task_ids(context: InteractionContext) -> set[str]:
-    """The events a request of the turn can come from: a user's message or an agent's
-    task, not a sub-agent's report, which a caller without STOP reads as a user message."""
+def _task_ids(context: InteractionContext, agent_name: str) -> set[str]:
+    """The events a request of the turn can come from: a user's message or this agent's
+    task. Not a sub-agent's report, nor a task one sub-agent gave another: a caller
+    without STOP reads both as user messages."""
     visible = [*context.interaction_history, *context.conversation_history]
+    # Called outside a runner, the task can be in no history.
+    if context.agent_input:
+        visible.append(context.agent_input)
     return {
         event.event_id
         for event in visible
         if event.event_id
-        and event.event_type in (ExecutionEventType.USER_INPUT, ExecutionEventType.AGENT_START)
+        and (
+            event.event_type == ExecutionEventType.USER_INPUT
+            or (event.event_type == ExecutionEventType.AGENT_START and event.author == agent_name)
+        )
     }
 
 
@@ -1036,7 +1043,7 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                         # Estimated, as each message is: a correction the provider
                         # counted on a dense paste would hide it under the half.
                         estimated = recovery.estimated_tokens
-                        tasks = _task_ids(interaction_context)
+                        tasks = _task_ids(interaction_context, agent.name)
                         _, left_out = self.compactor.leave_out_oversized(
                             conversation,
                             agent,
