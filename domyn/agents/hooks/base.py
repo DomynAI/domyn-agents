@@ -33,6 +33,11 @@ class HookPhase(StrEnum):
     PRE_TOOL_CALL = "pre_tool_call"
     POST_TOOL_CALL = "post_tool_call"
     ON_AGENT_EVENT = "on_agent_event"
+    # Runs inside an LLM provider, right before the HTTP request is sent, on every
+    # request to that model (the planner's, but also compaction, memory, skill
+    # search...). Attached to the provider, not to an agent: an updater returns the
+    # request with changed headers and/or payload.
+    PRE_LLM_CALL = "pre_llm_call"
 
 
 class InputFields(StrEnum):
@@ -47,6 +52,7 @@ class InputFields(StrEnum):
     TOOL_ARGS = "tool_args"
     TOOL_RESULT = "tool_result"
     ON_AGENT_EVENT = "on_agent_event"
+    LLM_REQUEST = "llm_request"
 
 
 class HookError(BaseModel):
@@ -104,6 +110,18 @@ class HookResult(BaseModel):
     new_result: Any = None  # ToolResult | None — type enforced at runtime
     # on_agent_event hook fields
     modified_event: BaseEvent | None = None
+    # pre-llm-call hook field: the request to send instead. Only its headers and
+    # payload are used; url and provider identity are informational.
+    new_request: Any = None  # LLMRequest | None — type enforced at runtime
+
+    @field_validator("new_request", mode="before")
+    @classmethod
+    def coerce_new_request(cls, v: Any) -> Any:
+        if isinstance(v, dict):
+            from domyn.agents.llm.base import LLMRequest  # lazy to avoid circular import
+
+            return LLMRequest(**v)
+        return v
 
     @field_validator("new_result", mode="before")
     @classmethod

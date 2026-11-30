@@ -73,7 +73,7 @@ from domyn.agents.hooks.base import HookError, HookResult, HookType
 from domyn.agents.hooks.function_hook import FunctionHook
 from domyn.agents.instructions import AgentInstructions, InstructionRuntime
 from domyn.agents.instructions.conditional import apply as apply_conditional_instructions
-from domyn.agents.llm.base import BaseLLMProvider, LLMResponse
+from domyn.agents.llm.base import BaseLLMProvider, LLMResponse, call_context_kwargs
 from domyn.agents.llm.context_window import resolve_context_window
 from domyn.agents.llm.delegate import DelegateLLMProvider
 from domyn.agents.logger import get_logger
@@ -2838,6 +2838,9 @@ class Runner:
                                     async for chunk in provider.wrapped.generate_streaming(
                                         messages=event.action.messages,
                                         tools=event.action.tools,
+                                        **call_context_kwargs(
+                                            provider.wrapped, context, state.current_agent
+                                        ),
                                     ):
                                         chunks.append(chunk)
                                         if chunk.content and not context.is_subagent:
@@ -2868,6 +2871,9 @@ class Runner:
                                     pending_llm_response = await provider.wrapped.generate(
                                         messages=event.action.messages,
                                         tools=event.action.tools,
+                                        **call_context_kwargs(
+                                            provider.wrapped, context, state.current_agent
+                                        ),
                                     )
                             # Yield LLM_START for observability (without large payload)
                             observability_text = (

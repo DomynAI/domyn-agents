@@ -1430,7 +1430,21 @@ def _keep_unowned(config: dict[str, Any], existing: dict[str, Any] | None) -> di
         if key not in _WIZARD_OWNS:
             config.setdefault(key, value)
 
+    # The wizard rewrites the provider entry whole and never asks about its
+    # `pre_llm_call` hooks: carried across, or a model change would drop them.
     previous_agents = existing.get("agents")
+    previous_provider: dict[str, Any] = {}
+    if isinstance(previous_agents, list) and all(isinstance(a, dict) for a in previous_agents):
+        _, previous_provider = _entrypoint_agent_and_provider(existing)
+    providers = config.get("llm_providers")
+    if (
+        previous_provider.get("hooks")
+        and isinstance(providers, list)
+        and providers
+        and isinstance(providers[0], dict)
+    ):
+        providers[0].setdefault("hooks", previous_provider["hooks"])
+
     if not isinstance(previous_agents, list) or not previous_agents:
         return config
     rebuilt = config["agents"][0]

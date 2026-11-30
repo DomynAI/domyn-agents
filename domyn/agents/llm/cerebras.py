@@ -10,6 +10,7 @@ from pydantic import Field
 from domyn.agents.core.user_agent import http_client
 from domyn.agents.llm.base import (
     BaseLLMProvider,
+    LLMCallContext,
     LLMMessage,
     LLMResponse,
     LLMToolCall,
@@ -95,6 +96,7 @@ class CerebrasProvider(BaseLLMProvider):
         structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        call_context: LLMCallContext | None = None,
         **kwargs: Any,
     ) -> LLMResponse:
         """Call Cerebras API"""
@@ -129,6 +131,10 @@ class CerebrasProvider(BaseLLMProvider):
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
 
+        request = await self._apply_request_hooks(
+            self._llm_request(headers, payload, stream=False), call_context
+        )
+        headers, payload = request.headers, request.payload
         log_inference_request(logger, self.url, payload)
 
         # TODO: reuse a caller-provided httpx.AsyncClient instead of opening one per request.
@@ -204,6 +210,7 @@ class CerebrasProvider(BaseLLMProvider):
         structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        call_context: LLMCallContext | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[LLMResponse, None]:
         """Call Cerebras API with streaming support"""
@@ -242,6 +249,10 @@ class CerebrasProvider(BaseLLMProvider):
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
 
+        request = await self._apply_request_hooks(
+            self._llm_request(headers, payload, stream=True), call_context
+        )
+        headers, payload = request.headers, request.payload
         log_inference_request(logger, self.url, payload, stream=True)
 
         token_count = 0
