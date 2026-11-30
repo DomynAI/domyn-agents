@@ -1022,3 +1022,20 @@ class TestASummaryOfTheFirstMessage:
         assert done.metadata["changed"] is True
         assert sum(str(m.content).startswith(SUMMARY_MARKER) for m in out) == 1
         assert out == compactor.replay(history, state, AGENT)
+
+    @pytest.mark.asyncio
+    async def test_a_message_starting_with_the_marker_is_not_an_earlier_summary(self) -> None:
+        """Taken for an earlier summary, a pasted one was removed from the span, and alone
+        there it left nothing to put the new summary in place of: it was lost."""
+        provider = _Provider()
+        history = [
+            LLMMessage(role="system", content="sys"),
+            LLMMessage(role="user", content=SUMMARY_MARKER + "x" * 21_000, source_event_id="u0"),
+            LLMMessage(role="user", content="next?", source_event_id="u1"),
+        ]
+        compactor = _compactor()
+        state: dict[str, Any] = {}
+        plan = compactor.assess(history, _agent(provider))
+        out, _ = await compactor.run(history, plan, state, AGENT)
+
+        assert any(SUMMARY in str(m.content) for m in out)

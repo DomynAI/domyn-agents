@@ -2485,8 +2485,13 @@ def _is_request(message: LLMMessage) -> bool:
 
 
 def _is_summary(message: LLMMessage) -> bool:
-    """The message a summary replaced older history with."""
-    return isinstance(message.content, str) and message.content.startswith(SUMMARY_MARKER)
+    """The message a summary replaced older history with: ours have no source event, so a
+    real message starting with the marker is not one."""
+    return (
+        message.source_event_id is None
+        and isinstance(message.content, str)
+        and message.content.startswith(SUMMARY_MARKER)
+    )
 
 
 def _summarizable_span(
