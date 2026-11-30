@@ -131,6 +131,12 @@ DEFAULT_MAX_ITERATIONS = 1000
 DEFAULT_COMPACTION_MAX_TOKENS = 128_000
 """The most a request reaches before it is compacted, unless ``--compaction-max-tokens``
 says otherwise: a model with a larger window compacts here all the same."""
+DEFAULT_COMPACTION_PRUNE_TARGET = 0.8
+"""The share of the compaction threshold that dropping old tool outputs alone has to bring a
+request under, unless ``--compaction-prune-target`` says otherwise; above it, the older
+conversation is summarized as well (``TwoPhaseCompaction.prune_target``). Below 1, so that a
+pruning leaving the request just under the threshold does not have the next requests compact
+again, one after the other, over a long task."""
 BUILD_OPTIONS = {
     "base_url": "--model_url",
     "model": "--model_name",
@@ -138,6 +144,7 @@ BUILD_OPTIONS = {
     "context_window": "--context-window",
     "max_tokens": "--max-tokens",
     "compaction_max_tokens": "--compaction-max-tokens",
+    "compaction_prune_target": "--compaction-prune-target",
     "temperature": "--temperature",
     "reasoning_effort": "--reasoning-effort",
     "max_iterations": "--max-iterations",
@@ -164,6 +171,7 @@ def run_headless_config(
     reasoning_effort: str | None,
     max_iterations: int,
     compaction_max_tokens: int | None = DEFAULT_COMPACTION_MAX_TOKENS,
+    compaction_prune_target: float | None = DEFAULT_COMPACTION_PRUNE_TARGET,
     instructions: str | None,
     workspace: str,
     extra_roots: list[str] | None = None,
@@ -181,7 +189,9 @@ def run_headless_config(
     ``max_tokens_share`` has lowered it, so a ``max_tokens`` as large as the window
     leaves the prompt half of it rather than the tenth floor; with no ``max_tokens``,
     its own default. It compacts a request past ``compaction_max_tokens`` even when
-    the window holds more (``None``: the window alone decides).
+    the window holds more (``None``: the window alone decides), and summarizes when
+    dropping old tool outputs leaves the request above ``compaction_prune_target`` of
+    the threshold (``None``: the framework's own, the threshold itself).
     """
     generation_params: dict[str, Any] = {"max_tokens": max_tokens, "temperature": temperature}
     if reasoning_effort is not None:
@@ -203,6 +213,8 @@ def run_headless_config(
     compactor: dict[str, Any] = {"strategy": "two_phase"}
     if compaction_max_tokens is not None:
         compactor["max_context_tokens"] = compaction_max_tokens
+    if compaction_prune_target is not None:
+        compactor["prune_target"] = compaction_prune_target
 
     agent: dict[str, Any] = {
         "name": AGENT_NAME,
@@ -356,6 +368,17 @@ def run_headless_command(
             f"holds more (default: {DEFAULT_COMPACTION_MAX_TOKENS})"
         ),
     ),
+    compaction_prune_target: float = typer.Option(
+        DEFAULT_COMPACTION_PRUNE_TARGET,
+        "--compaction-prune-target",
+        min=0.0,
+        max=1.0,
+        help=(
+            "When compacting, summarize the older conversation unless dropping old tool "
+            "outputs alone brings the request under this share of the compaction "
+            f"threshold, 0 to 1 (default: {DEFAULT_COMPACTION_PRUNE_TARGET})"
+        ),
+    ),
     temperature: float | None = typer.Option(
         None, "--temperature", help="Sampling temperature (default: null, the endpoint's)"
     ),
@@ -455,6 +478,7 @@ def run_headless_command(
             context_window=context_window,
             max_tokens=max_tokens,
             compaction_max_tokens=compaction_max_tokens,
+            compaction_prune_target=compaction_prune_target,
             temperature=temperature,
             reasoning_effort=None if reasoning_effort == NO_REASONING_EFFORT else reasoning_effort,
             max_iterations=max_iterations,
