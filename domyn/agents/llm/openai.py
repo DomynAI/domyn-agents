@@ -8,6 +8,7 @@ from pydantic import Field, computed_field
 
 from domyn.agents.llm.base import (
     BaseLLMProvider,
+    LLMCallContext,
     LLMMessage,
     LLMResponse,
     LLMToolCall,
@@ -196,6 +197,7 @@ class OpenAIProvider(BaseLLMProvider):
         structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        call_context: LLMCallContext | None = None,
         **kwargs: Any,
     ) -> LLMResponse:
         """Call OpenAI Responses API"""
@@ -230,6 +232,10 @@ class OpenAIProvider(BaseLLMProvider):
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
 
+        request = await self._apply_request_hooks(
+            self._llm_request(headers, payload, stream=False), call_context
+        )
+        headers, payload = request.headers, request.payload
         log_inference_request(logger, self.url, payload)
 
         async with llm_client(self.non_stream_read_timeout) as client:
@@ -295,6 +301,7 @@ class OpenAIProvider(BaseLLMProvider):
         structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        call_context: LLMCallContext | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[LLMResponse, None]:
         """Call OpenAI Responses API with streaming"""
@@ -329,6 +336,10 @@ class OpenAIProvider(BaseLLMProvider):
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
 
+        request = await self._apply_request_hooks(
+            self._llm_request(headers, payload, stream=True), call_context
+        )
+        headers, payload = request.headers, request.payload
         log_inference_request(logger, self.url, payload, stream=True)
 
         token_count = 0

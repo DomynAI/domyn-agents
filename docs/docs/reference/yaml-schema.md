@@ -37,6 +37,7 @@ Any string value can contain `${NAME}`, replaced with the environment variable `
 | `model_name` | `str` | required | The model. |
 | `reference` | `str` | | Instead of `type`: the name of a provider registered in Python with `@llm_provider`, copied under this entry's `name`. |
 | `config_params` | `dict` | | With `reference`: options to change on the copy; dictionaries are merged. With `type`: options added to the entry's own. Any option except `type`, `model_name`, `name`, `url` and `reference`. |
+| `hooks` | list of `str` | `[]` | Names of `pre_llm_call` hooks, run before every request the provider sends. See [LLM request hooks](../guides/hooks.md#llm-request-hooks). |
 
 The other keys depend on `type` (`url`, `api_key`, `generation_params`, `context_window`, `vision`, …). See [LLM providers](../guides/llm-providers.md).
 
@@ -133,9 +134,9 @@ A server or tool with `use_oauth` and no `oauth_provider` uses an in-memory prov
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `name` | `str` | required | Name of the function in `path`, and the name agents and tools refer to. |
+| `name` | `str` | required | Name of the function in `path`, and the name agents, tools and LLM providers refer to. |
 | `type` | `listener` \| `updater` | required, unless `reference` | `listener` observes and runs concurrently; `updater` can change what it receives. |
-| `trigger` | `pre_agent_call` \| `post_agent_call` \| `on_agent_event` \| `pre_tool_approval` \| `pre_tool_call` \| `post_tool_call` | required | When it runs. The first three attach to agents, the last three to tools. |
+| `trigger` | `pre_agent_call` \| `post_agent_call` \| `on_agent_event` \| `pre_tool_approval` \| `pre_tool_call` \| `post_tool_call` \| `pre_llm_call` | required | When it runs. The first three attach to agents, the next three to tools, `pre_llm_call` to LLM providers. |
 | `path` | `str` | required, unless `reference` or `url` | The Python file that defines the function. |
 | `url` | `str` | | Instead of `path`: an HTTP endpoint called as the hook. |
 | `method` | `GET` \| `POST` \| `PUT` \| `DELETE` \| `PATCH` | `POST` | With `url`: the HTTP method. |

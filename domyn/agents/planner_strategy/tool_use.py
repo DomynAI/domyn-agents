@@ -59,6 +59,7 @@ from domyn.agents.llm.base import (
     TokenUsage,
     add_token_usage,
     context_limit_from_error,
+    call_context_kwargs,
     is_context_overflow,
     is_transient,
     may_be_context_overflow,
@@ -872,7 +873,13 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                                 # the same turn, this content is a user-visible preamble,
                                 # not internal thought; do not copy it onto the tool event.
                                 async for chunk in agent.llm_provider.generate_streaming(
-                                    messages=messages, tools=tool_defs if tool_defs else None
+                                    messages=messages,
+                                    tools=tool_defs if tool_defs else None,
+                                    **call_context_kwargs(
+                                        getattr(agent, "llm_provider", None),
+                                        interaction_context,
+                                        agent,
+                                    ),
                                 ):
                                     last_chunk = chunk
                                     if chunk.reasoning_content:
@@ -938,6 +945,11 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                                 response = await agent.llm_provider.generate(
                                     messages=messages,
                                     tools=tool_defs if tool_defs else None,
+                                    **call_context_kwargs(
+                                        getattr(agent, "llm_provider", None),
+                                        interaction_context,
+                                        agent,
+                                    ),
                                 )
                         except Exception as e:
                             # A stream broken off midway, a timeout, a 429 or 5xx: the
