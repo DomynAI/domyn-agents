@@ -872,6 +872,37 @@ class TestAnAssumedWindowTheModelWentPast:
         assert all("DOCSTART" in str([m.content for m in seen]) for seen in provider.seen)
 
     @pytest.mark.asyncio
+    async def test_max_context_tokens_still_compacts(self) -> None:
+        """The cap is a choice, not a guess: it holds past a window the model took."""
+        from domyn.agents.llm import LLMResponse
+        from domyn.agents.llm.context_window import assume_context_window, window_taken
+        from tests.cli.test_repl_session import ScriptedProvider, _repl
+
+        class Counting(ScriptedProvider):
+            seen: list[Any]
+
+            async def generate(self, messages: Any, **kwargs: Any) -> Any:
+                self.seen.append(list(messages))
+                size = sum(len(str(m.content)) for m in messages)
+                return LLMResponse(
+                    content=self.answer,
+                    generated_tokens=50,
+                    execution_time=0.0,
+                    usage={"prompt_tokens": size // 3, "completion_tokens": 50},
+                )
+
+        paste = "DOCSTART " + "lorem ipsum dolor " * 5_000  # ~30k estimated
+        repl, _ = _repl(paste, "what is in the doc?")
+        repl._agent.planner.compactor.policy.max_context_tokens = 5_000
+        provider = Counting(name="main", context_window=20_000, seen=[])
+        assume_context_window(provider, 20_000)
+        repl._agent.llm_provider = provider
+        await repl.run()
+
+        assert window_taken(provider)
+        assert "DOCSTART" not in str([m.content for m in provider.seen[-1]]), "not compacted"
+
+    @pytest.mark.asyncio
     async def test_no_compaction_is_announced_against_it(self) -> None:
         """After a /clear in the same process, below the window: no threshold to show."""
         from domyn.agents.llm import LLMResponse

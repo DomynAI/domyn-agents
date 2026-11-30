@@ -783,7 +783,7 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                 key=record,
             )
             if compaction_plan.needed and not self.compactor.awaits_rejection(
-                messages, agent, tool_defs, turn_context
+                messages, agent, tool_defs, turn_context, compaction_plan.budget
             ):
                 yield self.compactor.start_event(compaction_plan, agent.name)
                 messages, compaction_done = await self.compactor.run(

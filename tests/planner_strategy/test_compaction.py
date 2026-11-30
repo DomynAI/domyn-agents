@@ -1250,6 +1250,28 @@ class TestAMessageNoWindowHolds:
         assert usage["threshold_tokens"] is None, "a threshold never reached"
         assert usage["strategy"] is not None
 
+    def test_an_assumed_window_the_model_took_still_compacts_at_the_cap(self) -> None:
+        """The cap is a choice, not a guess: waiting for a rejection, a session capped at
+        128k grew past it once the model took one request over the assumed window."""
+        from domyn.agents.llm.context_window import assume_context_window, raise_assumed_window
+
+        provider = VLLMProvider(model_name="m", url="http://llm.test/v1/chat/completions")
+        assume_context_window(provider, 5_000)
+        agent = SimpleNamespace(name="Assistant", llm_provider=provider)
+        raise_assumed_window(provider, 6_000)
+        messages = self._pasted(15_000)
+        capped, uncapped = _active(max_context_tokens=500), _active(max_context_tokens=10_000)
+
+        plan = capped.assess(messages, agent)
+        assert plan.needed and not capped.awaits_rejection(messages, agent, None, None, plan.budget)
+        usage = capped.usage_metadata(messages, None, agent)[CONTEXT_USAGE_METADATA_KEY]
+        assert usage["threshold_tokens"] == 500
+
+        plan = uncapped.assess(messages, agent)
+        assert plan.needed and uncapped.awaits_rejection(messages, agent, None, None, plan.budget)
+        usage = uncapped.usage_metadata(messages, None, agent)[CONTEXT_USAGE_METADATA_KEY]
+        assert usage["threshold_tokens"] is None
+
     def test_a_rejection_stating_no_window_makes_it_compact_again(self) -> None:
         """Taken, it would wait for the next rejection with every request that grew past
         the real window."""

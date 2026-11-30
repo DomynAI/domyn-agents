@@ -541,6 +541,10 @@ class Budget(BaseModel):
     def over_threshold(self) -> bool:
         return self.current_tokens > self.threshold_tokens
 
+    @property
+    def over_cap(self) -> bool:
+        return self.max_context_tokens is not None and self.current_tokens > self.max_context_tokens
+
     def tokens_for(self, messages: list[LLMMessage]) -> int:
         """The whole request built on ``messages`` instead: estimated, plus the share of
         the correction that belongs to the text they kept. ``current_tokens`` on the
@@ -1609,17 +1613,21 @@ class Compactor(BaseModel):
         shows and the number the threshold is checked against are one number.
         Threshold and strategy name only when a compaction will actually happen:
         a threshold announced and never reached is misinformation. Against an assumed
-        window the model went past only a rejection compacts (`awaits_rejection`), so
-        the strategy is named without a threshold.
+        window the model went past only a rejection compacts (`awaits_rejection`), or
+        ``max_context_tokens``: without it, the strategy is named without a threshold.
         """
         window = _context_window(agent)
         memory = [m for m in (turn_context or []) if getattr(m, "part", None) == "memory"]
         threshold = None
         taken = window_taken(getattr(agent, "llm_provider", None))
-        if self.active and window is not None and not taken:
+        if self.active and window is not None:
+            cap = self.policy.max_context_tokens
             reserve = _reserve(self.policy, agent)
             floor = _threshold_floor(self.policy, agent, window, reserve)
-            threshold = _threshold(window, reserve, floor, self.policy.max_context_tokens)
+            threshold = _threshold(window, reserve, floor, cap)
+            # Taken, the window is only a size it is not below: the cap alone compacts.
+            if taken and threshold != cap:
+                threshold = None
         usage = measure(
             messages,
             tool_defs,
@@ -1702,12 +1710,15 @@ class Compactor(BaseModel):
         agent: Any,
         tool_defs: list[dict[str, Any]] | None,
         turn_context: list[LLMMessage] | None,
+        budget: Budget | None = None,
     ) -> bool:
         """Under an assumed window, nothing is compacted before a rejection says where
         the window is: for a request a declared window of its size would refuse, or once
-        the model took a request that large, which proves only that it holds that much."""
+        the model took a request that large, which proves only that it holds that much.
+        A request over ``max_context_tokens`` (``budget``'s) is compacted all the same:
+        the cap is a choice, not a guess."""
         provider = getattr(agent, "llm_provider", None)
-        if not window_assumed(provider):
+        if not window_assumed(provider) or (budget is not None and budget.over_cap):
             return False
         return window_taken(provider) or bool(
             self.oversized_requests(messages, agent, tool_defs, turn_context, assumed=True)
