@@ -140,7 +140,7 @@ An unknown `strategy` name falls back to `two_phase`, with a warning in the log.
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `enabled` | `bool` | `True` | `False` turns automatic compaction off. |
-| `protect_first_n` | `int` | `1` | Messages after the system prompt that are never compacted. |
+| `protect_first_n` | `int` | `1` | Messages after the system prompt that are never compacted, unless larger than the verbatim tail or a summary. |
 | `keep_last_user_messages` | `int` | `1` | The latest user messages a summary never replaces, the model's included. |
 | `prune_tool_results_over_chars` | `int` | `200` | Tool outputs at or below this length are never pruned. |
 | `keep_recent_tool_results` | `int` | `3` | For a [compaction on request](#compacting-on-request): how many of the latest results it leaves alone. |

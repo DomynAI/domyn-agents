@@ -846,3 +846,37 @@ class TestASummaryThatSavesNothing:
         plan = compactor.assess(messages, _agent(provider))
         await compactor.run(messages, plan, state, AGENT)
         assert len(provider.seen) == 2, "each agent's declined span is its own"
+
+
+class TestASummaryOfTheFirstMessage:
+    @pytest.mark.asyncio
+    async def test_is_summarized_again_with_the_rest(self) -> None:
+        """A paste sent first, summarized, sits right after the system prompt: protected
+        there as the head, the next summary left it out and replaced it."""
+        provider = _Provider(answer="The paste holds the code word ZEBRA.")
+        history = [
+            LLMMessage(role="system", content="sys"),
+            LLMMessage(role="user", content="x" * 21_000, source_event_id="u0"),
+            LLMMessage(role="assistant", content="got it", source_event_id="a0"),
+            LLMMessage(role="user", content="next?", source_event_id="u1"),
+        ]
+        compactor = _compactor()
+        state: dict[str, Any] = {}
+        plan = compactor.assess(history, _agent(provider))
+        await compactor.run(history, plan, state, AGENT)
+        assert read_record(state, AGENT).summary, "the fixture must summarize the paste"
+
+        history.append(LLMMessage(role="assistant", content="ok", source_event_id="a1"))
+        for index in range(2, 12):
+            history += [
+                LLMMessage(role="user", content="detail " * 400, source_event_id=f"u{index}"),
+                LLMMessage(role="assistant", content="answer " * 400, source_event_id=f"a{index}"),
+            ]
+        history.append(LLMMessage(role="user", content="last?", source_event_id="ulast"))
+        provider.answer = SUMMARY
+        view = compactor.replay(history, state, AGENT)
+        plan = compactor.assess(view, _agent(provider))
+        await compactor.run(view, plan, state, AGENT)
+
+        assert len(provider.seen) == 2, "the fixture must summarize again"
+        assert any("ZEBRA" in (m.content or "") for m in provider.seen[1])

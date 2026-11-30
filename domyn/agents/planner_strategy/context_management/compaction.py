@@ -185,7 +185,8 @@ class CompactionPolicy(BaseModel):
         ge=0,
         description=(
             "Head messages protected beyond the system prompt: without the first "
-            "exchange the conversation loses its framing."
+            "exchange the conversation loses its framing. One larger than the tail, "
+            "or a summary, is not protected."
         ),
     )
     keep_last_user_messages: int = Field(
@@ -810,10 +811,11 @@ class TokenBudgetSplitter(BaseModel):
         keep_recent_tokens: int,
     ) -> int:
         """The system prompt plus the first ``protect_first_n``, up to one larger than the
-        tail: a first message that size is no framing, and is left to the summary."""
+        tail: a first message that size is no framing, and is left to the summary. A
+        summary is no framing either: in the head, the next summary would leave it out."""
         size = 1 if messages and messages[0].role == "system" else 0
         for message in messages[size : size + policy.protect_first_n]:
-            if estimator.estimate_messages([message]) > keep_recent_tokens:
+            if _is_summary(message) or estimator.estimate_messages([message]) > keep_recent_tokens:
                 break
             size += 1
         return size
@@ -1485,13 +1487,14 @@ class Compactor(BaseModel):
         return outcome.messages, done
 
     def _request_tokens(self, messages: list[LLMMessage], budget: Budget | None) -> int | None:
-        """The current request with what every request carries, estimated: over the
-        threshold, no compaction can get under it."""
+        """The current request with what every request carries, counted as the threshold
+        is (with its share of the correction): over the threshold, no compaction can get
+        under it."""
         requests = _last_requests(messages, 1)
         if budget is None or not requests:
             return None
         system = [m for m in messages if m.role == "system"]
-        return int(self.estimator.estimate_messages(system + requests)) + budget.fixed_tokens
+        return budget.tokens_for(system + requests)
 
     def usage_metadata(
         self,
@@ -2408,11 +2411,12 @@ def _last_requests(messages: list[LLMMessage], count: int) -> list[LLMMessage]:
 
 def _is_request(message: LLMMessage) -> bool:
     """A user message that asks something: not a tool result, not a summary."""
-    return (
-        message.role == "user"
-        and not _is_tool_result(message)
-        and not (isinstance(message.content, str) and message.content.startswith(SUMMARY_MARKER))
-    )
+    return message.role == "user" and not _is_tool_result(message) and not _is_summary(message)
+
+
+def _is_summary(message: LLMMessage) -> bool:
+    """The message a summary replaced older history with."""
+    return isinstance(message.content, str) and message.content.startswith(SUMMARY_MARKER)
 
 
 def _summarizable_span(

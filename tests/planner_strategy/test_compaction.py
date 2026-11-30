@@ -35,6 +35,7 @@ from domyn.agents.planner_strategy import HeuristicEstimator, ToolUseContextMana
 from domyn.agents.planner_strategy.context_management.compaction import (
     CONTEXT_USAGE_METADATA_KEY,
     DEFAULT_RESERVE_TOKENS,
+    SUMMARY_MARKER,
     Budget,
     CompactionConfig,
     CompactionOutcome,
@@ -1166,3 +1167,40 @@ class TestALargeOlderRequestCanBeSummarized:
             estimator=HeuristicEstimator(),
         )
         assert split.head == messages[:1]
+
+    def test_a_summary_after_the_system_prompt_is_not_protected(self) -> None:
+        """Protected as the head, the summary of a first paste was left out of the next
+        summary, which replaced it."""
+        messages = [
+            _msg("system", "sys"),
+            _msg("user", f"{SUMMARY_MARKER}\nthe paste"),
+            _msg("assistant", "ok"),
+            _msg("user", "and?"),
+        ]
+        split = TokenBudgetSplitter().split(
+            messages,
+            policy=CompactionPolicy(keep_recent_tokens=1_000, protect_first_n=1),
+            estimator=HeuristicEstimator(),
+        )
+        assert split.head == messages[:1]
+
+
+class TestTheSizeOfTheCurrentRequest:
+    def test_is_counted_as_the_threshold_is(self) -> None:
+        """Estimated alone, prose the provider counts at 0.6 of the estimate looked over
+        the threshold, and the CLI blamed the message instead of pointing to /clear."""
+        request = _msg("user", "word " * 12_000)
+        messages = [_msg("system", "sys"), request]
+        estimated = int(HeuristicEstimator().estimate_messages(messages))
+        budget = Budget(
+            context_window=24_000,
+            reserve_tokens=4_000,
+            current_tokens=int(estimated * 0.6),
+            message_tokens=estimated,
+            correction_tokens=int(estimated * 0.6) - estimated,
+            correction_base_tokens=estimated,
+            estimator=HeuristicEstimator(),
+        )
+        assert estimated > budget.threshold_tokens, "the fixture must look over on estimate"
+
+        assert _active()._request_tokens(messages, budget) <= budget.threshold_tokens
