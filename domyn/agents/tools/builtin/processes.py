@@ -220,6 +220,50 @@ def new_record(command: str, conversation: str = "", *, home: str = HOME) -> Pro
 # --------------------------------------------------------------------------- #
 
 
+def _pgid_of(pid: str) -> str:
+    """Shell printing the process group of ``pid``, spaces included.
+
+    Three places, tried in order. Git Bash has ``/proc/<pid>/pgid``. Linux has
+    ``/proc/<pid>/stat``, whose fifth field is the group; the second is the
+    command name in brackets and may hold spaces, so the fields are counted from
+    its closing bracket. Only macOS, which has no ``/proc``, gets to ``ps -o pgid=
+    -p``: BusyBox's ``ps`` (Alpine) has no ``-p``, and going to it first left the
+    group empty there, which ``build_kill`` then read as a match and killed nothing.
+    """
+    return (
+        f"{{ cat /proc/{pid}/pgid 2>/dev/null || "
+        f"{{ [ -r /proc/{pid}/stat ] && sed 's/.*) //' /proc/{pid}/stat | cut -d' ' -f3; }} || "
+        f"ps -o pgid= -p {pid}; }}"
+    )
+
+
+def _alive(pid: str) -> str:
+    """Shell that succeeds while ``pid`` is a live process, never for a zombie.
+
+    ``kill -0`` succeeds on a zombie, and in a container there is one for every
+    command: the wrapper is reparented to PID 1, which there is usually the CLI
+    itself or ``tail``, and neither reaps what it did not start. ``/ps`` then
+    listed every finished command as running, for ever. The state is the first
+    field after the command name in ``/proc/<pid>/stat``; macOS has no ``/proc``
+    and has init reaping for it. Builtins only, as ``build_discover`` runs it
+    once per process and every program costs tens of milliseconds under Git Bash.
+    """
+    return (
+        f'{{ kill -0 "{pid}" 2>/dev/null && '
+        f"{{ Z=; [ -r /proc/{pid}/stat ] && read -r Z < /proc/{pid}/stat; "
+        f'Z=${{Z##*") "}}; [ "${{Z%% *}}" != Z ]; }}; }}'
+    )
+
+
+# The shell the wrapper and the command run in: bash where there is one, else the
+# system's sh. Alpine has no bash unless it is installed, and asking for it there
+# failed where nothing could see it: the wrapper never started, so the command
+# never ran, never wrote its exit file, and looked like it was running forever.
+# The wrapper is POSIX sh for that reason; the command is the model's, written for
+# bash, and most of it is sh as well — what is not fails with an error it can read.
+_SHELL = "$(command -v bash || command -v sh)"
+
+
 # Every operation reports through this, so a launch that finishes in time and a
 # poll ten minutes later parse identically. The handle is the nonce: a command
 # would have to print this exact line to confuse the parser.
@@ -304,7 +348,7 @@ def _report(record: ProcessRecord, *, from_cursor: bool) -> str:
         # that line — so a report that trusted the file alone would call it
         # "still running" forever.
         f"PID=$(cat {d}/run.pid 2>/dev/null); "
-        f'if kill -0 "$PID" 2>/dev/null; then echo "alive=1"; else echo "alive=0"; fi; '
+        f'if {_alive("$PID")}; then echo "alive=1"; else echo "alive=0"; fi; '
         f'if [ -f {exit_file} ]; then echo "exit_code=$(cat {exit_file})"; fi; '
         f'echo "killed=$([ -f {d}/run.killed ] && echo 1 || echo 0)"; '
         f'echo "reason=$(cat {d}/run.killed 2>/dev/null || echo none)"; '
@@ -335,16 +379,16 @@ def _report(record: ProcessRecord, *, from_cursor: bool) -> str:
 # quoting happens once instead of at every join; the source stays readable enough
 # to review; and **it lands on disk**, so when something behaves oddly the thing
 # that ran can be opened and read instead of reconstructed from memory.
-_WRAPPER = """#!/usr/bin/env bash
-# Written by domyn-agents. Runs detached; nothing waits for it.
+_WRAPPER = """#!/bin/sh
+# Written by domyn-agents. Runs detached; nothing waits for it. POSIX sh, as
+# bash may not be there (Alpine): run by bash where it is.
 # The folder is assigned once, quoted, and read as "$D" everywhere: it can be any
 # absolute path (a project's folder), and inside double quotes `$` and `"` in it
 # would otherwise be shell.
 D={dir}
 echo $$ > "$D/run.pid"
-# Git Bash's ps has no -o: there the group is in /proc/<pid>/pgid, which Linux
-# does not have and macOS has no /proc for, so those fall through to ps.
-{{ cat /proc/$$/pgid 2>/dev/null || ps -o pgid= -p $$; }} | tr -d ' ' > "$D/run.pgid"
+{pgid} | tr -d ' ' > "$D/run.pgid"
+SH={shell}
 
 # The backstop for the guarantee detaching gives up, inside the group it
 # polices: when it fires, the session that started it may be long closed.
@@ -461,7 +505,7 @@ compact_once() {{
   done ) &
 
 {stdin_open}env PYTHONUNBUFFERED=1 TERM=dumb COLORTERM= \
-    bash "$D/cmd.sh" >> "$D/out.log" 2>> "$D/err.log" {stdin_redirect}
+    "$SH" "$D/cmd.sh" >> "$D/out.log" 2>> "$D/err.log" {stdin_redirect}
 echo $? > "$D/run.exit"
 
 # Once more, now that nothing is writing. The loop above leaves when the command
@@ -537,6 +581,8 @@ def build_launch(
     stdin_open = 'exec 3< "$D/stdin.in"\nrm -f "$D/stdin.in"\n' if stdin is not None else ""
     wrapper = _WRAPPER.format(
         dir=d,
+        pgid=_pgid_of("$$"),
+        shell=_SHELL,
         max_lifetime=int(max_lifetime),
         grace=grace,
         check_every=LOG_CHECK_EVERY_S,
@@ -571,7 +617,7 @@ def build_launch(
     # with an exit status of 0 — so its absence is expected, not an error.
     launch = (
         f"SETSID=$(command -v setsid || true); "
-        f"nohup $SETSID bash {d}/run.sh > /dev/null 2>&1 < /dev/null &"
+        f'SH={_SHELL}; nohup $SETSID "$SH" {d}/run.sh > /dev/null 2>&1 < /dev/null &'
     )
 
     return (
@@ -619,7 +665,7 @@ def build_sweep(records: list[ProcessRecord]) -> str:
         d = shlex.quote(record.dir)
         parts.append(
             f"P=$(cat {d}/run.pid 2>/dev/null); "
-            f'if kill -0 "$P" 2>/dev/null; then A=1; else A=0; fi; '
+            f"if {_alive('$P')}; then A=1; else A=0; fi; "
             f'echo "{record.handle} $A $(cat {d}/run.exit 2>/dev/null || echo -) '
             f"$([ -f {d}/run.killed ] && echo 1 || echo 0) "
             f"$(cat {d}/run.started 2>/dev/null || echo 0) $(date +%s) "
@@ -650,7 +696,7 @@ def build_discover(conversation: str = "", *, home: str = HOME) -> str:
         '[ -d "$p" ] || continue; '
         "p=${p%/}; h=${p##*/}; "
         'P=; [ -f "$p/run.pid" ] && read -r P < "$p/run.pid"; '
-        'if [ -n "$P" ] && kill -0 "$P" 2>/dev/null; then A=1; else A=0; fi; '
+        f'if [ -n "$P" ] && {_alive("$P")}; then A=1; else A=0; fi; '
         'X=; [ -f "$p/run.exit" ] && read -r X < "$p/run.exit"; '
         'K=0; [ -f "$p/run.killed" ] && K=1; '
         'T=; [ -f "$p/run.started" ] && read -r T < "$p/run.started"; '
@@ -717,7 +763,9 @@ def parse_sweep(output: str) -> dict[str, dict[str, Any]]:
         handle, alive, exit_code, killed, started, now, mtime, out_bytes = bits
         began, clock, touched = _as_int(started) or 0, _as_int(now) or 0, _as_int(mtime) or 0
         found[handle] = {
-            "running": alive == "1",
+            # The exit file is written last, so it settles it whatever the pid
+            # says: a wrapper left a zombie by a PID 1 that does not reap.
+            "running": alive == "1" and exit_code == "-",
             "exit_code": None if exit_code == "-" else _as_int(exit_code),
             "killed": killed == "1",
             "elapsed_s": max(0, clock - began) if began else 0,
@@ -794,8 +842,8 @@ def build_kill(record: ProcessRecord, grace: int = DEFAULT_GRACE_S) -> str:
     d = shlex.quote(record.dir)
     return (
         f"PID=$(cat {d}/run.pid 2>/dev/null); PGID=$(cat {d}/run.pgid 2>/dev/null); "
-        f'if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null && '
-        f'[ "$({{ cat /proc/$PID/pgid 2>/dev/null || ps -o pgid= -p $PID; }} | tr -d \' \')" = "$PGID" ]; then '
+        f'if [ -n "$PID" ] && [ -n "$PGID" ] && [ ! -f {d}/run.exit ] && {_alive("$PID")} && '
+        f'[ "$({_pgid_of("$PID")} | tr -d \' \')" = "$PGID" ]; then '
         f'kill -TERM -"$PGID" 2>/dev/null; sleep {grace}; kill -KILL -"$PGID" 2>/dev/null; '
         f'echo "[stopped by the agent at $(date -u +%Y-%m-%dT%H:%M:%SZ)]" >> {d}/out.log; '
         f"echo killed > {d}/run.killed; echo stopped; "
