@@ -6,7 +6,7 @@ description: "Hand the agent one task with domyn run-headless: it carries it out
 
 # Unattended tasks
 
-`domyn run-headless` hands the agent one task and lets it work on its own until it is done. Nobody approves its tool calls, nobody answers its questions, and no message follows: what counts is what the agent leaves behind when it exits. It is for running domyn where nobody is at the keyboard, such as a container, a CI job or a benchmark.
+`domyn run-headless` hands the agent one task and lets it work on its own until it is done. Nobody approves its tool calls, nobody answers its questions, and no message follows: what counts is what the agent leaves behind when it exits. It is for running domyn where nobody is at the keyboard, such as a container or a CI job.
 
 It needs no `domyn setup` and reads nothing of one. The endpoint, the model and the key are given on the command line, and everything the session writes goes into a folder of its own. To run with a configuration of your own instead, give it with [`--config`](#running-a-configuration-of-your-own).
 
@@ -64,9 +64,8 @@ Without `--config`, the session runs with the following.
 
 - **Tools**: the [file tools and `run_command`](tools-and-approvals.md), on the machine `domyn run-headless` runs on (never in a Docker container). Commands see every variable of the environment it was started with, the key's included, and use the Python environment they find rather than one of their own. Commands start in the folder `domyn run-headless` was started in (a container's `WORKDIR`), relative paths are read from there, the standing instructions name it, and the file tools reach the whole machine. `--workspace <folder>` instead makes that folder the only one the file tools reach, and the one commands start in.
 - **Skills**: none. The built-in [skills](../guides/skills.md) are not installed; a `--config` file can declare skills of its own.
-- **Standing instructions**: a short text telling the model it works alone, that the message is a task to carry out rather than a question, that nobody will answer a question or read a plan, to install what is missing and fix errors on the way, to follow the request's names and paths exactly, to settle a doubt from what is written rather than from a guess about the grader, not to look for the task's tests or answer, to copy what an irreversible operation would destroy and not to commit unless asked, to check the result through the interface the request names (and run a project's tests before and after), to leave services running, to stop once every requirement is shown met by a check rather than doing more than was asked, and to end with a short summary. Without it a model tends to describe the steps and offer to carry them out, and with nobody to accept, the session ends on the offer. `--instructions <file>` replaces the text with the file's, `--no-instructions` runs without any. See [Standing instructions](../guides/standing-instructions.md).
+- **Standing instructions**: a short text telling the model it works alone, that the message is a task to carry out rather than a question, that nobody will answer a question or read a plan, to install what is missing and fix errors on the way, to follow the request's names and paths exactly, to settle a doubt from what is written rather than from a guess, to copy what an irreversible operation would destroy and not to commit unless asked, to check the result through the interface the request names (and run a project's tests before and after), to leave services running, to stop once every requirement is shown met by a check rather than doing more than was asked, and to end with a short summary. Without it a model tends to describe the steps and offer to carry them out, and with nobody to accept, the session ends on the offer. `--instructions <file>` replaces the text with the file's, `--no-instructions` runs without any. See [Standing instructions](../guides/standing-instructions.md).
 - **Steps**: up to 1000 model calls in the turn (`--max-iterations`).
-- **Time**: no limit of its own. `--time-budget <seconds>` tells the session how long it has, counted from its start, for a run that is stopped from outside when time is up (a benchmark's time limit, a CI job's): the agent is told at half time how much is left, and when the last 2/15 of the time begins (at least 45 seconds, at most 12 minutes) it is told to start nothing new and leave every file and service in place. The session itself stops nothing: when the time runs out, whoever runs it does.
 - **Replies**: not streamed. Each reply arrives whole, and is waited for however long the model takes: a call is not cut while the model is still thinking, only when the server cannot be reached or the connection dies (see [LLM providers](../guides/llm-providers.md#provider-specific-options)). A `--config` file sets `stream` on its own agents.
 
 ## Running a configuration of your own
@@ -92,8 +91,8 @@ The answer, the tool calls and the agent's summary are printed as the session go
 
 The exit code is `0` once the turn has ended, whatever its outcome: an error from the model ends the turn too, and is printed. It is `130` when the turn is interrupted with Ctrl+C, `2` for a mistake on the command line (no task, no `--model_url`, an unset key variable), and `1` when the agent cannot be built.
 
-## In a container or a benchmark
+## In a container or in CI
 
 - Give the task with `--prompt-file`. On the command line, a `pkill -f <word>` the agent runs to stop its own processes matches domyn's command line too whenever the task contains the word, and stops domyn.
 - Give a `--state-dir` outside `/tmp` when the agent may clean up `/tmp`: the conversation is there.
-- Keep `--workspace /` when the task's files can be anywhere in the container (`/app`, `/etc`, `/tmp`), as with other agents run this way; give a folder to keep the file tools inside it.
+- Leave `--workspace` out when the task's files can be anywhere in the container (`/app`, `/etc`, `/tmp`): commands start in the folder domyn is started in and the file tools reach the whole machine. Give a folder to keep the file tools inside it.
