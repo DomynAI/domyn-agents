@@ -1,7 +1,7 @@
 """``domyn run-headless``: one task, carried out to the end with nobody to answer and no
 follow-up, then exit.
 
-For running domyn as a harness: in a container, in CI, on a benchmark. It needs no
+For running domyn as a harness: in a container or in CI. It needs no
 ``domyn setup`` and reads nothing a setup left: not ``~/.domyn/config.yaml``, its
 credentials, approvals, remembered settings or history. Its whole configuration is
 built from the command line into a folder of its own
@@ -21,9 +21,6 @@ What differs from an interactive session, because nobody answers:
 * **Auto-approve is on** for every tool call. The hardline rules still apply.
 * **One turn.** The task is the only message; the session ends when the agent ends
   its turn, without reading the input.
-* **A clock, when given one** (``--time-budget``, seconds from the start): the agent is
-  told at half time how much is left, and when the time kept for landing the work begins
-  (`time_plan`) to start nothing new and leave the work in place.
 * **Standing instructions** say so (`DEFAULT_INSTRUCTIONS`): work alone, do the work,
   do not ask. Given inline, so no file is needed; ``--instructions`` replaces them.
 * **No step cap** to speak of (``--max-iterations``, 1000 by default against the
@@ -46,8 +43,6 @@ import os
 import shlex
 import sys
 import tempfile
-import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -90,20 +85,17 @@ question, and the session ends when you stop.
   formats and output wording it asks for, as written. A relative path in the request is relative to
   the folder you start in.
 - **Decide from what is written.** When two readings are possible, settle it from the request, the
-  files and the data, never from a guess about how the work will be graded or what its author
-  probably meant. A reading you worked out from the written sources is not abandoned for a hunch.
-- **Do not look for the answer.** Do not search the machine or the internet for this task's tests,
-  grader, reference solution or published answer. Solve the task as stated.
+  files and the data, never from a guess about what its author probably meant. A reading you worked
+  out from the written sources is not abandoned for a hunch.
 - **Keep it reversible.** Do only the destructive operations the request asks for. Before one
   that cannot be undone (rewriting git history, `git reset --hard`, deleting data, opening a
   database whose journal or WAL holds the data), copy what it would destroy. Do not commit or create
   branches unless the request asks you to.
-- **Check your work the way it will be checked.** Run what you built and confirm it does what was
-  asked, through the interface the request names: the command, the program, the service, the
-  library's real classes, on the real input. Read back the files you produced. Use the system's own
-  interpreter and tools, as whoever checks it will. When a project has tests, run them before and
-  after your change, and leave the ones that passed passing. If a check fails, fix it and check
-  again.
+- **Check your work.** Run what you built and confirm it does what was asked, through the interface
+  the request names: the command, the program, the service, the library's real classes, on the real
+  input. Read back the files you produced. Use the system's own interpreter and tools. When a project
+  has tests, run them before and after your change, and leave the ones that passed passing. If a
+  check fails, fix it and check again.
 - **Leave it working.** A server that has to keep running stays running when you finish; files go
   where the request says they go. Scratch files go in `/tmp`, not in the project.
 
@@ -123,73 +115,17 @@ What the built-in prompts of other coding agents run without a user say, and wha
 nobody to answer needs: without them a model tends to describe the steps and offer to
 carry them out, and the session ends on the offer.
 
-The rest answers what Terminal-Bench 2.1 and DeepSWE trials of domyn showed. Of 56 failures that
-were not timeouts, 42 had the answer in hand: the model wrote the right reading down and dropped it
-for a guess about the grader, or checked its work through an easier interface than the grader's
-(its own Python instead of ``fasttext test``, string checks instead of the browser already
-installed), or rewrote git history the task never asked to touch. Others read the task's tests or
-reference solution. Without a stop rule the model went on past done: on ``git-multibranch`` 69 of 88
-calls tuned a hook already ten times inside its limit, and the trial timed out; with the "When the
-work is done, stop" lines the same task took half the calls and time, and passed. "Each one shown by
-a check you ran" is what keeps that rule from ending work on an impression."""
+The rest keeps an unattended model on the task: a reading worked out from what is written is not
+dropped for a hunch, the work is checked through the interface the request names rather than an
+easier one, nothing irreversible is done that the request did not ask for, and the session stops
+once the request is met. Without a stop rule a model goes on past done, tuning what already meets
+its requirement; "each one shown by a check you ran" is what keeps that rule from ending work on an
+impression."""
 
 START_FOLDER_NOTE = (
     "\nYou start in `{folder}`: commands run there, and relative paths are read from there.\n"
 )
 """Added to `DEFAULT_INSTRUCTIONS` with the folder `domyn run-headless` was started in."""
-
-LANDING_SHARE = 2 / 15
-"""The share of ``--time-budget`` kept at its end for landing the work, within
-`LANDING_MIN_SECONDS` and `LANDING_MAX_SECONDS`."""
-LANDING_MIN_SECONDS = 45.0
-LANDING_MAX_SECONDS = 720.0
-
-
-def _duration_words(seconds: float) -> str:
-    """``seconds`` as a person says it: "40 seconds", "1 minute", "12 minutes"."""
-    if seconds < 90:
-        return f"{round(seconds)} seconds"
-    minutes = round(seconds / 60)
-    return f"{minutes} minute{'s' if minutes != 1 else ''}"
-
-
-@dataclass(frozen=True)
-class TimePlan:
-    """What `domyn run-headless` does with a time budget, in ``time.monotonic()`` terms.
-
-    ``messages`` go into the running turn when their time comes (`Repl`'s
-    ``timed_messages``): one at half time saying how much is left, and one when the
-    landing reserve begins, saying to start nothing new and leave the work in place."""
-
-    messages: tuple[tuple[float, str], ...]
-
-
-def time_plan(budget: float, started: float) -> TimePlan:
-    """The `TimePlan` of ``budget`` seconds counted from ``started`` (``time.monotonic()``).
-
-    The reserve is codeaf's: 2/15 of the budget, at least 45 seconds and at most 12
-    minutes. Whatever the harness running domyn does at the deadline (a benchmark kills
-    the agent and grades what is on disk), work cut off mid-change is the worst
-    outcome, and the model cannot see the clock unless it is told."""
-    reserve = min(max(budget * LANDING_SHARE, LANDING_MIN_SECONDS), LANDING_MAX_SECONDS)
-    reserve = min(reserve, budget / 2)
-    total = _duration_words(budget)
-    half = (
-        started + budget / 2,
-        f"Time check: half of the {total} this session has are gone, about "
-        f"{_duration_words(budget / 2)} remain. The session is stopped when they run out, "
-        "and what is on disk then is what counts.",
-    )
-    landing = (
-        started + budget - reserve,
-        f"About {_duration_words(reserve)} remain before this session is stopped. Start "
-        "nothing new. Make sure every file and service the task asks for is in place and "
-        "working now, finish or undo what is half done, do now whatever the task asks for "
-        "at the end (a commit, a report), then end your turn.",
-    )
-    messages = (half, landing) if half[0] < landing[0] else (landing,)
-    return TimePlan(messages=messages)
-
 
 DEFAULT_MAX_ITERATIONS = 1000
 BUILD_OPTIONS = {
@@ -284,8 +220,7 @@ def run_headless_config(
                 "compactor": compactor,
                 # A tool for handing a tool's output back to the user unchanged, with
                 # 1,800 characters of system prompt about when to use it: nobody reads a
-                # headless session's answer, and in 596 benchmark trials it was never
-                # called, so it only took room and attention from the task.
+                # headless session's answer, so it only takes room and attention from the task.
                 "forward_verbatim_enabled": False,
             }
         ],
@@ -426,15 +361,6 @@ def run_headless_command(
     no_instructions: bool = typer.Option(
         False, "--no-instructions", help="Run with no standing instructions"
     ),
-    time_budget: float | None = typer.Option(
-        None,
-        "--time-budget",
-        min=1,
-        help=(
-            "Seconds the session has, counted from its start: the agent is told at half time "
-            "and when the time to land the work begins (default: no limit)"
-        ),
-    ),
     workspace: str | None = typer.Option(
         None,
         "--workspace",
@@ -462,7 +388,6 @@ def run_headless_command(
     and the key the variable --api-key-env names, or --config names a configuration file
     to run. Every tool call is approved automatically.
     """
-    started = time.monotonic()
     task = _read_task(prompt, prompt_file)
     given_config: str | None = None
     standing: str | None = None
@@ -531,7 +456,6 @@ def run_headless_command(
         raise typer.Exit(1)
     agent, raw = resolved
     agent = configure_session_agent(agent, SessionOptions())
-    plan = time_plan(time_budget, started) if time_budget is not None else None
     exit_code = asyncio.run(
         start_session(
             agent,
@@ -545,7 +469,6 @@ def run_headless_command(
             auto_approve=True,
             single_turn=True,
             steering=False,
-            timed_messages=plan.messages if plan is not None else (),
         )
     )
     raise typer.Exit(exit_code)

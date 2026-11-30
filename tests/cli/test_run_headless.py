@@ -1,8 +1,6 @@
 """`domyn run-headless`: one task, nobody to answer, no follow-up, no setup read or needed."""
 
-import asyncio
 import os
-import time
 from pathlib import Path
 from typing import Any
 
@@ -10,17 +8,12 @@ import httpx
 import pytest
 import respx
 import yaml
-from pydantic import Field
 from typer.testing import CliRunner
 
 from domyn.agents import BaseEvent, ExecutionEventType, Part, Runner
 from domyn.agents.cli.cli import app
 from domyn.agents.cli.commands.run_headless import command as run_headless
-from domyn.agents.cli.commands.run_headless.command import (
-    DEFAULT_INSTRUCTIONS,
-    run_headless_config,
-    time_plan,
-)
+from domyn.agents.cli.commands.run_headless.command import DEFAULT_INSTRUCTIONS, run_headless_config
 from domyn.agents.instructions import load_declared
 from domyn.agents.interfaces.cli import config as cli_config
 from domyn.agents.interfaces.cli.state import CliState
@@ -28,7 +21,7 @@ from domyn.agents.loader import load_application_from_file
 from domyn.agents.planner_strategy.context_management.budget import CONTEXT_USAGE_METADATA_KEY
 from domyn.agents.planner_strategy.context_management.compaction import DEFAULT_RESERVE_TOKENS
 from domyn.agents.tools.builtin import BuiltinBundleConfig
-from tests.cli.test_repl_session import ScriptedProvider, _repl
+from tests.cli.test_repl_session import _repl
 
 ENDPOINT = "http://127.0.0.1:8787/v1"
 
@@ -451,27 +444,6 @@ class TestAConfigFile:
         standing = written["agents"][0]["standing_instructions"]["source"]["agent"]
         assert standing == DEFAULT_INSTRUCTIONS
 
-    def test_no_time_budget_sends_no_timed_message(
-        self, tmp_path: Path, started: dict[str, Any]
-    ) -> None:
-        result = _invoke("--model_name", "m", "--state-dir", str(tmp_path / "s"), "x")
-        assert result.exit_code == 0, result.output
-        assert list(started["timed_messages"]) == []
-
-    def test_a_time_budget_gives_the_session_its_plan(
-        self, tmp_path: Path, started: dict[str, Any]
-    ) -> None:
-        before = time.monotonic()
-        result = _invoke(
-            "--model_name", "m", "--state-dir", str(tmp_path / "s"), "--time-budget", "900", "x"
-        )
-        after = time.monotonic()
-        assert result.exit_code == 0, result.output
-        (half, _), (landing, text) = started["timed_messages"]
-        assert before + 450 <= half <= after + 450
-        assert before + 780 <= landing <= after + 780
-        assert "2 minutes remain" in text
-
     def test_without_it_the_endpoint_and_model_are_needed(
         self, tmp_path: Path, started: dict[str, Any]
     ) -> None:
@@ -483,46 +455,6 @@ class TestAConfigFile:
         assert not started
 
 
-class TestTheTimePlan:
-    def test_fifteen_minutes_keep_two_to_land(self) -> None:
-        plan = time_plan(900, 1000.0)
-        (half, half_text), (landing, landing_text) = plan.messages
-        assert half == 1450.0
-        assert "half of the 15 minutes" in half_text and "about 8 minutes remain" in half_text
-        assert landing == 1780.0
-        assert (
-            landing_text.startswith("About 2 minutes remain")
-            and "Start nothing new" in landing_text
-        )
-        # DeepSWE grades only what is committed, which its tasks ask for at the end.
-        assert "(a commit, a report)" in landing_text
-
-    def test_the_reserve_is_capped_at_twelve_minutes(self) -> None:
-        plan = time_plan(3 * 3600, 0.0)
-        assert plan.messages[-1][0] == 3 * 3600 - 720
-
-    def test_a_short_budget_keeps_at_least_45_seconds(self) -> None:
-        plan = time_plan(120, 0.0)
-        assert plan.messages[-1][0] == 75.0
-        assert "45 seconds" in plan.messages[-1][1]
-
-    def test_a_tiny_budget_lands_at_half_time_with_one_message(self) -> None:
-        plan = time_plan(60, 0.0)
-        assert [at for at, _ in plan.messages] == [30.0]
-
-
-class _RecordingProvider(ScriptedProvider):
-    """Answers after a pause, keeping every request's messages."""
-
-    seen: list[list[str]] = Field(default_factory=list)
-    pause: float = 0.3
-
-    async def generate(self, messages: list[Any], **kwargs: Any) -> Any:
-        self.seen.append([str(message.content) for message in messages])
-        await asyncio.sleep(self.pause)
-        return await super().generate(messages, **kwargs)
-
-
 class TestTheRepl:
     @pytest.mark.asyncio
     async def test_a_single_turn_session_reads_no_input(self) -> None:
@@ -531,20 +463,6 @@ class TestTheRepl:
         assert await repl.run(initial_prompt="the task") == 0
         assert repl._state.turns == 1
         assert repl._input._session._lines == ["never read"]  # type: ignore[attr-defined]
-
-    @pytest.mark.asyncio
-    async def test_a_timed_message_reaches_the_running_turn(self) -> None:
-        from collections import deque
-
-        repl, _ = _repl()
-        provider = _RecordingProvider()
-        repl._agent.llm_provider = provider
-        repl._single_turn = True
-        repl._timed_messages = deque([(time.monotonic(), "About 2 minutes remain.")])
-        assert await repl.run(initial_prompt="the task") == 0
-        assert repl._state.turns == 1
-        assert any("About 2 minutes remain." in text for text in provider.seen[-1])
-        assert not repl._timed_messages
 
     @pytest.mark.asyncio
     async def test_a_prompt_starting_with_a_slash_is_the_task(self) -> None:
