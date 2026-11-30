@@ -11,6 +11,7 @@ import io
 from typing import Any
 
 import pytest
+from pydantic import Field
 from rich.console import Console
 
 from domyn.agents import BaseEvent, ExecutionEventType, Part
@@ -261,6 +262,7 @@ class TestWhenTheProviderRejectsTheRequestAsTooLong:
         prune_only: bool = False,
         body: str = "This model's maximum context length is 40960 tokens.",
         rejects_over_chars: int | None = None,
+        max_tokens: int | None = None,
     ) -> tuple[Any, io.StringIO, Any]:
         import httpx
 
@@ -274,12 +276,16 @@ class TestWhenTheProviderRejectsTheRequestAsTooLong:
             rejected: Any
             calls: int = 0
             seen: list[Any]
+            generation_params: dict[str, Any] = Field(default_factory=dict)
 
             async def generate(self, messages: Any, **kwargs: Any) -> Any:
                 self.calls += 1
                 self.seen.append(list(messages))
                 size = sum(len(str(m.content)) for m in messages)
                 over = rejects_over_chars is not None and size > rejects_over_chars
+                # Prompt plus the reply's ceiling, as a server that reserves it checks.
+                reply = self.max_reply_tokens
+                over = over or (reply is not None and size // 3 + reply > 40_960)
                 if self.calls in self.rejected or over:
                     request = httpx.Request("POST", "http://llm.test/v1/chat/completions")
                     response = httpx.Response(400, request=request, text=body)
@@ -294,7 +300,12 @@ class TestWhenTheProviderRejectsTheRequestAsTooLong:
         repl._agent.planner = planners[planner_name]()
         if prune_only:
             repl._agent.planner.compactor = Compactor(strategy=PruneOnlyCompaction())
-        provider = Rejecting(rejected=rejected, context_window=context_window, seen=[])
+        provider = Rejecting(
+            rejected=rejected,
+            context_window=context_window,
+            seen=[],
+            generation_params={"max_tokens": max_tokens} if max_tokens else {},
+        )
         repl._agent.llm_provider = provider
         return repl, buffer, provider
 
@@ -333,6 +344,21 @@ class TestWhenTheProviderRejectsTheRequestAsTooLong:
         assert provider.calls == 4
         assert "rejected the request as too long" in buffer.getvalue(), "the reason went unsaid"
         assert buffer.getvalue().count("Hello from the agent.") == 2
+
+    @pytest.mark.parametrize("planner_name", ["tool_use", "tool_use_thought"])
+    @pytest.mark.asyncio
+    async def test_a_lower_max_tokens_from_the_stated_window_is_worth_the_retry(
+        self, planner_name: str
+    ) -> None:
+        """A server checking prompt plus `max_tokens` (vLLM before 0.32): the stated window
+        lowers 50,000 to 20,480, and the ~15k-token message then fits. Left out instead."""
+        repl, buffer, provider = self._repl(
+            planner_name, ("word " * 9_000,), set(), context_window=None, max_tokens=50_000
+        )
+        await repl.run()
+
+        assert provider.calls == 2
+        assert "Hello from the agent." in buffer.getvalue()
 
     @pytest.mark.parametrize("prune_only", [False, True], ids=["compacted", "left out"])
     @pytest.mark.asyncio

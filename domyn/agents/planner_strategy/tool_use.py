@@ -978,6 +978,8 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                     # Rejected as too long: the estimate under-counted. Compact
                     # harder and go round again, once; after that, or when nothing
                     # compacted, a message the rejection proves too big is left out.
+                    # Adopting the window a rejection states can lower `max_tokens`.
+                    reply_ceiling = getattr(agent.llm_provider, "max_reply_tokens", None)
                     recovery = (
                         None
                         if not is_context_overflow(e)
@@ -1006,7 +1008,12 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                                 record,
                             )
                             yield compaction_done
-                            if compaction_done.metadata.get("changed"):
+                            lowered = (
+                                getattr(agent.llm_provider, "max_reply_tokens", None)
+                                != reply_ceiling
+                            )
+                            # Shorter, or with less room asked for the reply: may fit now.
+                            if compaction_done.metadata.get("changed") or lowered:
                                 # The same step again, not another iteration.
                                 iteration -= 1
                                 continue

@@ -1181,6 +1181,27 @@ class TestAMessageNoWindowHolds:
         inert = Compactor(strategy=NoOpCompaction())
         assert inert.oversized(self._pasted(30_000), _Agent(5_000), window=5_000) == {}
 
+    def test_a_message_left_out_is_not_left_out_again(self) -> None:
+        """Its note over what the window leaves: picked again, nothing changed and the
+        planner sent the same request for ever."""
+        compactor = _active()
+        state: dict[str, Any] = {}
+        messages = [
+            _msg("system", _long(3_000, "s")),
+            *self._pasted(30_000)[1:],
+            _msg("assistant", "ok", source_event_id="ok"),
+            _msg("user", "what happened?", source_event_id="q"),
+        ]
+        compactor.leave_out(messages, {"paste": 10_000}, state, "A")
+        replayed = compactor.replay(messages, state, "A")
+        system, note = (int(compactor.estimator.estimate_messages([m])) for m in replayed[:4:3])
+
+        _, event = compactor.leave_out_oversized(
+            replayed, _Agent(None), None, None, state, "A", window=system + note - 1
+        )
+
+        assert event is None
+
     def test_left_out_it_stays_out_of_every_later_request(self) -> None:
         compactor = _active()
         state: dict[str, Any] = {}

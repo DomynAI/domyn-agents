@@ -1667,6 +1667,9 @@ class Compactor(BaseModel):
         is a stand-in, which the refusal then does not quote; ``rejected`` says a
         rejection came first."""
         oversized = self.oversized(messages, agent, tool_defs, turn_context, window, stated)
+        # Already a note: left out again, nothing would change and the retry would loop.
+        done = read_record(state, key).excluded
+        oversized = {k: v for k, v in oversized.items() if k not in done}
         if not oversized:
             return messages, None
         messages = self.leave_out(messages, oversized, state, key)
