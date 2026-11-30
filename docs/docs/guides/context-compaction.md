@@ -76,6 +76,8 @@ Once a request reaches `usage_notice_share` of the threshold (80% by default), i
 
 Changing the strategy later keeps the summaries the model made: only the tool and the usage line go.
 
+`domyn run-headless` runs with this strategy, as nobody is there to compact on request (see [Unattended tasks](../cli/run-headless.md#what-the-agent-works-with)).
+
 ## Configuring
 
 ### In Python
