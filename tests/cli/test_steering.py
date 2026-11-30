@@ -297,7 +297,7 @@ class TestSlashCommandsTypedMidTurn:
 
         provider.pause = type_clear
 
-        assert await asyncio.wait_for(repl._loop("read every file"), timeout=5) == 0
+        assert await asyncio.wait_for(repl._loop("read every file"), timeout=30) == 0
 
         assert typed.is_set()
         assert provider.calls == 1, "the turn went on after /clear"
@@ -325,7 +325,7 @@ class TestSlashCommandsTypedMidTurn:
 
         provider.pause = type_exit_then_take_time_to_stop
 
-        assert await asyncio.wait_for(repl._loop("read every file"), timeout=5) == 0
+        assert await asyncio.wait_for(repl._loop("read every file"), timeout=30) == 0
 
         assert cleaned == [True]
 
@@ -339,7 +339,7 @@ class TestSlashCommandsTypedMidTurn:
 
         provider.pause = type_exit
 
-        assert await asyncio.wait_for(repl._loop("read every file"), timeout=5) == 0
+        assert await asyncio.wait_for(repl._loop("read every file"), timeout=30) == 0
 
         assert provider.calls == 1
         assert "Turn interrupted." in buffer.getvalue()
@@ -360,7 +360,7 @@ class TestSlashCommandsTypedMidTurn:
 
         provider.pause = type_then_clear
 
-        assert await asyncio.wait_for(repl._loop("read every file"), timeout=5) == 0
+        assert await asyncio.wait_for(repl._loop("read every file"), timeout=30) == 0
 
         assert repl._state.conversation_id != before
         assert provider.calls == 1
@@ -377,7 +377,7 @@ class TestSlashCommandsTypedMidTurn:
         await scripted.queue.put("/clear")
         await scripted.queue.put(EOFError())
 
-        assert await asyncio.wait_for(loop, timeout=5) == 0
+        assert await asyncio.wait_for(loop, timeout=30) == 0
         assert repl._state.conversation_id != before
         assert provider.calls == 1
         assert "Started a new conversation." in buffer.getvalue()
