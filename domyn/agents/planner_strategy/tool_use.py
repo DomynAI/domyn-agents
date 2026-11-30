@@ -759,7 +759,13 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
             # A message no window holds is refused before any compaction pays for it, and
             # an earlier one (a conversation it already broke) is left out.
             messages, outcome = self.compactor.exclude_oversized(
-                messages, agent, tool_defs, turn_context, interaction_context.state, record
+                messages,
+                agent,
+                tool_defs,
+                turn_context,
+                interaction_context.state,
+                record,
+                own_requests=_own_request_ids(interaction_context, agent.name),
             )
             if outcome is not None:
                 yield outcome
@@ -800,10 +806,15 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                 interaction_context.state,
                 record,
                 agent.name,
+                _own_request_ids(interaction_context, agent.name),
             )
             if refusal is not None:
                 yield refusal
-                break
+                if refusal.event_type == ExecutionEventType.ERROR_OCCURRED:
+                    break
+                # Without the report: the same step again.
+                iteration -= 1
+                continue
 
             # ── LLM invocation ────────────────────────────────────────────────
             response: LLMResponse | None = None
@@ -1045,6 +1056,7 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                             interaction_context.state,
                             record,
                             rejected=True,
+                            own_requests=_own_request_ids(interaction_context, agent.name),
                         )
                         if outcome is not None:
                             yield outcome

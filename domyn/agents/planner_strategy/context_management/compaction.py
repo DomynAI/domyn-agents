@@ -1806,10 +1806,12 @@ class Compactor(BaseModel):
         state: dict[str, Any] | None,
         key: str,
         author: str,
+        own_requests: set[str] | None = None,
     ) -> BaseEvent | None:
-        """The event ending the turn when the compacted request is still over twice the
-        window, else ``None``. The current request is left out when it is the last message
-        and the rest is under that without it."""
+        """The event when the compacted request is still over twice the window, else
+        ``None``. The last message is left out when it is a request and the rest is under
+        that without it: the turn ends when it is the current request (``own_requests``, see
+        ``current_request_id``), or goes on without it."""
         raw = (usage_metadata or {}).get(CONTEXT_USAGE_METADATA_KEY)
         if not self.active or not isinstance(raw, dict):
             return None
@@ -1823,7 +1825,11 @@ class Compactor(BaseModel):
         if last is not None and last.source_event_id and _is_request(last):
             tokens = int(self.estimator.estimate_messages([last]))
             if total - tokens <= limit:
-                self.exclude(conversation, {last.source_event_id: tokens}, state, key)
+                excluded = {last.source_event_id: tokens}
+                self.exclude(conversation, excluded, state, key)
+                # A sub-agent's report, say: the request goes without it.
+                if last.source_event_id != current_request_id(conversation, own_requests):
+                    return self.exclusion_event(excluded, author)
                 return self.refusal(
                     REQUEST_TOO_LONG,
                     "The request does not fit in what is left of the model's context window: "

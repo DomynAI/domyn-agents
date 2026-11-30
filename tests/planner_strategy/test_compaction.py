@@ -1329,6 +1329,20 @@ class TestAMessageNoWindowHolds:
         assert event is not None and event.error_code == "ConversationTooLong"
         assert compactor.replay(messages, state, "A") == messages, "nothing is left out"
 
+    def test_a_report_that_does_not_fit_what_is_left_is_left_out_and_the_turn_goes_on(
+        self,
+    ) -> None:
+        compactor = _active()
+        state: dict[str, Any] = {}
+        messages = self._reported(9_000)
+        window = compactor.tokens_after(messages) // 2 - 100
+        metadata = compactor.usage_metadata(messages, None, _Agent(window), state)
+
+        event = compactor.refuse_over_window(messages, metadata, state, "A", "A", {"task"})
+
+        assert event is not None and event.event_type == ExecutionEventType.CONTEXT_COMPACTED
+        assert list(read_record(state, "A").excluded) == ["report"]
+
     def test_a_request_under_the_window_goes_out(self) -> None:
         compactor = _active()
         messages = self._pasted(300)
@@ -1481,14 +1495,28 @@ class TestASubAgentsReportTooLong:
     """A caller without STOP reads a sub-agent's report as a user message: taken for its
     request, a report over the window ended the caller's turn."""
 
+    @pytest.mark.parametrize(
+        "window",
+        # Unknown, a rejection tells; known, it is left out before sending.
+        [None, 5_000],
+        ids=["rejected", "before sending"],
+    )
     @pytest.mark.parametrize("planner", ["tool_use", "tool_use_thought"])
     @pytest.mark.asyncio
-    async def test_is_left_out_and_the_caller_answers(self, planner: str) -> None:
-        main = _Script(replies=[("Reader", '{"task": "read the logs"}'), "Done."], seen=[])
+    async def test_is_left_out_and_the_caller_answers(
+        self, planner: str, window: int | None
+    ) -> None:
+        main = _Script(
+            replies=[("Reader", '{"task": "read the logs"}'), "Done."],
+            seen=[],
+            context_window=window,
+        )
+        # Before sending, with the rest over twice the window but the report alone not.
+        question = "what do the logs say?" + (" x" * 4_500 if window else "")
         reader = _scripted("Reader", _Script(replies=["log " * 6_000], seen=[]), planner)
         root = _scripted("Main", main, planner, [reader])
 
-        events = await _run(root, "what do the logs say?")
+        events = await _run(root, question)
 
         assert not [e for e in events if e.error_code == "RequestTooLong"]
         answers = [e for e in events if e.event_type == ExecutionEventType.RESPONSE]
