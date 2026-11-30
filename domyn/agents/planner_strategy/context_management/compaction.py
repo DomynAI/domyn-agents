@@ -1830,7 +1830,11 @@ class ConversationSummarizer(BaseModel):
     max_chars_per_message: int = Field(
         default=2_000,
         gt=0,
-        description="Cap on each message fed to the summarizer.",
+        description=(
+            "Cap on each message fed to the summarizer, but a request and a summary: "
+            "what the user wrote, and what an earlier summary kept of it, are the "
+            "history the next summary has to keep."
+        ),
     )
     max_transcript_chars: int = Field(
         default=120_000,
@@ -1858,6 +1862,7 @@ class ConversationSummarizer(BaseModel):
         llm_provider: Any,
         carry_reasoning: bool = False,
         focus: str = "",
+        budget: Budget | None = None,
     ) -> Summary:
         """Ask for the summary, or raise for the caller to handle.
 
@@ -1870,16 +1875,22 @@ class ConversationSummarizer(BaseModel):
         ``focus`` is what the agent asked the summary to keep, when it chose the
         stretch itself (``compact_context``): it knows what its task still needs,
         which the summarizer cannot tell.
+
+        With ``budget``, the transcript is kept under its threshold too: the request
+        goes to the same model, and one it rejects leaves the turn with no way out.
         """
         carry = carry_reasoning and self.reasoning is SummaryReasoning.CARRY
         system = self.system_prompt + (self.reasoning_prompt if carry else "")
-        request = self.user_preamble + self._transcript(messages)
-        if focus.strip():
-            request += self.focus_preamble + focus.strip()
+        ask = self.focus_preamble + focus.strip() if focus.strip() else ""
+        room = None
+        if budget is not None:
+            prompt = system + self.user_preamble + ask
+            room = max(0, budget.threshold_tokens - budget.estimator.estimate_text(prompt))
+        transcript = self._transcript(messages, room, budget.estimator if budget else None)
         response = await llm_provider.generate(
             [
                 LLMMessage(role="system", content=system),
-                LLMMessage(role="user", content=request),
+                LLMMessage(role="user", content=self.user_preamble + transcript + ask),
             ]
         )
         text = (getattr(response, "content", "") or "").strip()
@@ -1888,31 +1899,58 @@ class ConversationSummarizer(BaseModel):
             raise ValueError("the summarizer returned nothing")
         return summary
 
-    def _transcript(self, messages: list[LLMMessage]) -> str:
-        """The stretch as text, kept under the cap by dropping the *oldest* part.
+    def _transcript(
+        self, messages: list[LLMMessage], room: int | None = None, estimator: Any = None
+    ) -> str:
+        """The stretch as text, kept under the cap (and under ``room`` tokens, as
+        ``estimator`` counts them) by dropping the *oldest* part.
 
         Oldest and not newest: what happened last is what the agent is still
         working on, and a summary missing the recent half is worse than one
-        missing the distant half. What was cut is stated rather than silently
-        absent, so the summary does not present itself as complete.
+        missing the distant half. An earlier summary is the exception, taken first:
+        it is all that is left of what came before it. The message that crosses the
+        cap keeps its start and its end, so a long paste is not lost whole. What was
+        cut is stated rather than silently absent, so the summary does not present
+        itself as complete.
         """
-        rendered = [text for text in (self._render(message) for message in messages) if text]
-        kept: list[str] = []
+        rendered = [(message, self._render(message)) for message in messages]
+        summaries = [text for message, text in rendered if text and _is_summary(message)]
+        others = [text for message, text in rendered if text and not _is_summary(message)]
         budget = self.max_transcript_chars
-        for text in reversed(rendered):
-            if len(text) > budget:
-                break
-            kept.append(text)
+
+        def take(text: str) -> str | None:
+            nonlocal budget, room
+            fits = budget
+            if room is not None and estimator is not None:
+                tokens = max(1, estimator.estimate_text(text))
+                fits = min(budget, len(text) * room // tokens)
+                room -= min(room, tokens)
+            if len(text) > fits:
+                budget = 0
+                return _start_and_end(text, fits) if fits >= self.max_chars_per_message else None
             budget -= len(text)
+            return text
+
+        first = []
+        for text in summaries:
+            piece = take(text)
+            if piece is not None:
+                first.append(piece)
+        kept: list[str] = []
+        for text in reversed(others):
+            piece = take(text) if budget > 0 else None
+            if piece is None:
+                break
+            kept.append(piece)
         kept.reverse()
 
-        dropped = len(rendered) - len(kept)
+        dropped = len(others) - len(kept)
         if dropped:
             get_logger().info(
-                f"summarizer input capped: {dropped} of {len(rendered)} messages left out"
+                f"summarizer input capped: {dropped} of {len(others)} messages left out"
             )
             kept.insert(0, f"[{dropped} earlier messages omitted, too long to include]")
-        return "\n\n".join(kept)
+        return "\n\n".join(first + kept)
 
     def _render(self, message: LLMMessage) -> str:
         """One message as plain text, for the summarizer to read."""
@@ -1943,7 +1981,9 @@ class ConversationSummarizer(BaseModel):
             body = f"{body}\n(reasoning: {reasoning})".strip()
         if not body:
             return ""
-        if len(body) > self.max_chars_per_message:
+        if len(body) > self.max_chars_per_message and not (
+            _is_request(message) or _is_summary(message)
+        ):
             body = body[: self.max_chars_per_message] + " …(truncated)"
         who = message.name or message.role
         return f"{who}: {body}"
@@ -2110,7 +2150,10 @@ class TwoPhaseCompaction(CompactionStrategy):
         carry_reasoning = isinstance(getattr(agent_provider, "reasoning_key_in_use", None), str)
         try:
             summary = await self.summarizer.summarize(
-                pruned_middle, llm_provider=provider, carry_reasoning=carry_reasoning
+                pruned_middle,
+                llm_provider=provider,
+                carry_reasoning=carry_reasoning,
+                budget=budget,
             )
         except Exception as exc:
             # Caught here rather than left to `Compactor.apply`, which discards
@@ -2365,6 +2408,14 @@ def _parse_summary(text: str) -> Summary:
     else:
         body = text[: found.start()] + text[found.end() :] if found else text
     return Summary(text=body.strip(), reasoning=reasoning or None)
+
+
+def _start_and_end(text: str, size: int) -> str:
+    """``text`` in about ``size`` characters: its start and its end, with the count of
+    what was left out between them."""
+    half = max(0, size - 60) // 2
+    left_out = len(text) - 2 * half
+    return f"{text[:half]} …({left_out} characters left out)… {text[len(text) - half :]}"
 
 
 def _summary_message(summary: str, summary_id: str | None = None) -> LLMMessage:

@@ -13,8 +13,10 @@ from typing import Any
 import pytest
 
 from domyn.agents.llm import LLMMessage, LLMResponse, LLMToolCall, ToolCallFunction
+from domyn.agents.planner_strategy.context_management.budget import HeuristicEstimator
 from domyn.agents.planner_strategy.context_management.compaction import (
     SUMMARY_MARKER,
+    Budget,
     CompactionPolicy,
     Compactor,
     ConversationSummarizer,
@@ -269,11 +271,12 @@ class TestPhaseTwoWhenItIsNeeded:
         provider = _Provider()
         compactor = _compactor()
         messages = _prose_heavy(20)
-        # Inside a turn well into the middle. Position matters: the summarized
-        # span begins at a user message, so anything before the middle's first
-        # user turn is deliberately left out of it.
+        # Inside a turn late in the middle. Position matters: the summarized span
+        # begins at a user message, so anything before the middle's first user turn
+        # is deliberately left out of it, and the transcript fits the threshold by
+        # leaving out the oldest.
         messages.insert(
-            8,
+            31,
             LLMMessage(
                 role="tool",
                 tool_call_id="c",
@@ -649,9 +652,37 @@ class TestTheSummarizerItself:
         provider = _Provider()
         summarizer = ConversationSummarizer(max_chars_per_message=100)
         await summarizer.summarize(
-            [LLMMessage(role="user", content="x" * 10_000)], llm_provider=provider
+            [LLMMessage(role="assistant", content="x" * 10_000)], llm_provider=provider
         )
         assert len(str(provider.seen[0][-1].content)) < 1_000
+
+    @pytest.mark.asyncio
+    async def test_a_request_is_read_whole(self) -> None:
+        """Cut at the cap, a paste reached the summary as its first two thousand
+        characters, and the rest was gone with the message it replaced."""
+        provider = _Provider()
+        await ConversationSummarizer().summarize(
+            [LLMMessage(role="user", content="x" * 10_000 + " the code word is ZEBRA")],
+            llm_provider=provider,
+        )
+        assert "ZEBRA" in str(provider.seen[0][-1].content)
+
+    @pytest.mark.asyncio
+    async def test_the_transcript_fits_the_threshold(self) -> None:
+        """A request rejected as too long leaves the summary, and the turn, with no way out."""
+        provider = _Provider()
+        estimator = HeuristicEstimator()
+        budget = Budget(
+            context_window=8_000, reserve_tokens=2_000, current_tokens=0, estimator=estimator
+        )
+        await ConversationSummarizer().summarize(
+            [LLMMessage(role="user", content="START " + "x" * 100_000 + " END")],
+            llm_provider=provider,
+            budget=budget,
+        )
+        assert estimator.estimate_messages(provider.seen[0]) <= budget.threshold_tokens
+        prompt = str(provider.seen[0][-1].content)
+        assert "START" in prompt and "END" in prompt
 
     @pytest.mark.asyncio
     async def test_the_prompt_asks_for_what_matters(self) -> None:
@@ -880,3 +911,38 @@ class TestASummaryOfTheFirstMessage:
 
         assert len(provider.seen) == 2, "the fixture must summarize again"
         assert any("ZEBRA" in (m.content or "") for m in provider.seen[1])
+
+    @pytest.mark.asyncio
+    async def test_the_earlier_summary_is_replaced_not_kept(self) -> None:
+        """Kept beside the new summary, the earlier one was counted against it: a new
+        summary longer than the few messages after the earlier one was declined,
+        though it replaced both."""
+        provider = _Provider(answer="ZEBRA " + "fact. " * 2_000)
+        history = [
+            LLMMessage(role="system", content="sys"),
+            LLMMessage(role="user", content="x" * 21_000, source_event_id="u0"),
+            LLMMessage(role="assistant", content="got it", source_event_id="a0"),
+            LLMMessage(role="user", content="next?", source_event_id="u1"),
+        ]
+        compactor = _compactor()
+        state: dict[str, Any] = {}
+        plan = compactor.assess(history, _agent(provider))
+        await compactor.run(history, plan, state, AGENT)
+        assert read_record(state, AGENT).summary, "the fixture must summarize the paste"
+
+        history.append(LLMMessage(role="assistant", content="ok", source_event_id="a1"))
+        for index in range(2, 6):
+            history += [
+                LLMMessage(role="user", content="detail " * 150, source_event_id=f"u{index}"),
+                LLMMessage(role="assistant", content="answer " * 150, source_event_id=f"a{index}"),
+            ]
+        history.append(LLMMessage(role="user", content="last?", source_event_id="ulast"))
+        provider.answer = "ZEBRA " + "more. " * 1_000
+        view = compactor.replay(history, state, AGENT)
+        plan = compactor.assess(view, _agent(provider))
+        out, done = await compactor.run(view, plan, state, AGENT)
+
+        assert len(provider.seen) == 2, "the fixture must summarize again"
+        assert done.metadata["changed"] is True
+        assert sum(str(m.content).startswith(SUMMARY_MARKER) for m in out) == 1
+        assert out == compactor.replay(history, state, AGENT)
