@@ -1880,11 +1880,12 @@ class ConversationSummarizer(BaseModel):
         goes to the same model, and one it rejects leaves the turn with no way out.
         """
         carry = carry_reasoning and self.reasoning is SummaryReasoning.CARRY
-        room = None
+        tokens_left = None
         if budget is not None:
-            envelopes = budget.estimator.estimate_messages(self._request("", carry, focus))
-            room = max(0, budget.threshold_tokens - envelopes)
-        transcript = self._transcript(messages, room, budget.estimator if budget else None)
+            # The summarizer's own instructions, sent with any transcript.
+            prompt_tokens = budget.estimator.estimate_messages(self._request("", carry, focus))
+            tokens_left = max(0, budget.threshold_tokens - prompt_tokens)
+        transcript = self._transcript(messages, tokens_left, budget.estimator if budget else None)
         response = await llm_provider.generate(self._request(transcript, carry, focus))
         text = (getattr(response, "content", "") or "").strip()
         summary = _parse_summary(text) if carry else Summary(text=text)
@@ -1903,9 +1904,9 @@ class ConversationSummarizer(BaseModel):
         ]
 
     def _transcript(
-        self, messages: list[LLMMessage], room: int | None = None, estimator: Any = None
+        self, messages: list[LLMMessage], tokens_left: int | None = None, estimator: Any = None
     ) -> str:
-        """The stretch as text, kept under the cap (and under ``room`` tokens, as
+        """The stretch as text, kept under the cap (and under ``tokens_left``, as
         ``estimator`` counts them) by dropping the *oldest* part.
 
         Oldest and not newest: what happened last is what the agent is still
@@ -1920,40 +1921,41 @@ class ConversationSummarizer(BaseModel):
         rendered = [(message, self._render(message)) for message in messages]
         summaries = [text for message, text in rendered if text and _is_summary(message)]
         others = [text for message, text in rendered if text and not _is_summary(message)]
-        budget = self.max_transcript_chars
-        separator = "\n\n"
-        if room is not None and estimator is not None:
+        chars_left = self.max_transcript_chars
+        blank_line = "\n\n"
+        if tokens_left is not None and estimator is not None:
             note = f"[{len(others)} earlier messages omitted, too long to include]"
-            room = max(0, room - estimator.estimate_text(note + separator))
+            tokens_left = max(0, tokens_left - estimator.estimate_text(note + blank_line))
 
-        def take(text: str) -> str | None:
-            nonlocal budget, room
-            fits = budget
-            if room is not None and estimator is not None:
-                tokens = max(1, estimator.estimate_text(text + separator))
-                fits = min(budget, len(text) * room // tokens)
-                room -= min(room, tokens)
-            if len(text) > fits:
-                budget -= min(budget, fits)
-                return _start_and_end(text, fits)
-            budget -= len(text)
+        def fit(text: str) -> str | None:
+            """``text`` whole, or its start and end in what is left; ``None`` if nothing is."""
+            nonlocal chars_left, tokens_left
+            chars = chars_left
+            if tokens_left is not None and estimator is not None:
+                tokens = max(1, estimator.estimate_text(text + blank_line))
+                chars = min(chars_left, len(text) * tokens_left // tokens)
+                tokens_left -= min(tokens_left, tokens)
+            if len(text) > chars:
+                chars_left -= min(chars_left, chars)
+                return _start_and_end(text, chars)
+            chars_left -= len(text)
             return text
 
         # An earlier summary larger than the room (after a switch to a smaller
         # window) takes at most half of it, so newer messages still get some.
-        reserved = room - room // 2 if others and room is not None else 0
-        if room is not None:
-            room -= reserved
-        first = []
+        for_others = tokens_left - tokens_left // 2 if others and tokens_left is not None else 0
+        if tokens_left is not None:
+            tokens_left -= for_others
+        from_summaries = []
         for text in summaries:
-            piece = take(text)
+            piece = fit(text)
             if piece is not None:
-                first.append(piece)
-        if room is not None:
-            room += reserved
+                from_summaries.append(piece)
+        if tokens_left is not None:
+            tokens_left += for_others
         kept: list[str] = []
         for text in reversed(others):
-            piece = take(text) if budget > 0 else None
+            piece = fit(text) if chars_left > 0 else None
             if piece is None:
                 break
             kept.append(piece)
@@ -1967,7 +1969,7 @@ class ConversationSummarizer(BaseModel):
                 f"summarizer input capped: {dropped} of {len(others)} messages left out"
             )
             kept.insert(0, f"[{dropped} earlier messages omitted, too long to include]")
-        return separator.join(first + kept)
+        return blank_line.join(from_summaries + kept)
 
     def _render(self, message: LLMMessage) -> str:
         """One message as plain text, for the summarizer to read."""
