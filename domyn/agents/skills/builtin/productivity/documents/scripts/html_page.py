@@ -33,9 +33,11 @@ Standard library only.
 
 import base64
 import json
+import re
 from collections.abc import Iterable, Sequence
 from functools import cache
 from html import escape as _escape
+from html import unescape
 from pathlib import Path
 
 import check_html
@@ -189,9 +191,11 @@ figcaption, .source {{ {_text("caption")} margin-top: {LAYOUT["text"]["caption"]
 .tiles {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 16px; margin: 0 0 24px; }}
 .tile {{ background: {surfaces["card_light"]}; border: 1px solid {lines["divider_light"]};
-  border-radius: 12px; padding: 20px 22px; box-shadow: 0 4px 16px {shadow}; }}
-.tile .value {{ font-size: clamp({scale["display_xl"]}pt, 5vw, {scale["display_xxl"]}pt);
-  font-weight: 700; line-height: 1.1; color: {PALETTE["primary"]}; overflow-wrap: anywhere; }}
+  border-radius: 12px; padding: 20px 22px; box-shadow: 0 4px 16px {shadow};
+  container-type: inline-size; }}
+.tile .value {{ font-size: {scale["display_xl"]}pt;
+  font-size: clamp({scale["heading_sm"]}pt, calc(150cqi / var(--chars, 4)), {scale["display_xxl"]}pt);
+  font-weight: 700; line-height: 1.1; color: {PALETTE["primary"]}; white-space: nowrap; }}
 .tile .label {{ {_text("body")} color: {light["muted"]}; margin-top: 6px; }}
 .callout {{ border-radius: {box["radius"]}px; padding: {box["padding_y"]}pt {box["padding_x"]}pt;
   margin: {box["space_before"]}pt 0 {box["space_after"]}pt; {_text("callout")} }}
@@ -227,12 +231,17 @@ def section(markup: str, background: str = LAYOUT["backgrounds"]["default_cover"
 
 def tiles(items: Iterable[tuple[str, str]]) -> str:
     """A row of KPI tiles, one (value, label) each: the number big, a one-line label under it.
-    Both are markup; pass plain text through `escape()`."""
+    Both are markup; pass plain text through `escape()`.
+
+    A number is never broken across lines: every value of the row is drawn at the size at which
+    the longest one fits its tile (`--chars`, its length without markup), so they match."""
+    items = list(items)
+    chars = max(len(unescape(re.sub(r"<[^>]*>", "", value))) for value, _ in items)
     cells = "".join(
         f'<div class="tile"><div class="value">{value}</div><div class="label">{label}</div></div>'
         for value, label in items
     )
-    return f'<div class="tiles">{cells}</div>'
+    return f'<div class="tiles" style="--chars: {max(chars, 1)}">{cells}</div>'
 
 
 def callout(markup: str, kind: str = "highlight") -> str:
