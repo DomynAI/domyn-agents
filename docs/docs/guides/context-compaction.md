@@ -39,7 +39,7 @@ Compaction happens in two phases:
 
 With `prune_target` at 1, the default, a pruning that leaves the request just under the threshold is enough, and over a long task the next requests cross it again and compact again, each dropping a few more outputs. A lower `prune_target`, such as 0.8, summarizes whenever pruning leaves less than a fifth of the threshold free, so each compaction leaves room for more turns.
 
-The conversation itself is never rewritten: every event stays in the history. What was dropped and the summary are recorded in the conversation's state, for each agent, and applied again on every later request, so a compaction lasts and a summary is paid for once. When a later compaction summarizes again, the previous summary is part of what it summarizes.
+The conversation itself is never rewritten: every event stays in the history. What was dropped and the summaries are recorded in the conversation's state, for each agent, and applied again on every later request, so a compaction lasts and a summary is paid for once. A conversation can hold several summaries, each standing for a stretch of its own (see [Letting the model choose](#letting-the-model-choose)). When a later summary covers an earlier one, or is written right beside it, the earlier one is part of what it summarizes and is replaced by it, so two summaries are never next to each other.
 
 ## When the provider rejects a request
 
@@ -54,6 +54,27 @@ This needs no `context_window`. It works with every provider: a rejection is rec
 | `two_phase` | **Default.** Prunes, and summarizes only if pruning was not enough (`prune_target`). |
 | `prune_only` | Prunes only, and never calls a model. A conversation whose text alone exceeds the threshold stays over it. |
 | `noop` | Never compacts automatically. The threshold is not reported either, since it would never be acted on. |
+| `agentic` | Gives the model a `compact_context` tool to summarize the stretches it chooses, and tells it when the context is filling up. At the threshold, `fallback` (`two_phase` by default) compacts as it would on its own. See [Letting the model choose](#letting-the-model-choose). |
+
+## Letting the model choose
+
+With the `agentic` strategy the model decides what to summarize, before the threshold is reached. It is given a `compact_context` tool, on the same terms as `read_tool_result`: to an agent with tools of its own or agents to hand off to, and not when one of its own tools has that name. Under every other strategy the tool is not offered and requests are unchanged.
+
+The model names a stretch of the conversation by text copied from its first message and from its last, with an optional `focus`, what the summary must keep:
+
+```json
+{"start": "list the files in src", "end": "All 14 files are Python modules.", "focus": "the file names"}
+```
+
+- `start` must be in one message only, and `end` in one message only from `start` on. Whitespace is matched loosely. A message's text, a tool's output, and a call (the tool's name or an argument) can all be matched; reasoning cannot. When a text is in several messages, the call is refused with the candidates, so the model can give more of it.
+- The stretch is widened to whole tool calls, each with its results, which providers require. A summary right before or right after it is taken in, and so is one inside it.
+- The system prompt, the message carrying the call, and the user's latest request (`keep_last_user_messages`) are never part of it.
+
+The summary is written by a separate model call, as in `two_phase`, reasoning included (the `reasoning` option): the model chooses the stretch, but does not see the reasoning of the messages in it. It is recorded like an automatic summary and takes the stretch's place from the agent's next step on. The tool's result says how many messages were summarized, about how many tokens were saved, and whether the stretch was widened. Two calls in one response run one after the other, each on the conversation the previous one left. A summary that cannot be written records nothing, and the model is told why.
+
+Once a request reaches `usage_notice_share` of the threshold (80% by default), it ends with a line saying how full the context is and pointing to the tool, such as `[Context usage, written automatically, not by the user: about 84,200 of 100,000 tokens (84%) used before the conversation is compacted automatically. …]`. It is added to the last user message when the request ends with one, and is never stored in the conversation, so it disappears once the context is smaller. It needs a known window, like the threshold.
+
+Changing the strategy later keeps the summaries the model made: only the tool and the usage line go.
 
 ## Configuring
 
@@ -77,7 +98,7 @@ planner = ToolUseWithThoughtPlannerStrategy(
 )
 ```
 
-The strategies are `TwoPhaseCompaction`, `PruneOnlyCompaction` and `NoOpCompaction`. `TwoPhaseCompaction(llm_provider=...)` sends the summaries to another model, for example a cheaper one, instead of the agent's.
+The strategies are `TwoPhaseCompaction`, `PruneOnlyCompaction`, `NoOpCompaction` and `AgenticCompaction`. `TwoPhaseCompaction(llm_provider=...)` sends the summaries to another model, for example a cheaper one, instead of the agent's; so does `AgenticCompaction(llm_provider=...)` for the summaries the model asks for, and `AgenticCompaction(fallback=PruneOnlyCompaction())` compacts at the threshold without calling a model.
 
 ### In YAML
 
@@ -107,8 +128,10 @@ An unknown `strategy` name falls back to `two_phase`, with a warning in the log.
 | `reserve_tokens` | `int` | the provider's `max_tokens`, else `16384` | Room kept free below the window, for the reply. |
 | `keep_recent_tokens` | `int` | `20000` | Size of the recent part of the conversation that is never compacted. |
 | `max_context_tokens` | `int` | none | Compact once a request passes this many tokens, even when the window holds more: the threshold is the smaller of this and the window minus `reserve_tokens`, and wins over the tenth-of-the-window floor. Only when the window is known. `domyn run-headless` sets it to 128,000 (`--compaction-max-tokens`). |
-| `prune_target` | `float`, 0 to 1 | `1` | With `two_phase`, the share of the threshold pruning alone has to bring the request under for the compaction to stop there; above it, the middle is summarized too. `1` stops at the threshold itself, `0` always summarizes. `domyn run-headless` sets it to 0.8 (`--compaction-prune-target`). In Python, `TwoPhaseCompaction(prune_target=0.8)`. |
-| `reasoning` | `ignore`, `read` or `carry` | `carry` | With `two_phase`, what the summary does with the model's reasoning on the messages it replaces. `ignore`: not read, the summary is written from the messages and the short thought of each call. `read`: read in place of the short thoughts, for a fuller account of why; each message is still cut at 2,000 characters. `carry`: read, and summarized in a part of its own, in the same request, which is put before the reasoning of the first assistant message after the summary, between `[My earlier reasoning has been summarized to save context. Summary:]` and `[End of the summary of my earlier reasoning. My reasoning continues here.]`, so the model's next steps continue from it. Only reasoning sent back to the model is there to read or to carry to (`send_reasoning` on the provider, see [Planner strategies](planner-strategies.md)): without it, `carry` reads as `read`. In Python, `ConversationSummarizer(reasoning=SummaryReasoning.CARRY)` as the `summarizer` of `TwoPhaseCompaction`. It replaces `read_full_reasoning`, which is refused: `false` is `ignore`, `true` is `read`. |
+| `prune_target` | `float`, 0 to 1 | `1` | With `two_phase`, and the `two_phase` fallback of `agentic`, the share of the threshold pruning alone has to bring the request under for the compaction to stop there; above it, the middle is summarized too. `1` stops at the threshold itself, `0` always summarizes. `domyn run-headless` sets it to 0.8 (`--compaction-prune-target`). In Python, `TwoPhaseCompaction(prune_target=0.8)`. |
+| `fallback` | `str` | `two_phase` | With `agentic`, the strategy that compacts at the threshold when the model did not. An unknown name, or `agentic`, falls back to `two_phase` with a warning. |
+| `usage_notice_share` | `float` | `0.8` | With `agentic`, the share of the threshold from which a request ends with a line on the context's usage. Above 0, at most 1. |
+| `reasoning` | `ignore`, `read` or `carry` | `carry` | With `two_phase` and `agentic`, what the summary does with the model's reasoning on the messages it replaces. `ignore`: not read, the summary is written from the messages and the short thought of each call. `read`: read in place of the short thoughts, for a fuller account of why; each message is still cut at 2,000 characters. `carry`: read, and summarized in a part of its own, in the same request, which is put before the reasoning of the first assistant message after the summary, between `[My earlier reasoning has been summarized to save context. Summary:]` and `[End of the summary of my earlier reasoning. My reasoning continues here.]`, so the model's next steps continue from it. Only reasoning sent back to the model is there to read or to carry to (`send_reasoning` on the provider, see [Planner strategies](planner-strategies.md)): without it, `carry` reads as `read`. In Python, `ConversationSummarizer(reasoning=SummaryReasoning.CARRY)` as the `summarizer` of `TwoPhaseCompaction`. It replaces `read_full_reasoning`, which is refused: `false` is `ignore`, `true` is `read`. |
 
 `CompactionPolicy` has a few more, in Python only:
 
@@ -116,7 +139,7 @@ An unknown `strategy` name falls back to `two_phase`, with a warning in the log.
 |---|---|---|---|
 | `enabled` | `bool` | `True` | `False` turns automatic compaction off. |
 | `protect_first_n` | `int` | `1` | Messages after the system prompt that are never compacted. |
-| `keep_last_user_messages` | `int` | `1` | The latest user messages a summary never replaces. |
+| `keep_last_user_messages` | `int` | `1` | The latest user messages a summary never replaces, the model's included. |
 | `prune_tool_results_over_chars` | `int` | `200` | Tool outputs at or below this length are never pruned. |
 | `keep_recent_tool_results` | `int` | `3` | For a [compaction on request](#compacting-on-request): how many of the latest results it leaves alone. |
 

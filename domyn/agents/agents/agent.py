@@ -586,6 +586,16 @@ class Agent(BaseAgent):
             # Offered to every agent by the tool-use context manager, never
             # listed in `tools`: see `domyn.agents.tools.read_tool_result`.
             return READ_TOOL_RESULT
+        if matching_tool is None:
+            # Offered by the planner's compaction strategy, never listed in
+            # `tools`: see `context_management.agentic`.
+            from domyn.agents.planner_strategy.context_management.agentic import (
+                offered_compaction_tools,
+            )
+
+            matching_tool = next(
+                (tool for tool in offered_compaction_tools(self) if tool.name == tool_name), None
+            )
         return matching_tool
 
     def get_sub_agent_by_name(self, agent_name: str) -> Agent | None:

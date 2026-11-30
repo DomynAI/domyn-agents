@@ -22,6 +22,7 @@ from domyn.agents.core.utils import parts_to_text
 from domyn.agents.decisions.tools import hidden_for
 from domyn.agents.llm import LLMMessage, LLMToolCall, ToolCallFunction
 from domyn.agents.logger import get_logger
+from domyn.agents.planner_strategy.context_management.agentic import offered_compaction_tools
 from domyn.agents.planner_strategy.context_management.base import ContextManager
 from domyn.agents.planner_strategy.utils import (
     EVENT_ID_HEADER_FMT,
@@ -592,6 +593,12 @@ class ToolUseContextManager(ContextManager):
         if self._has_read_tool_result(agent, context):
             tool_defs.append(copy.deepcopy(READ_TOOL_RESULT.tool_definition))
 
+        # What the planner's compaction strategy offers the model, `compact_context`
+        # for `agentic`: on the same terms as `read_tool_result`, so an agent sending
+        # no tools never starts sending some because of it.
+        for tool in self._compaction_tools(agent, context):
+            tool_defs.append(copy.deepcopy(tool.tool_definition))
+
         # Add explicit handoff targets as callable tools. The ``parameters`` slot
         # references ``agent_desc.invocation_parameters`` directly, so the
         # wrapper dict must also be built around a deep copy.
@@ -648,6 +655,16 @@ class ToolUseContextManager(ContextManager):
             return self.max_tool_result_chars
         budget = self.max_tool_result_chars - len(_RUNNER_EVENT_ID_HEADER)
         return budget if budget > 0 else self.max_tool_result_chars
+
+    @staticmethod
+    def _compaction_tools(agent: BaseAgent, context: InteractionContext) -> list[FunctionTool]:
+        """The tools *agent*'s compaction strategy offers (``offered_compaction_tools``),
+        to an agent with tools of its own or agents to hand off to, and none named as one
+        of its own tools: the terms of ``_has_read_tool_result``."""
+        names = [getattr(tool, "name", None) for tool in agent.tools]
+        if not names and not context.handoff_targets_description:
+            return []
+        return [tool for tool in offered_compaction_tools(agent) if tool.name not in names]
 
     @staticmethod
     def _has_read_tool_result(agent: BaseAgent, context: InteractionContext) -> bool:
