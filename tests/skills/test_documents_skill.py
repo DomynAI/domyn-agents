@@ -9,6 +9,12 @@ split, fonts not embedded, a picture of its own: a logo or a background image).
 
 The build tests need reportlab, which the test environment does not install; they are
 skipped without it: `uv run --with reportlab --with pymupdf pytest tests/skills/test_documents_skill.py`.
+
+HTML documents are built with `scripts/html_page.py` and checked with `scripts/check_html.py`,
+both standard library only, so they always run. What can break there: a page that is not one
+file (a font, a picture or a script loaded from beside it), a colour of its own, and an
+interactive chart carrying plotly.js once per chart (that test needs plotly:
+`uv run --with plotly pytest tests/skills/test_documents_skill.py`).
 """
 
 import json
@@ -389,3 +395,196 @@ class TestCollisionsTheModulePrevents:
     def test_a_cover_title_that_cannot_fit_is_refused(self, d: Any, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="cover title too long"):
             build(d, tmp_path, [d.p("x")], title="An endless title " * 30)
+
+
+# -- HTML: one file ----------------------------------------------------------------------
+
+SCRIPTS = SKILL / "scripts"
+HTML_MODULE = SCRIPTS / "html_page.py"
+PALETTE_COLOURS = set(re.findall(r"#[0-9A-Fa-f]{6}\b", json.dumps(PALETTE)))
+
+
+def import_script(name: str, folder: Path = SCRIPTS) -> Any:
+    sys.path.insert(0, str(folder))
+    try:
+        return __import__(name)
+    finally:
+        sys.path.remove(str(folder))
+
+
+@pytest.fixture
+def h() -> Any:
+    return import_script("html_page")
+
+
+@pytest.fixture
+def check_html() -> Any:
+    return import_script("check_html")
+
+
+def a_png(tmp_path: Path) -> Path:
+    """The smallest PNG there is: one pixel."""
+    import base64
+
+    path = tmp_path / "chart.png"
+    path.write_bytes(
+        base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        )
+    )
+    return path
+
+
+class TestTheHtmlModule:
+    def test_it_finds_the_shared_resources_from_its_place(self) -> None:
+        assert 'Path(__file__).resolve().parents[3] / "resources"' in HTML_MODULE.read_text(
+            encoding="utf-8"
+        )
+
+    def test_it_has_no_colour_of_its_own(self, h: Any) -> None:
+        assert not re.findall(r"#[0-9A-Fa-f]{6}\b", HTML_MODULE.read_text(encoding="utf-8"))
+        page = h.page("<p>x</p>", title="x", background="tint")
+        assert set(re.findall(r"#[0-9A-Fa-f]{6}\b", page)) <= PALETTE_COLOURS
+
+    def test_the_fonts_are_inside_the_page(self, h: Any) -> None:
+        page = h.page("<p>x</p>", title="x")
+        shipped = {
+            s["file"]
+            for s in TYPOGRAPHY["styles"].values()
+            if s["family"] == "DM Sans" and s["file"]
+        }
+        assert page.count("url(data:font/ttf;base64,") == len(shipped) >= 2
+        assert "fonts.googleapis" not in page and "DMSans-" not in page
+
+    def test_a_picture_is_put_inside_the_page(self, h: Any, tmp_path: Path) -> None:
+        figure = h.image(a_png(tmp_path), alt='Revenue "by" region', caption="By region")
+        assert 'src="data:image/png;base64,' in figure
+        assert 'alt="Revenue &quot;by&quot; region"' in figure
+        assert "<figcaption>By region</figcaption>" in figure
+        (tmp_path / "chart.txt").write_text("not a picture")
+        with pytest.raises(ValueError, match="not a PNG"):
+            h.image(tmp_path / "chart.txt", alt="x")
+
+    def test_it_writes_one_file_and_refuses_one_that_needs_another(
+        self, h: Any, check_html: Any, tmp_path: Path
+    ) -> None:
+        body = "".join(
+            [
+                h.section("<h1>Title</h1><p class='intro'>Takeaway</p>", background="navy"),
+                h.tiles([("18%", "growth"), ("4.2M", h.escape("R&D <costs>"))]),
+                h.image(a_png(tmp_path), alt="a chart"),
+                h.table([["Region", "Revenue"], ["North", "1.2M"]], align=["left", "right"]),
+                h.callout("<b>Next.</b> Do it.", kind="light"),
+            ]
+        )
+        path = h.write(tmp_path / "Report.html", body, title="Report & co")
+        assert check_html.check(path) == []
+        text = path.read_text(encoding="utf-8")
+        assert "<title>Report &amp; co</title>" in text and "R&amp;D &lt;costs&gt;" in text
+        assert '<td class="num">1.2M</td>' in text
+        with pytest.raises(ValueError, match="not one file"):
+            h.write(tmp_path / "bad.html", '<img src="chart.png">', title="x")
+        assert not (tmp_path / "bad.html").exists()
+
+    def test_backgrounds_are_the_layout_s(self, h: Any) -> None:
+        with pytest.raises(ValueError, match="page background"):
+            h.page("x", title="x", background="blue")
+        with pytest.raises(ValueError, match="band background"):
+            h.section("x", background="white")
+        blue = BACKGROUNDS["blue"]
+        css = h.background("blue")
+        assert css.startswith(f"linear-gradient({90 + blue['angle']}deg")
+        assert all(stop["color"] in css for stop in blue["stops"])
+        assert h.background("navy").startswith("radial-gradient(circle farthest-corner at 0 0")
+
+    def test_every_callout_is_the_layout_s(self, h: Any) -> None:
+        with pytest.raises(ValueError, match="highlight"):
+            h.callout("x", kind="loud")
+
+
+class TestTheHtmlCheckerFinds:
+    @pytest.mark.parametrize(
+        "markup",
+        [
+            '<script src="app.js"></script>',
+            '<link rel="stylesheet" href="https://cdn.example.com/x.css">',
+            '<img src="chart.png">',
+            '<img srcset="data:image/png;base64,AA,BB 1x, chart@2x.png 2x">',
+            '<iframe src="chart.html"></iframe>',
+            '<object data="chart.svg"></object>',
+            '<div style="background: url(bg.jpg)"></div>',
+            "<style>@import 'x.css';</style>",
+            "<style>@font-face { src: url(fonts/DMSans.ttf) }</style>",
+            '<svg><image href="pic.svg"/></svg>',
+        ],
+    )
+    def test_anything_loaded_from_another_file(self, check_html: Any, markup: str) -> None:
+        assert len(check_html.check_text(markup)) == 1, markup
+
+
+class TestTheHtmlCheckerLeavesAlone:
+    @pytest.mark.parametrize(
+        "markup",
+        [
+            '<a href="https://example.com">a link the reader clicks</a>',
+            '<img src="data:image/png;base64,AAAA">',
+            '<img srcset="data:image/png;base64,AA,BB 1x, data:image/png;base64,CC 2x">',
+            '<svg><use href="#icon"/></svg>',
+            '<div style="fill: url(#gradient)"></div>',
+            '<script>var s = "url(x.png) <img src=a.png>";</script>',
+        ],
+    )
+    def test_what_is_inside_the_page(self, check_html: Any, markup: str) -> None:
+        assert check_html.check_text(markup) == [], markup
+
+    def test_the_command_line_says_so(self, check_html: Any, tmp_path: Path) -> None:
+        good, bad = tmp_path / "good.html", tmp_path / "bad.html"
+        good.write_text("<p>x</p>", encoding="utf-8")
+        bad.write_text('<img src="chart.png">', encoding="utf-8")
+        assert check_html.main([str(good)]) == 0
+        assert check_html.main([str(bad)]) == 1
+
+
+class TestInteractiveChartsInADocument:
+    """plotly_style.div() and script(): a page with several charts carries plotly.js once."""
+
+    @pytest.fixture
+    def style(self) -> Any:
+        pytest.importorskip("plotly")
+        return import_script("plotly_style", RESOURCES)
+
+    def test_two_charts_one_library_one_file(
+        self, style: Any, h: Any, check_html: Any, tmp_path: Path
+    ) -> None:
+        import plotly.graph_objects as go
+        from plotly.offline import get_plotlyjs
+
+        charts = [style.div(go.Figure(go.Bar(x=["a"], y=[n]))) for n in (1, 2)]
+        library = get_plotlyjs()
+        for chart in charts:
+            assert library[:500] not in chart and "<html" not in chart
+            assert "height:450px" in chart.replace(" ", "")
+        path = h.write(
+            tmp_path / "Charts.html",
+            f'<div class="grid">{"".join(charts)}</div>',
+            title="Charts",
+            head=style.script(),
+        )
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["Charts.html"]
+        page = path.read_text(encoding="utf-8")
+        assert page.count(library[:500]) == 1
+        assert check_html.check(path) == []
+
+
+class TestTheRouting:
+    """An infographic or a report starts from documents-style; interactive-charts claims a
+    chart, never a page or a document, and its description does not name documents-style."""
+
+    @pytest.mark.asyncio
+    async def test_the_descriptions_send_documents_to_documents_style(self) -> None:
+        index = await LocalDirSkillSource(paths=builtin_skill_dirs()).index(SkillQuery(task=""))
+        described = {s.name: s.description.lower() for s in index.skills}
+        documents, interactive = described["documents-style"], described["interactive-charts"]
+        assert "infographic" in documents and "interactive-charts" in documents
+        assert "documents-style" not in interactive
+        assert "page" not in interactive and "infographic" not in interactive
