@@ -650,6 +650,12 @@ class CompactionPlan(BaseModel):
         return self.budget.current_tokens if self.budget else 0
 
     @property
+    def estimated_tokens(self) -> int:
+        """``current_tokens`` without the measured correction: on the basis each message
+        is counted on alone."""
+        return self.budget.current_tokens - self.budget.correction_tokens if self.budget else 0
+
+    @property
     def threshold_tokens(self) -> int | None:
         return self.budget.threshold_tokens if self.budget else None
 
@@ -1659,13 +1665,15 @@ class Compactor(BaseModel):
         window: int | None = None,
         stated: bool = True,
         rejected: bool = False,
+        tasks: set[str] | None = None,
     ) -> tuple[list[LLMMessage], BaseEvent | None]:
         """Leave out the ``oversized`` requests and say so: ``messages`` without them,
         and the event to yield. A ``REQUEST_TOO_LONG`` refusal ends the turn (the
         current request is one of them); a ``CONTEXT_COMPACTED`` lets it go on.
         ``window``, when given, is one a rejection gave, and ``stated`` is false when it
         is a stand-in, which the refusal then does not quote; ``rejected`` says a
-        rejection came first."""
+        rejection came first; ``tasks`` are the events a request can be the turn's
+        (``current_request_id``)."""
         oversized = self.oversized(messages, agent, tool_defs, turn_context, window, stated)
         # Already a note: left out again, nothing would change and the retry would loop.
         done = read_record(state, key).excluded
@@ -1673,7 +1681,7 @@ class Compactor(BaseModel):
         if not oversized:
             return messages, None
         messages = self.leave_out(messages, oversized, state, key)
-        current = current_request_id(messages)
+        current = current_request_id(messages, tasks)
         if current in oversized:
             window = window or _context_window(agent)
             return messages, self.message_refusal(
@@ -1688,10 +1696,12 @@ class Compactor(BaseModel):
         key: str,
         author: str,
         rejected_tokens: int,
+        tasks: set[str] | None = None,
     ) -> BaseEvent:
-        """The event ending a rejected turn nothing could shorten. The current request is
-        left out when it is the last message and over half the rejected one: a smaller one
-        is not to blame."""
+        """The event for a rejected request nothing could shorten. The last message is
+        left out when it is a request over half the rejected one (``rejected_tokens``,
+        estimated): a smaller one is not to blame. The turn ends when it is the current
+        request (``tasks``, see ``current_request_id``), or goes on without it."""
         last = conversation[-1] if conversation else None
         tokens = int(self.estimator.estimate_messages([last])) if last is not None else 0
         if (
@@ -1700,7 +1710,11 @@ class Compactor(BaseModel):
             and _is_request(last)
             and tokens > rejected_tokens // 2
         ):
-            self.leave_out(conversation, {last.source_event_id: tokens}, state, key)
+            excluded = {last.source_event_id: tokens}
+            self.leave_out(conversation, excluded, state, key)
+            # A sub-agent's report, say: the request goes again without it.
+            if last.source_event_id != current_request_id(conversation, tasks):
+                return self.left_out_event(excluded, author)
             return self.refusal(
                 REQUEST_TOO_LONG,
                 "The model rejected the request as too long, and the conversation cannot be "
@@ -1776,10 +1790,14 @@ class Compactor(BaseModel):
         )
 
 
-def current_request_id(messages: list[LLMMessage]) -> str | None:
-    """The event id of the last request in ``messages``, the one the turn answers."""
-    requests = _last_requests(messages, 1)
-    return requests[0].source_event_id if requests else None
+def current_request_id(messages: list[LLMMessage], tasks: set[str] | None = None) -> str | None:
+    """The event id of the last request in ``messages``, the one the turn answers. With
+    ``tasks``, only a request from one of those events: a sub-agent's report reaches a
+    caller without STOP as a user message too."""
+    requests = [
+        m for m in messages if _is_request(m) and (tasks is None or m.source_event_id in tasks)
+    ]
+    return requests[-1].source_event_id if requests else None
 
 
 # ---------------------------------------------------------------------------

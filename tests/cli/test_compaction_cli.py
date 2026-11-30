@@ -263,6 +263,7 @@ class TestWhenTheProviderRejectsTheRequestAsTooLong:
         body: str = "This model's maximum context length is 40960 tokens.",
         rejects_over_chars: int | None = None,
         max_tokens: int | None = None,
+        counted: float | None = None,
     ) -> tuple[Any, io.StringIO, Any]:
         import httpx
 
@@ -290,7 +291,11 @@ class TestWhenTheProviderRejectsTheRequestAsTooLong:
                     request = httpx.Request("POST", "http://llm.test/v1/chat/completions")
                     response = httpx.Response(400, request=request, text=body)
                     raise httpx.HTTPStatusError("400", request=request, response=response)
-                return await super().generate(messages, **kwargs)
+                answer = await super().generate(messages, **kwargs)
+                if counted:
+                    # The provider's own count, ``counted`` times our estimate.
+                    answer.usage = {"prompt_tokens": int(size / 3 * counted)}
+                return answer
 
         planners = {
             "tool_use": ToolUsePlannerStrategy,
@@ -392,6 +397,29 @@ class TestWhenTheProviderRejectsTheRequestAsTooLong:
             {2},
             context_window=context_window,
             prune_only=True,
+        )
+        await repl.run()
+
+        assert provider.calls == 3
+        assert "does not fit the window: left out" in buffer.getvalue()
+        assert buffer.getvalue().count("Hello from the agent.") == 2
+
+    @pytest.mark.parametrize("planner_name", ["tool_use", "tool_use_thought"])
+    @pytest.mark.asyncio
+    async def test_a_paste_the_provider_counted_dense_is_still_left_out(
+        self, planner_name: str
+    ) -> None:
+        """No window stated: the paste is half the request only as estimated. Measured
+        against half the provider's count, 2.4 times the estimate, it was not, and the
+        turn ended with the paste kept for every later request."""
+        repl, buffer, provider = self._repl(
+            planner_name,
+            ("long " * 30_000, "hello"),
+            {2},
+            context_window=None,
+            prune_only=True,
+            body="prompt is too long",
+            counted=2.4,
         )
         await repl.run()
 

@@ -481,6 +481,18 @@ def _source_event_is_agent_end(context: InteractionContext, source_id: str) -> b
     return False
 
 
+def _task_ids(context: InteractionContext) -> set[str]:
+    """The events a request of the turn can come from: a user's message or an agent's
+    task, not a sub-agent's report, which a caller without STOP reads as a user message."""
+    visible = [*context.interaction_history, *context.conversation_history]
+    return {
+        event.event_id
+        for event in visible
+        if event.event_id
+        and event.event_type in (ExecutionEventType.USER_INPUT, ExecutionEventType.AGENT_START)
+    }
+
+
 def _hard_miss_event(agent: BaseAgent, use_stop: bool, stop_tool_name: str) -> BaseEvent:
     """Build the terminal event for an unrecoverable ``FORWARD_VERBATIM`` miss.
 
@@ -1021,6 +1033,10 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                         # rejection proves too big is left out, or the turn ends: each
                         # round leaves one out or ends it.
                         stated = context_limit_from_error(e)
+                        # Estimated, as each message is: a correction the provider
+                        # counted on a dense paste would hide it under the half.
+                        estimated = recovery.estimated_tokens
+                        tasks = _task_ids(interaction_context)
                         _, left_out = self.compactor.leave_out_oversized(
                             conversation,
                             agent,
@@ -1028,9 +1044,10 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                             turn_context,
                             interaction_context.state,
                             record,
-                            window=stated or recovery.current_tokens // 2,
+                            window=stated or estimated // 2,
                             stated=stated is not None,
                             rejected=True,
+                            tasks=tasks,
                         )
                         if left_out is None:
                             left_out = self.compactor.refuse_rejected(
@@ -1038,7 +1055,8 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                                 interaction_context.state,
                                 record,
                                 agent.name,
-                                recovery.current_tokens,
+                                estimated,
+                                tasks,
                             )
                         yield left_out
                         if left_out.event_type == ExecutionEventType.ERROR_OCCURRED:

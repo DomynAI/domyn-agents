@@ -51,6 +51,7 @@ from domyn.agents.planner_strategy.context_management.compaction import (
     build_compactor,
     build_strategy,
     compaction_strategy,
+    read_record,
 )
 from domyn.agents.tools.read_tool_result import read_tool_result
 
@@ -1216,6 +1217,49 @@ class TestAMessageNoWindowHolds:
         assert _long(100) not in str(replayed[3].content)
         assert replayed[3].role == "user" and replayed[4].content == "what happened?"
 
+    @staticmethod
+    def _reported(chars: int) -> list[LLMMessage]:
+        """A sub-agent's report, which a caller without STOP reads as a user message."""
+        return [
+            _msg("system", "sys"),
+            _msg("user", "read the logs", source_event_id="task"),
+            _msg("user", "Agent: Reader ended.\n" + _long(chars), source_event_id="report"),
+        ]
+
+    def test_a_report_too_long_is_left_out_and_the_turn_goes_on(self) -> None:
+        """Taken for the request, the report ended the caller's turn as one the user could
+        shorten."""
+        compactor = _active()
+        state: dict[str, Any] = {}
+
+        _, event = compactor.leave_out_oversized(
+            self._reported(30_000),
+            _Agent(None),
+            None,
+            None,
+            state,
+            "A",
+            5_000,
+            rejected=True,
+            tasks={"task"},
+        )
+
+        assert event is not None and event.event_type == ExecutionEventType.CONTEXT_COMPACTED
+        assert list(read_record(state, "A").excluded) == ["report"]
+
+    def test_a_report_most_of_a_rejected_request_is_left_out_and_the_turn_goes_on(
+        self,
+    ) -> None:
+        compactor = _active()
+        state: dict[str, Any] = {}
+
+        event = compactor.refuse_rejected(
+            self._reported(3_000), state, "A", "A", 1_500, tasks={"task"}
+        )
+
+        assert event.event_type == ExecutionEventType.CONTEXT_COMPACTED
+        assert list(read_record(state, "A").excluded) == ["report"]
+
 
 class TestALargeOlderRequestCanBeSummarized:
     """Kept whole in the head or in the tail, an older paste was out of every phase's
@@ -1276,3 +1320,96 @@ class TestTheSizeOfTheCurrentRequest:
         assert estimated > budget.threshold_tokens, "the fixture must look over on estimate"
 
         assert _active()._request_tokens(messages, budget) <= budget.threshold_tokens
+
+
+class TestASubAgentsReportTooLong:
+    """A caller without STOP reads a sub-agent's report as a user message: taken for its
+    request, a report over the window ended the caller's turn."""
+
+    @pytest.mark.parametrize("planner", ["tool_use", "tool_use_thought"])
+    @pytest.mark.asyncio
+    async def test_is_left_out_and_the_caller_answers(self, planner: str) -> None:
+        from domyn.agents.agents import Agent
+        from domyn.agents.core import BaseEvent, Part
+        from domyn.agents.llm.base import BaseLLMProvider, LLMResponse
+        from domyn.agents.planner_strategy import PlannerStrategyFactory
+        from domyn.agents.runner import Runner
+
+        class Script(BaseLLMProvider):
+            type: str = "script"
+            model_name: str = "script"
+            supported_structured_outputs: list[Any] | None = None
+            replies: list[Any]
+            seen: list[list[LLMMessage]]
+
+            async def generate(self, messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:
+                self.seen.append(list(messages))
+                if sum(len(str(m.content)) for m in messages) > 15_000:
+                    request = httpx.Request("POST", "http://llm.test/v1/chat/completions")
+                    text = "This model's maximum context length is 5000 tokens."
+                    response = httpx.Response(400, request=request, text=text)
+                    raise httpx.HTTPStatusError("400", request=request, response=response)
+                reply = self.replies[min(len(self.seen), len(self.replies)) - 1]
+                calls = (
+                    [
+                        LLMToolCall(
+                            id="call_1",
+                            type="function",
+                            function=ToolCallFunction(name=reply[0], arguments=reply[1]),
+                        )
+                    ]
+                    if isinstance(reply, tuple)
+                    else []
+                )
+                return LLMResponse(
+                    content="" if calls else reply,
+                    generated_tokens=1,
+                    execution_time=0.0,
+                    usage={},
+                    tool_calls=calls,
+                )
+
+            async def generate_streaming(self, messages: Any, **kwargs: Any) -> Any:
+                raise NotImplementedError
+                yield  # pragma: no cover
+
+        def build() -> Any:
+            built = PlannerStrategyFactory.from_config({"type": planner}, save_in_registry=False)
+            built.compactor = Compactor(strategy=PruneOnlyCompaction())
+            return built
+
+        main = Script(replies=[("Reader", '{"task": "read the logs"}'), "Done."], seen=[])
+        reader = Agent(
+            name="Reader",
+            description="reads",
+            instruction="read",
+            llm_provider=Script(replies=["log " * 6_000], seen=[]),
+            planner=build(),
+        )
+        root = Agent(
+            name="Main",
+            description="the agent",
+            instruction="delegate",
+            llm_provider=main,
+            planner=build(),
+            sub_agents=[reader],
+        )
+        events = [
+            event
+            async for event in Runner().run(
+                application_name="app",
+                user_id="u",
+                conversation_id="c",
+                root=root,
+                user_input=BaseEvent(
+                    event_type=ExecutionEventType.USER_INPUT,
+                    author="user",
+                    content=[Part(text="what do the logs say?")],
+                ),
+            )
+        ]
+
+        assert not [e for e in events if e.error_code == "RequestTooLong"]
+        answers = [e for e in events if e.event_type == ExecutionEventType.RESPONSE]
+        assert answers and answers[-1].author == "Main"
+        assert "what do the logs say?" in " ".join(str(m.content) for m in main.seen[-1])
