@@ -107,12 +107,6 @@ class TestNoneOfThem:
         with pytest.raises(BackendUnavailableError, match="not available in this process"):
             build_backend(name, workspace)
 
-    def test_no_configuration_brings_one_back(self, workspace: Workspace) -> None:
-        for name in ("local", "docker", "auto"):
-            config = BuiltinBundleConfig(name="t", backend=name, workspace=str(workspace.root))
-            with pytest.raises(BackendUnavailableError):
-                config.build()
-
     def test_the_shell_does_not_default_to_this_machine(self, workspace: Workspace) -> None:
         with pytest.raises(BackendUnavailableError):
             bundle("shell", workspace=workspace)

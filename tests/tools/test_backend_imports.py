@@ -135,11 +135,35 @@ class TestEachAlone:
 
 class TestAWrongValue:
     @pytest.mark.parametrize("value", ["", "local", "*", '["lcoal"]', '["auto"]'])
-    def test_stops_the_process_when_the_backends_load(self, value: str) -> None:
-        done = _run("import domyn.agents.tools.builtin", value)
+    def test_stops_the_process_at_the_first_backend(self, value: str) -> None:
+        code = """
+            from domyn.agents.tools.builtin import Workspace, build_backend
+            build_backend("auto", Workspace.at("."))
+        """
+        done = _run(code, value)
         assert done.returncode != 0
         assert "backends" in done.stderr
 
     def test_unset_is_every_backend(self) -> None:
         code = "import domyn.agents.tools.builtin.backends.local, domyn.agents.tools.builtin.backends.auto"
         _ok(code, None)
+
+
+class TestTheCli:
+    def test_reads_the_settings_only_after_its_dotenv(self) -> None:
+        """`cli()` imports the command app, then loads `.env`: a DOMYN_* variable kept
+        there is seen only if nothing before that point has read the settings."""
+        code = """
+            import sys
+            import domyn.agents.cli.main
+            import domyn.agents.cli.cli
+            print("domyn.agents.settings" in sys.modules)
+        """
+        assert _ok(code, None).strip() == "False"
+
+
+def test_an_unknown_name_is_an_attribute_error() -> None:
+    from domyn.agents.tools import builtin
+
+    with pytest.raises(AttributeError):
+        builtin.NoSuchBackend  # noqa: B018

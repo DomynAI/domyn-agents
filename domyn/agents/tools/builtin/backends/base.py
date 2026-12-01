@@ -39,9 +39,6 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import PurePath
 
-# Read here, when the backends are first imported: a wrong DOMYN_ALLOWED_BACKENDS stops the
-# process now, not at the first tool call.
-from domyn.agents import settings as host
 from domyn.agents.tools.builtin.session import HOME_DIRNAME, StateFolders
 
 
@@ -64,7 +61,11 @@ class BackendUnavailableError(RuntimeError):
 
 def _disabled(name: str) -> str | None:
     """Why the built-in backend ``name`` (``local``, ``docker``) cannot be used here, or
-    ``None``. Looked up on each call, so that a test replacing the settings is seen."""
+    ``None``. Imported here, not with this module: the CLI imports the backends before it
+    loads ``.env``, which may set the variable. Looked up on each call, so that a test
+    replacing the settings is seen."""
+    from domyn.agents import settings as host
+
     backends = host.settings.allowed_backends
     if name in backends:
         return None

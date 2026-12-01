@@ -15,11 +15,9 @@ no environment variable, and ``${VAR}`` only reads one.
 A value that does not parse stops the process.
 """
 
-from typing import Literal, get_args
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-BackendName = Literal["local", "docker"]
 
 
 class HostSettings(BaseSettings):
@@ -27,7 +25,7 @@ class HostSettings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="DOMYN_", frozen=True)
 
-    allowed_backends: frozenset[BackendName] = frozenset(get_args(BackendName))
+    allowed_backends: frozenset[Literal["local", "docker"]] = frozenset({"local", "docker"})
     code_from_config: Literal["allow", "deny"] = "allow"
 
 

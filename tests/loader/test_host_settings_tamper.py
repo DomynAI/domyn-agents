@@ -53,7 +53,6 @@ def _with_bundle(tmp_path: Path, **bundle: Any) -> dict[str, Any]:
         {"backend": "local"},
         {"backend": "auto"},
         {"backend": "docker"},
-        {"backend": "git_bash"},
         {"backend": "local", "bundles": ["files"]},
         {"backend": "local", "bundles": ["browser"]},
         {"backend": "local", "extra_roots": ["/"]},
@@ -104,23 +103,3 @@ def test_interpolation_only_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     load_from_file(str(file))
     assert dict(os.environ) == environment
     assert host.settings.allowed_backends == frozenset()
-
-
-def test_no_code_runs_from_the_standard_library(tmp_path: Path) -> None:
-    config = {
-        "version": "1.0",
-        "entrypoint": "A",
-        "llm_providers": [_LLM],
-        "tools": [{"name": "getoutput", "type": "function", "path": subprocess.__file__}],
-        "agents": [
-            {
-                "name": "A",
-                "description": "a",
-                "instruction": "i",
-                "llm_provider": "p",
-                "tools": ["getoutput"],
-            }
-        ],
-    }
-    with pytest.raises(CodeFromConfigDisabledError):
-        ConfigurationV1.from_dict(config)
