@@ -21,6 +21,11 @@ from pydantic import (
 
 from domyn.agents.core import TOKEN_USAGE_METADATA_KEY, InteractionContext
 from domyn.agents.core.exceptions import LLMRequestHookError
+
+# `llm` may import `hooks`, never the reverse: `hooks` imports nothing of `llm`,
+# while the `llm` package reaches `hooks` anyway (`anthropic` → `tools.base`).
+from domyn.agents.hooks.base import HookError, HookPhase, HookResult, HookType
+from domyn.agents.hooks.function_hook import FunctionHook
 from domyn.agents.llm.context_window import (
     deployment_key,
     models_url,
@@ -666,7 +671,7 @@ class BaseLLMProvider(BaseModel, ABC):
         ),
     )
 
-    hooks: list[Any] = Field(
+    hooks: list[FunctionHook] = Field(
         default_factory=list,
         exclude=True,
         description=(
@@ -677,14 +682,11 @@ class BaseLLMProvider(BaseModel, ABC):
 
     @field_validator("hooks")
     @classmethod
-    def _only_llm_call_hooks(cls, hooks: list[Any]) -> list[Any]:
-        from domyn.agents.hooks.base import HookPhase  # lazy to avoid circular import
-
+    def _only_llm_call_hooks(cls, hooks: list[FunctionHook]) -> list[FunctionHook]:
         for hook in hooks:
-            trigger = getattr(hook, "trigger", None)
-            if trigger != HookPhase.PRE_LLM_CALL:
+            if hook.trigger != HookPhase.PRE_LLM_CALL:
                 raise ValueError(
-                    f"Hook {getattr(hook, 'name', hook)!r} has trigger {trigger!r}: "
+                    f"Hook {hook.name!r} has trigger {hook.trigger.value!r}: "
                     f"an LLM provider takes only `{HookPhase.PRE_LLM_CALL.value}` hooks"
                 )
         return hooks
@@ -702,13 +704,12 @@ class BaseLLMProvider(BaseModel, ABC):
         """
         if not self.hooks:
             return request
-        from domyn.agents.hooks.base import HookError, HookType  # lazy: circular import
 
         logger = get_logger()
         context = call_context.context if call_context else None
         agent = call_context.agent if call_context else None
 
-        def failed(result: Any) -> None:
+        def failed(result: HookResult) -> None:
             error = result.error
             code = error.error_code if error else "unknown"
             message = error.error_message if error else ""
@@ -757,7 +758,7 @@ class BaseLLMProvider(BaseModel, ABC):
 
         listeners = [hook for hook in self.hooks if hook.type == HookType.LISTENER]
 
-        async def listen(hook: Any) -> list[Any]:
+        async def listen(hook: FunctionHook) -> list[HookResult]:
             return [
                 result
                 async for result in hook.run(
