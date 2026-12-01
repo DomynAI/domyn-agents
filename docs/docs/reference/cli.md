@@ -98,7 +98,7 @@ Carries out one task with nobody to answer and no follow-up, then exits: every t
 | `--max-iterations` | `int` | `1000` | The most model calls in the turn. |
 | `--instructions` | path | | A file whose text replaces the built-in standing instructions. |
 | `--no-instructions` | flag | off | Runs with no standing instructions. Cannot be combined with `--instructions`. |
-| `--workspace` | `str` | `/` | The folder the file tools may read and write under. |
+| `--workspace` | `str` | none | The only folder the file tools may read and write under, and the one commands start in. Without it, commands start in the current folder and the file tools reach the whole machine. |
 | `--state-dir` | path | a new temporary folder | The folder for the session's configuration, conversation history and tools' working files. Never `~/.domyn`. |
 | `--verbose`, `-v` | flag | off | Shows internal events: model calls, hooks, hand-offs. |
 
