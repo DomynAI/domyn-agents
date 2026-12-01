@@ -765,6 +765,8 @@ def _hosted(
         if where is not None and "path" in arguments:
             arguments["path"] = host_path(arguments["path"], workspace)
         if where is None:
+            # In this process is this machine: `local` by another name (see `refuse_local_unless_allowed`).
+            refuse_local_unless_allowed()
             return await asyncio.to_thread(
                 run_file_operation,
                 name,
@@ -813,12 +815,32 @@ def _is_file(entry: Path) -> bool:
         return False
 
 
+def refuse_local_unless_allowed() -> None:
+    """Refuse to run a tool body in this process when the host does not allow ``local``.
+
+    A body run here reads and writes this machine's disk, which is what ``local`` means,
+    whichever backend led here: none (``file_tools(host=None)``), an ``auto`` that fell
+    back, or a backend written outside the package that has no tool host. The check is
+    here and not on the module because this module is needed where ``local`` is not:
+    for the declarations of tools whose bodies run in a container, and in the container
+    itself, whose tool host runs these bodies. Imported here, so that the tool host,
+    which never reaches this branch, loads none of the backends.
+    """
+    from domyn.agents.tools.builtin.backends.base import refuse_if_disabled
+
+    refuse_if_disabled("local")
+
+
 def file_tools(workspace: Workspace, host: "CommandBackend | None" = None) -> list[Any]:
     """Every file tool, gated according to what it can damage.
 
-    With a ``host``, the bodies run where it runs commands; without one, here.
+    With a ``host``, the bodies run where it runs commands; without one, here, which
+    the host must allow (``local`` in ``DOMYN_ALLOWED_BACKENDS``).
     """
     from domyn.agents.tools.function_tool import FunctionTool
+
+    if host is None:
+        refuse_local_unless_allowed()
 
     built = build_tools(workspace)
     gated = {"write_file", "append_file", "edit_file"}

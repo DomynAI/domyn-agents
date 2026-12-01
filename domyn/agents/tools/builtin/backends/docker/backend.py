@@ -65,7 +65,6 @@ from domyn.agents.tools.builtin.backends.docker.mounts import (
     skill_roots,
 )
 from domyn.agents.tools.builtin.backends.docker.network import EgressNetwork
-from domyn.agents.tools.builtin.backends.docker.options import DockerBackendOptions
 from domyn.agents.tools.builtin.backends.docker.scope import (
     FINGERPRINT_LABEL,
     BackendScope,
@@ -73,6 +72,7 @@ from domyn.agents.tools.builtin.backends.docker.scope import (
     remove_orphans,
 )
 from domyn.agents.tools.builtin.backends.docker.state import StateFolder
+from domyn.agents.tools.builtin.backends.options import DockerBackendOptions
 from domyn.agents.tools.builtin.session import safe_id
 from domyn.agents.tools.builtin.workspace import Workspace
 

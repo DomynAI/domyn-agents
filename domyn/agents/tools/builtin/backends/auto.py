@@ -3,7 +3,21 @@
 Unlike an explicit ``docker``, which refuses to start without a container, this one
 starts either way and *says* which it got: the reason is ``fallback``, and the
 front-end prints it, so nobody believes they are isolated when they are not.
+
+Importable only where the process has ``docker`` (``DOMYN_ALLOWED_BACKENDS``,
+``domyn/agents/settings.py``): without it ``build_backend`` turns ``auto`` into ``local``.
+Where ``local`` is missing, it never imports the local backend and has nothing to fall
+back to: it refuses as an explicit ``docker`` does.
 """
+
+from __future__ import annotations
+
+from domyn.agents.tools.builtin.backends.base import refuse_import_unless_allowed
+
+refuse_import_unless_allowed("docker")
+
+# The guard above must run before anything else of this module is defined.
+# ruff: noqa: E402
 
 import asyncio
 import os
@@ -13,12 +27,13 @@ from pathlib import Path
 from domyn.agents.logger import get_logger
 from domyn.agents.tools.builtin.backends.base import (
     BackendUnavailableError,
+    CommandBackend,
     CommandResult,
     ToolHost,
 )
-from domyn.agents.tools.builtin.backends.docker import DockerBackend, DockerBackendOptions
+from domyn.agents.tools.builtin.backends.docker import DockerBackend
 from domyn.agents.tools.builtin.backends.docker.cli import DockerCli
-from domyn.agents.tools.builtin.backends.local import this_machine
+from domyn.agents.tools.builtin.backends.options import DockerBackendOptions
 from domyn.agents.tools.builtin.session import HOME_DIRNAME, state_dir_from_environment
 from domyn.agents.tools.builtin.workspace import Workspace
 
@@ -57,12 +72,18 @@ class AutoBackend(DockerBackend):
         super().__init__(
             workspace, options=docker, allowed_env=allowed, state_dir=self._state_dir, cli=cli
         )
-        self._local = this_machine(
-            workspace,
-            isolate_environment=isolate_environment,
-            allowed_env=allowed,
-            state_dir=self._state_dir,
-        )
+        from domyn.agents.settings import settings
+
+        self._local: CommandBackend | None = None
+        if "local" in settings.allowed_backends:
+            from domyn.agents.tools.builtin.backends.local import this_machine
+
+            self._local = this_machine(
+                workspace,
+                isolate_environment=isolate_environment,
+                allowed_env=allowed,
+                state_dir=self._state_dir,
+            )
         self._deciding = asyncio.Lock()
         self._decided = False
         self._on_this_machine = False
@@ -85,7 +106,17 @@ class AutoBackend(DockerBackend):
             self._decided = True
             self.name, self.is_isolated, self.destroys_on_close = "docker", True, True
 
+    @property
+    def _here(self) -> CommandBackend:
+        """The local backend, once the decision fell on it (never without one)."""
+        assert self._local is not None
+        return self._local
+
     def _fall_back(self, problem: BackendUnavailableError) -> None:
+        if self._local is None:
+            # This machine is not allowed in this process: a Docker that cannot be used
+            # is a refusal, as for `backend: docker`.
+            raise problem
         self.fallback = problem
         get_logger().info(f"docker unavailable, commands run locally: {problem.problem}")
         if self.on_notice is not None:
@@ -100,7 +131,7 @@ class AutoBackend(DockerBackend):
 
     async def start(self) -> None:
         await self.decide()
-        await (self._local if self._on_this_machine else super()).start()
+        await (self._here if self._on_this_machine else super()).start()
 
     async def prepare(self) -> None:
         """Get Docker ready; when it cannot be (the image will not pull), run on this
@@ -128,7 +159,7 @@ class AutoBackend(DockerBackend):
         stdin: str | None = None,
     ) -> CommandResult:
         await self.decide()
-        backend = self._local if self._on_this_machine else super()
+        backend = self._here if self._on_this_machine else super()
         return await backend.run(
             command, timeout=timeout, conversation_id=conversation_id, stdin=stdin
         )
@@ -149,4 +180,4 @@ class AutoBackend(DockerBackend):
     async def close(self) -> None:
         if not self._decided:
             return
-        await (self._local if self._on_this_machine else super()).close()
+        await (self._here if self._on_this_machine else super()).close()
