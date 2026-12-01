@@ -123,7 +123,7 @@ class DomynRelayClient:
                 # tag its logs.
                 #
                 # ``run_config`` carries the turn's ``config_id``, which the
-                # adapter needs to reconcile pod settings against the (possibly
+                # adapter needs to reconcile process settings against the (possibly
                 # newly activated) configuration. Only that one field is lifted
                 # out and passed on: ``run_config`` as a whole is PII, so it must
                 # not travel further into the plugin than this boundary.

@@ -3,7 +3,7 @@
 Approval mode is only consulted DURING a turn, so the adapter reconciles it
 right before dispatching to hermes. The id comes from the turn itself
 (``run_config.config_id``, lifted out by the relay client), which is what lets a
-configuration activated *after* this pod spawned take effect without a restart.
+configuration activated *after* this process started take effect without a restart.
 
 The sync must be awaited (a re-enabled approval requirement must not land after
 the turn already ran unguarded) but must never block a turn when the config
@@ -61,7 +61,7 @@ async def test_agent_start_syncs_with_turn_config_id():
 
 @pytest.mark.asyncio
 async def test_agent_start_without_config_id_still_syncs():
-    """None is forwarded — ConfigSyncer resolves the pod's spawn-time default."""
+    """None is forwarded — ConfigSyncer resolves the process's start-time default."""
     syncer = MagicMock()
     syncer.sync = AsyncMock()
     adapter = _make_adapter(syncer)

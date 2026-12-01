@@ -493,7 +493,7 @@ def test_syncer_applies_mode_on_change():
     syncer, apply_fn = _make_syncer(fetch=fetch)
     syncer.sync_blocking("cfg-9")
     apply_fn.assert_called_once_with("off")
-    # The turn's id wins over the pod's spawn-time default.
+    # The turn's id wins over the process's start-time default.
     assert fetch.call_args.args[1] == "cfg-9"
 
 
