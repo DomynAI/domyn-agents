@@ -481,10 +481,11 @@ def _source_event_is_agent_end(context: InteractionContext, source_id: str) -> b
     return False
 
 
-def _task_ids(context: InteractionContext, agent_name: str) -> set[str]:
-    """The events a request of the turn can come from: a user's message or this agent's
-    task. Not a sub-agent's report, nor a task one sub-agent gave another: a caller
-    without STOP reads both as user messages."""
+def _own_request_ids(context: InteractionContext, agent_name: str) -> set[str]:
+    """Ids of the events that are this agent's own requests: the user's messages and the
+    tasks given to it (its ``AGENT_START``). A sub-agent's report, or a task one sub-agent
+    gave another, also reaches a caller without STOP as a user message, but is not its
+    request."""
     visible = [*context.interaction_history, *context.conversation_history]
     # Called outside a runner, the task can be in no history.
     if context.agent_input:
@@ -996,9 +997,9 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                 except Exception as e:
                     # Rejected as too long: the estimate under-counted. Compact
                     # harder and go round again, once; after that, or when nothing
-                    # compacted, a message the rejection proves too big is left out.
+                    # compacted, a message the rejection proves too big is excluded.
                     # Adopting the window a rejection states can lower `max_tokens`.
-                    reply_ceiling = getattr(
+                    max_reply_before = getattr(
                         getattr(agent, "llm_provider", None), "max_reply_tokens", None
                     )
                     recovery = (
@@ -1029,48 +1030,49 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                                 record,
                             )
                             yield compaction_done
-                            lowered = (
+                            reply_room_lowered = (
                                 getattr(
                                     getattr(agent, "llm_provider", None), "max_reply_tokens", None
                                 )
-                                != reply_ceiling
+                                != max_reply_before
                             )
                             # Shorter, or with less room asked for the reply: may fit now.
-                            if compaction_done.metadata.get("changed") or lowered:
+                            if compaction_done.metadata.get("changed") or reply_room_lowered:
                                 # The same step again, not another iteration.
                                 iteration -= 1
                                 continue
                         # The same request would be rejected again. A message the
-                        # rejection proves too big is left out, or the turn ends: each
-                        # round leaves one out or ends it.
-                        stated = context_limit_from_error(e)
-                        # Estimated, as each message is: a correction the provider
-                        # counted on a dense paste would hide it under the half.
-                        estimated = recovery.estimated_tokens
-                        tasks = _task_ids(interaction_context, agent.name)
-                        _, left_out = self.compactor.leave_out_oversized(
+                        # rejection proves too big is excluded, or the turn ends: each
+                        # round excludes one or ends it.
+                        stated_window = context_limit_from_error(e)
+                        # Without the correction, like each message's estimate: with it, a
+                        # dense paste the provider counted high would raise the half above
+                        # the paste itself, and nothing would be excluded.
+                        rejected_estimate = recovery.estimated_tokens
+                        own_requests = _own_request_ids(interaction_context, agent.name)
+                        _, outcome = self.compactor.exclude_oversized(
                             conversation,
                             agent,
                             tool_defs,
                             turn_context,
                             interaction_context.state,
                             record,
-                            window=stated or estimated // 2,
-                            stated=stated is not None,
+                            window=stated_window or rejected_estimate // 2,
+                            window_stated=stated_window is not None,
                             rejected=True,
-                            tasks=tasks,
+                            own_requests=own_requests,
                         )
-                        if left_out is None:
-                            left_out = self.compactor.refuse_rejected(
+                        if outcome is None:
+                            outcome = self.compactor.exclude_last_or_refuse(
                                 conversation,
                                 interaction_context.state,
                                 record,
                                 agent.name,
-                                estimated,
-                                tasks,
+                                rejected_estimate,
+                                own_requests,
                             )
-                        yield left_out
-                        if left_out.event_type == ExecutionEventType.ERROR_OCCURRED:
+                        yield outcome
+                        if outcome.event_type == ExecutionEventType.ERROR_OCCURRED:
                             break
                         iteration -= 1
                         continue

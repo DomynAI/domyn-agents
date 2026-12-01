@@ -1147,13 +1147,16 @@ class TestAMessageNoWindowHolds:
         ]
 
     def test_against_a_window_a_rejection_stated_the_estimate_is_enough(self) -> None:
-        found = _active().oversized(self._pasted(16_500), _Agent(None), window=5_000)
+        found = _active().oversized_requests(self._pasted(16_500), _Agent(None), window=5_000)
         assert list(found) == ["paste"]
 
     def test_over_the_window_without_any_message_none_is_to_blame(self) -> None:
         """Tool definitions alone over the window: every message would be found."""
         tools = [{"type": "function", "function": {"name": "t", "description": "x" * 30_000}}]
-        assert _active().oversized(self._pasted(300), _Agent(5_000), tools, window=5_000) == {}
+        assert (
+            _active().oversized_requests(self._pasted(300), _Agent(5_000), tools, window=5_000)
+            == {}
+        )
 
     def test_against_half_a_rejected_request_a_message_counts_alone(self) -> None:
         """What every request carries is part of the half: added again, a greeting
@@ -1161,9 +1164,11 @@ class TestAMessageNoWindowHolds:
         tools = [{"type": "function", "function": {"name": "t", "description": "x" * 30_000}}]
         messages = self._pasted(300)
         half = (_active().tokens_after(messages) + 10_000) // 2
-        assert _active().oversized(messages, _Agent(None), tools, None, half, False) == {}
+        assert _active().oversized_requests(messages, _Agent(None), tools, None, half, False) == {}
         assert list(
-            _active().oversized(self._pasted(60_000), _Agent(None), tools, None, half, False)
+            _active().oversized_requests(
+                self._pasted(60_000), _Agent(None), tools, None, half, False
+            )
         ) == ["paste"]
 
     def test_a_rejected_request_is_left_out_only_when_it_is_most_of_it(self) -> None:
@@ -1172,17 +1177,17 @@ class TestAMessageNoWindowHolds:
         messages = self._pasted(300)
         rejected = compactor.tokens_after(messages) + 10_000
 
-        event = compactor.refuse_rejected(messages, state, "A", "A", rejected)
+        event = compactor.exclude_last_or_refuse(messages, state, "A", "A", rejected)
 
         assert event.error_code == "ConversationTooLong"
         assert compactor.replay(messages, state, "A") == messages, "nothing is left out"
-        event = compactor.refuse_rejected(messages, state, "A", "A", 100)
+        event = compactor.exclude_last_or_refuse(messages, state, "A", "A", 100)
         assert event.error_code == "RequestTooLong"
 
     def test_without_a_window_or_a_strategy_nothing_is_found(self) -> None:
-        assert _active().oversized(self._pasted(30_000), _Agent(None)) == {}
+        assert _active().oversized_requests(self._pasted(30_000), _Agent(None)) == {}
         inert = Compactor(strategy=NoOpCompaction())
-        assert inert.oversized(self._pasted(30_000), _Agent(5_000), window=5_000) == {}
+        assert inert.oversized_requests(self._pasted(30_000), _Agent(5_000), window=5_000) == {}
 
     def test_a_message_left_out_is_not_left_out_again(self) -> None:
         """Its note over what the window leaves: picked again, nothing changed and the
@@ -1195,11 +1200,11 @@ class TestAMessageNoWindowHolds:
             _msg("assistant", "ok", source_event_id="ok"),
             _msg("user", "what happened?", source_event_id="q"),
         ]
-        compactor.leave_out(messages, {"paste": 10_000}, state, "A")
+        compactor.exclude(messages, {"paste": 10_000}, state, "A")
         replayed = compactor.replay(messages, state, "A")
         system, note = (int(compactor.estimator.estimate_messages([m])) for m in replayed[:4:3])
 
-        _, event = compactor.leave_out_oversized(
+        _, event = compactor.exclude_oversized(
             replayed, _Agent(None), None, None, state, "A", window=system + note - 1
         )
 
@@ -1209,8 +1214,8 @@ class TestAMessageNoWindowHolds:
         compactor = _active()
         state: dict[str, Any] = {}
         messages = self._pasted(30_000)
-        found = compactor.oversized(messages, _Agent(5_000), window=5_000)
-        compactor.leave_out(messages, found, state, "A")
+        found = compactor.oversized_requests(messages, _Agent(5_000), window=5_000)
+        compactor.exclude(messages, found, state, "A")
 
         later = [*self._pasted(30_000), _msg("user", "what happened?", source_event_id="q")]
         replayed = compactor.replay(later, state, "A")
@@ -1234,7 +1239,7 @@ class TestAMessageNoWindowHolds:
         compactor = _active()
         state: dict[str, Any] = {}
 
-        _, event = compactor.leave_out_oversized(
+        _, event = compactor.exclude_oversized(
             self._reported(30_000),
             _Agent(None),
             None,
@@ -1243,7 +1248,7 @@ class TestAMessageNoWindowHolds:
             "A",
             5_000,
             rejected=True,
-            tasks={"task"},
+            own_requests={"task"},
         )
 
         assert event is not None and event.event_type == ExecutionEventType.CONTEXT_COMPACTED
@@ -1255,8 +1260,8 @@ class TestAMessageNoWindowHolds:
         compactor = _active()
         state: dict[str, Any] = {}
 
-        event = compactor.refuse_rejected(
-            self._reported(3_000), state, "A", "A", 1_500, tasks={"task"}
+        event = compactor.exclude_last_or_refuse(
+            self._reported(3_000), state, "A", "A", 1_500, own_requests={"task"}
         )
 
         assert event.event_type == ExecutionEventType.CONTEXT_COMPACTED
@@ -1268,10 +1273,12 @@ class TestAMessageNoWindowHolds:
         compactor = _active()
         state: dict[str, Any] = {}
         messages = self._reported(3_000)
-        compactor.leave_out(messages, {"report": 1_000}, state, "A")
+        compactor.exclude(messages, {"report": 1_000}, state, "A")
         replayed = compactor.replay(messages, state, "A")
 
-        event = compactor.refuse_rejected(replayed, state, "A", "A", 2, tasks={"task"})
+        event = compactor.exclude_last_or_refuse(
+            replayed, state, "A", "A", 2, own_requests={"task"}
+        )
 
         assert event.error_code == "ConversationTooLong"
 

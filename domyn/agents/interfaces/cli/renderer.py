@@ -436,7 +436,7 @@ class EventRenderer:
         being too large."""
         meta = event.metadata or {}
         if meta.get("excluded"):
-            # An earlier message no window holds, left out so the turn can go on.
+            # An earlier message did not fit the window and was excluded: the turn goes on.
             note = " ".join(part.text for part in event.content if part.text).strip()
             self._work(note or "an earlier message was left out", "warning")
             return
