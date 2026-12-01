@@ -6,7 +6,7 @@ description: "Hand the agent one task with domyn run-headless: it carries it out
 
 # Unattended tasks
 
-`domyn run-headless` hands the agent one task and lets it work on its own until it is done. Nobody approves its tool calls, nobody answers its questions, and no message follows: what counts is what the agent leaves behind when it exits. It is for running domyn where nobody is at the keyboard, such as a container, a CI job or a benchmark.
+`domyn run-headless` hands the agent one task and lets it work on its own until it is done. Nobody approves its tool calls, nobody answers its questions, and no message follows: what counts is what the agent leaves behind when it exits. It is for running domyn where nobody is at the keyboard, such as a container or a CI job.
 
 It needs no `domyn setup` and reads nothing of one. The endpoint, the model and the key are given on the command line, and everything the session writes goes into a folder of its own. To run with a configuration of your own instead, give it with [`--config`](#running-a-configuration-of-your-own).
 
@@ -55,6 +55,7 @@ The model's limits are left to the endpoint unless you give them:
 | `--context-window` | asked of the endpoint when the session starts, as for any [provider](../guides/llm-providers.md); [compaction](../guides/context-compaction.md) uses it |
 | `--max-tokens` | the endpoint's own limit on a reply. When given, compaction keeps that much room under the window for the reply |
 | `--compaction-max-tokens` | 128,000: a request past it is [compacted](../guides/context-compaction.md) even when the window holds more. A smaller window compacts earlier, as usual |
+| `--compaction-prune-target` | 0.8: a compaction that drops old tool outputs stops there only if the request is then under 80% of the threshold; otherwise the older conversation is summarized too, so the next requests do not compact again one after the other (`prune_target`, see [compaction](../guides/context-compaction.md)). `1` stops as soon as the request is under the threshold |
 | `--temperature` | the endpoint's default |
 | `--reasoning-effort` | `default`: no `reasoning_effort` is sent and the endpoint's default applies. Give `low`, `medium` or `high` (or whatever the endpoint accepts) to send one |
 
@@ -62,10 +63,11 @@ The model's limits are left to the endpoint unless you give them:
 
 Without `--config`, the session runs with the following.
 
-- **Tools**: the [file tools and `run_command`](tools-and-approvals.md), on the machine `domyn run-headless` runs on (never in a Docker container). Commands see every variable of the environment it was started with, the key's included, and use the Python environment they find rather than one of their own. The file tools reach everything under `--workspace`, which is `/` unless you give a folder.
+- **Tools**: the [file tools and `run_command`](tools-and-approvals.md), on the machine `domyn run-headless` runs on (never in a Docker container). Commands see every variable of the environment it was started with, the key's included, and use the Python environment they find rather than one of their own. Commands start in the folder `domyn run-headless` was started in (a container's `WORKDIR`), relative paths are read from there, the standing instructions name it, and the file tools reach the whole machine. `--workspace <folder>` instead makes that folder the only one the file tools reach, and the one commands start in.
 - **Skills**: none. The built-in [skills](../guides/skills.md) are not installed; a `--config` file can declare skills of its own.
-- **Standing instructions**: a short text telling the model it works alone, that the message is a task to carry out rather than a question, that nobody will answer a question or read a plan, to install what is missing and fix errors on the way, to follow the request's names and paths exactly, to check the result before finishing, to leave services running, and to end with a short summary. Without it a model tends to describe the steps and offer to carry them out, and with nobody to accept, the session ends on the offer. `--instructions <file>` replaces the text with the file's, `--no-instructions` runs without any. See [Standing instructions](../guides/standing-instructions.md).
+- **Standing instructions**: a short text telling the model it works alone, that the message is a task to carry out rather than a question, that nobody will answer a question or read a plan, to install what is missing and fix errors on the way, to follow the request's names and paths exactly, to settle a doubt from what is written rather than from a guess, to copy what an irreversible operation would destroy and not to commit unless asked, to check the result through the interface the request names (and run a project's tests before and after), to leave services running, to stop once every requirement is shown met by a check rather than doing more than was asked, and to end with a short summary. Without it a model tends to describe the steps and offer to carry them out, and with nobody to accept, the session ends on the offer. `--instructions <file>` replaces the text with the file's, `--no-instructions` runs without any. See [Standing instructions](../guides/standing-instructions.md).
 - **Steps**: up to 1000 model calls in the turn (`--max-iterations`).
+- **No `FORWARD_VERBATIM`**: the model is not offered the tool that returns a tool's output unchanged as its reply (`forward_verbatim_enabled: false`, see [Planner strategies](../guides/planner-strategies.md)). Nobody reads the reply of an unattended session, and the text explaining when to use the tool would only take room in the prompt. A `--config` file sets it on its own planners.
 - **Replies**: not streamed. Each reply arrives whole, and is waited for however long the model takes: a call is not cut while the model is still thinking, only when the server cannot be reached or the connection dies (see [LLM providers](../guides/llm-providers.md#provider-specific-options)). A `--config` file sets `stream` on its own agents.
 
 ## Running a configuration of your own
@@ -77,7 +79,7 @@ domyn run-headless --config my-agent.yaml --prompt-file task.md
 ```
 
 - The session is still unattended: every tool call approved, one turn, no follow-up. The standing instructions are the file's own, so the text above is not added: declare it in the file if you want it (a session without it tends to stop at a plan).
-- The options that build the configuration (`--model_url`, `--model_name`, `--api-key-env`, `--context-window`, `--max-tokens`, `--temperature`, `--reasoning-effort`, `--max-iterations`, `--instructions`, `--no-instructions`, `--workspace`) cannot be given with it: set them in the file. `--prompt-file`, `--state-dir` and `--verbose` work as without it.
+- The options that build the configuration (`--model_url`, `--model_name`, `--api-key-env`, `--context-window`, `--max-tokens`, `--compaction-max-tokens`, `--compaction-prune-target`, `--temperature`, `--reasoning-effort`, `--max-iterations`, `--instructions`, `--no-instructions`, `--workspace`) cannot be given with it: set them in the file. `--prompt-file`, `--state-dir` and `--verbose` work as without it.
 - The file's `${VAR}` references are read from the environment, a `.env` and `~/.domyn/credentials`, so a configuration `domyn setup` wrote finds the key it saved.
 - The file is copied unchanged into the state folder as its `config.yaml`, and the session runs that copy. `${DOMYN_PROJECT_DIR}` in it means the state folder; relative paths mean the folder you run `domyn run-headless` from, as everywhere.
 
@@ -91,8 +93,8 @@ The answer, the tool calls and the agent's summary are printed as the session go
 
 The exit code is `0` once the turn has ended, whatever its outcome: an error from the model ends the turn too, and is printed. It is `130` when the turn is interrupted with Ctrl+C, `2` for a mistake on the command line (no task, no `--model_url`, an unset key variable), and `1` when the agent cannot be built.
 
-## In a container or a benchmark
+## In a container or in CI
 
 - Give the task with `--prompt-file`. On the command line, a `pkill -f <word>` the agent runs to stop its own processes matches domyn's command line too whenever the task contains the word, and stops domyn.
 - Give a `--state-dir` outside `/tmp` when the agent may clean up `/tmp`: the conversation is there.
-- Keep `--workspace /` when the task's files can be anywhere in the container (`/app`, `/etc`, `/tmp`), as with other agents run this way; give a folder to keep the file tools inside it.
+- Leave `--workspace` out when the task's files can be anywhere in the container (`/app`, `/etc`, `/tmp`): commands start in the folder domyn is started in and the file tools reach the whole machine. Give a folder to keep the file tools inside it.

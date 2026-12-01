@@ -1,7 +1,7 @@
 """``domyn run-headless``: one task, carried out to the end with nobody to answer and no
 follow-up, then exit.
 
-For running domyn as a harness: in a container, in CI, on a benchmark. It needs no
+For running domyn as a harness: in a container or in CI. It needs no
 ``domyn setup`` and reads nothing a setup left: not ``~/.domyn/config.yaml``, its
 credentials, approvals, remembered settings or history. Its whole configuration is
 built from the command line into a folder of its own
@@ -82,23 +82,61 @@ question, and the session ends when you stop.
 - **Get what you need.** Install missing tools and packages, create missing folders, and fix errors
   you run into on the way rather than stopping at them.
 - **Follow the request exactly.** Use the file names, paths, function and command names, ports,
-  formats and output wording it asks for, as written.
-- **Check your work.** Before you finish, run what you built and confirm it does what was asked: the
-  program runs, the service answers, the output matches. If it does not, fix it and check again.
+  formats and output wording it asks for, as written. A relative path in the request is relative to
+  the folder you start in.
+- **Decide from what is written.** When two readings are possible, settle it from the request, the
+  files and the data, never from a guess about what its author probably meant. A reading you worked
+  out from the written sources is not abandoned for a hunch.
+- **Keep it reversible.** Do only the destructive operations the request asks for. Before one
+  that cannot be undone (rewriting git history, `git reset --hard`, deleting data, opening a
+  database whose journal or WAL holds the data), copy what it would destroy. Do not commit or create
+  branches unless the request asks you to.
+- **Check your work.** Run what you built and confirm it does what was asked, through the interface
+  the request names: the command, the program, the service, the library's real classes, on the real
+  input. Read back the files you produced. Use the system's own interpreter and tools. When a project
+  has tests, run them before and after your change, and leave the ones that passed passing. If a
+  check fails, fix it and check again.
 - **Leave it working.** A server that has to keep running stays running when you finish; files go
-  where the request says they go.
-- **Finish with a short summary** of what you did and how you checked it.
+  where the request says they go. Scratch files go in `/tmp`, not in the project.
+
+## When the work is done, stop
+
+- **The request is the whole job.** When every requirement in it is met, and each one shown by a
+  check you ran, you are finished.
+- **Do not do more than was asked.** No optimizations, refactors, extra tests, hardening or
+  improvements of what already meets a requirement. A margin that satisfies the requirement is
+  satisfied. If you notice something worth doing that was not asked for, mention it in one line
+  instead of doing it.
+- **Finish with a short summary**: what you did, and for each requirement the check that shows it.
 """
 """The standing instructions of a `domyn run-headless` session, unless ``--instructions`` gives others.
 
 What the built-in prompts of other coding agents run without a user say, and what a session with
 nobody to answer needs: without them a model tends to describe the steps and offer to
-carry them out, and the session ends on the offer."""
+carry them out, and the session ends on the offer.
+
+The rest keeps an unattended model on the task: a reading worked out from what is written is not
+dropped for a hunch, the work is checked through the interface the request names rather than an
+easier one, nothing irreversible is done that the request did not ask for, and the session stops
+once the request is met. Without a stop rule a model goes on past done, tuning what already meets
+its requirement; "each one shown by a check you ran" is what keeps that rule from ending work on an
+impression."""
+
+START_FOLDER_NOTE = (
+    "\nYou start in `{folder}`: commands run there, and relative paths are read from there.\n"
+)
+"""Added to `DEFAULT_INSTRUCTIONS` with the folder `domyn run-headless` was started in."""
 
 DEFAULT_MAX_ITERATIONS = 1000
 DEFAULT_COMPACTION_MAX_TOKENS = 128_000
 """The most a request reaches before it is compacted, unless ``--compaction-max-tokens``
 says otherwise: a model with a larger window compacts here all the same."""
+DEFAULT_COMPACTION_PRUNE_TARGET = 0.8
+"""The share of the compaction threshold that dropping old tool outputs alone has to bring a
+request under, unless ``--compaction-prune-target`` says otherwise; above it, the older
+conversation is summarized as well (``TwoPhaseCompaction.prune_target``). Below 1, so that a
+pruning leaving the request just under the threshold does not have the next requests compact
+again, one after the other, over a long task."""
 BUILD_OPTIONS = {
     "base_url": "--model_url",
     "model": "--model_name",
@@ -106,6 +144,7 @@ BUILD_OPTIONS = {
     "context_window": "--context-window",
     "max_tokens": "--max-tokens",
     "compaction_max_tokens": "--compaction-max-tokens",
+    "compaction_prune_target": "--compaction-prune-target",
     "temperature": "--temperature",
     "reasoning_effort": "--reasoning-effort",
     "max_iterations": "--max-iterations",
@@ -132,8 +171,10 @@ def run_headless_config(
     reasoning_effort: str | None,
     max_iterations: int,
     compaction_max_tokens: int | None = DEFAULT_COMPACTION_MAX_TOKENS,
+    compaction_prune_target: float | None = DEFAULT_COMPACTION_PRUNE_TARGET,
     instructions: str | None,
     workspace: str,
+    extra_roots: list[str] | None = None,
 ) -> dict[str, Any]:
     """The ``config.yaml`` of a `domyn run-headless` session.
 
@@ -148,7 +189,9 @@ def run_headless_config(
     ``max_tokens_share`` has lowered it, so a ``max_tokens`` as large as the window
     leaves the prompt half of it rather than the tenth floor; with no ``max_tokens``,
     its own default. It compacts a request past ``compaction_max_tokens`` even when
-    the window holds more (``None``: the window alone decides).
+    the window holds more (``None``: the window alone decides), and summarizes when
+    dropping old tool outputs leaves the request above ``compaction_prune_target`` of
+    the threshold (``None``: the framework's own, the threshold itself).
     """
     generation_params: dict[str, Any] = {"max_tokens": max_tokens, "temperature": temperature}
     if reasoning_effort is not None:
@@ -170,6 +213,8 @@ def run_headless_config(
     compactor: dict[str, Any] = {"strategy": "two_phase"}
     if compaction_max_tokens is not None:
         compactor["max_context_tokens"] = compaction_max_tokens
+    if compaction_prune_target is not None:
+        compactor["prune_target"] = compaction_prune_target
 
     agent: dict[str, Any] = {
         "name": AGENT_NAME,
@@ -193,6 +238,10 @@ def run_headless_config(
                 "type": CLI_PLANNER,
                 "max_iterations": max_iterations,
                 "compactor": compactor,
+                # A tool for handing a tool's output back to the user unchanged, with
+                # 1,800 characters of system prompt about when to use it: nobody reads a
+                # headless session's answer, so it only takes room and attention from the task.
+                "forward_verbatim_enabled": False,
             }
         ],
         "agents": [agent],
@@ -201,6 +250,7 @@ def run_headless_config(
                 "name": CLI_DEFAULT_TOOL_BUNDLE_NAME,
                 "bundles": ["files", "shell"],
                 "workspace": workspace,
+                "extra_roots": list(extra_roots or []),
                 # Commands run where domyn runs: a harness's sandbox is the machine
                 # or container it was started in.
                 "backend": "local",
@@ -318,6 +368,17 @@ def run_headless_command(
             f"holds more (default: {DEFAULT_COMPACTION_MAX_TOKENS})"
         ),
     ),
+    compaction_prune_target: float = typer.Option(
+        DEFAULT_COMPACTION_PRUNE_TARGET,
+        "--compaction-prune-target",
+        min=0.0,
+        max=1.0,
+        help=(
+            "When compacting, summarize the older conversation unless dropping old tool "
+            "outputs alone brings the request under this share of the compaction "
+            f"threshold, 0 to 1 (default: {DEFAULT_COMPACTION_PRUNE_TARGET})"
+        ),
+    ),
     temperature: float | None = typer.Option(
         None, "--temperature", help="Sampling temperature (default: null, the endpoint's)"
     ),
@@ -340,10 +401,14 @@ def run_headless_command(
     no_instructions: bool = typer.Option(
         False, "--no-instructions", help="Run with no standing instructions"
     ),
-    workspace: str = typer.Option(
-        "/",
+    workspace: str | None = typer.Option(
+        None,
         "--workspace",
-        help="The folder the file tools may read and write under (default: the whole machine)",
+        help=(
+            "The only folder the file tools may read and write under, where commands run "
+            "(default: commands start in the current folder, the file tools reach the whole "
+            "machine)"
+        ),
     ),
     state_dir: Path | None = typer.Option(
         None,
@@ -382,6 +447,11 @@ def run_headless_command(
                 "Give --model_url and --model_name, or --config to run a configuration file."
             )
         standing = _read_instructions(instructions, no_instructions)
+        start = str(Path.cwd())
+        if standing is DEFAULT_INSTRUCTIONS and workspace is None:
+            # Where a task's relative paths and "the current directory" lead: a container
+            # starts in its WORKDIR (/app), and a model that guesses `/` writes there.
+            standing += START_FOLDER_NOTE.format(folder=start)
         if api_key_env is not None and not os.environ.get(api_key_env):
             raise _fail(f"--api-key-env names {api_key_env}, which is not set.")
         # Startup put ~/.domyn/credentials in the environment, before any option was
@@ -408,11 +478,13 @@ def run_headless_command(
             context_window=context_window,
             max_tokens=max_tokens,
             compaction_max_tokens=compaction_max_tokens,
+            compaction_prune_target=compaction_prune_target,
             temperature=temperature,
             reasoning_effort=None if reasoning_effort == NO_REASONING_EFFORT else reasoning_effort,
             max_iterations=max_iterations,
             instructions=standing,
-            workspace=workspace,
+            workspace=workspace if workspace is not None else start,
+            extra_roots=["/"] if workspace is None else [],
         )
         (folder / CONFIG_FILENAME).write_text(yaml.safe_dump(built, sort_keys=False), "utf-8")
     # The folder plays ~/.domyn from here on: approvals, state.yaml, conversations.db and

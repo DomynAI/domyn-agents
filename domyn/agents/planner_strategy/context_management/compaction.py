@@ -1779,6 +1779,11 @@ class TwoPhaseCompaction(CompactionStrategy):
     hundred turns and then stops being enough for good, because the conversation
     text keeps growing and no amount of pruning touches it. That crossing is
     exactly when phase two earns its cost.
+
+    "Enough" is `prune_target` of the threshold. At 1, the default, a pruning
+    that gets just under the threshold is kept, and the next few requests cross
+    it again and compact again. Below 1, a pruning that leaves less room than
+    that goes on to the summary.
     """
 
     type: ClassVar[str] = "two_phase"
@@ -1792,6 +1797,16 @@ class TwoPhaseCompaction(CompactionStrategy):
             "Model used for summarizing. `None` means the agent's own, which is "
             "the sane default: it already has credentials and a window. Set it "
             "to send summarization to something cheaper."
+        ),
+    )
+    prune_target: float = Field(
+        default=1.0,
+        ge=0,
+        le=1,
+        description=(
+            "The share of the threshold pruning alone has to bring the request under "
+            "for the compaction to stop there; above it the middle is summarized. 1, "
+            "the default, stops at the threshold itself; 0 always summarizes."
         ),
     )
 
@@ -1823,13 +1838,14 @@ class TwoPhaseCompaction(CompactionStrategy):
         pruned = by_relevance + by_size
         pruned_ids = relevance_ids + size_ids
         after_pruning = head_and_middle + split.tail
-        if budget.fits(after_pruning):
+        pruned_note = f"context compacted: {pruned} old tool outputs dropped"
+        if budget.tokens_for(after_pruning) <= budget.threshold_tokens * self.prune_target:
             if not pruned:
                 return CompactionOutcome(messages=messages, changed=False)
             return CompactionOutcome(
                 messages=after_pruning,
                 changed=True,
-                note=f"context compacted: {pruned} old tool outputs dropped",
+                note=pruned_note,
                 pruned_event_ids=pruned_ids,
             )
 
@@ -1837,8 +1853,16 @@ class TwoPhaseCompaction(CompactionStrategy):
         provider = self.llm_provider or kwargs.get("llm_provider")
         if provider is None:
             # Nothing to summarize with. Returning phase one rather than nothing
-            # keeps the space it did recover; the caller reports that the result
-            # is still over the limit.
+            # keeps the space it did recover; the caller reports whether the
+            # result is still over the limit.
+            if budget.fits(after_pruning):
+                # Under the threshold, short of `prune_target`: a pruning that worked.
+                return CompactionOutcome(
+                    messages=after_pruning,
+                    changed=bool(pruned),
+                    note=pruned_note,
+                    pruned_event_ids=pruned_ids,
+                )
             get_logger().warning("pruning was not enough and no provider is available to summarize")
             return CompactionOutcome(
                 messages=after_pruning,
@@ -2130,7 +2154,8 @@ class CompactionConfig(BaseModel):
     strategy: str = Field(
         default="two_phase",
         description=(
-            "`two_phase` (prune, then summarize if pruning was not enough), "
+            "`two_phase` (prune, then summarize if pruning was not enough, see "
+            "`prune_target`), "
             "`prune_only` (never calls a model), or `noop` (do nothing and let "
             "the request be rejected). Default is `two_phase` because it *is* "
             "`prune_only` plus a fallback that only runs once the free phase has "
@@ -2163,6 +2188,17 @@ class CompactionConfig(BaseModel):
             "`carry` (read it, and put its own summary before the reasoning of the "
             "next assistant message) — `ConversationSummarizer.reasoning`. Only "
             "`two_phase` summarizes. `None` uses the framework default, `carry`."
+        ),
+    )
+    prune_target: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
+        description=(
+            "With `two_phase`, the share of the threshold pruning alone has to bring "
+            "the request under for the compaction to stop there; above it the middle "
+            "is summarized (`TwoPhaseCompaction.prune_target`). `None` uses the "
+            "framework default, 1: the threshold itself."
         ),
     )
 
@@ -2204,4 +2240,6 @@ def build_compactor(config: CompactionConfig) -> Compactor:
         policy.max_context_tokens = config.max_context_tokens
     if config.reasoning is not None and isinstance(strategy, TwoPhaseCompaction):
         strategy.summarizer = strategy.summarizer.model_copy(update={"reasoning": config.reasoning})
+    if config.prune_target is not None and isinstance(strategy, TwoPhaseCompaction):
+        strategy.prune_target = config.prune_target
     return Compactor(strategy=strategy, policy=policy)

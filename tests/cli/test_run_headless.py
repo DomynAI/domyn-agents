@@ -15,6 +15,7 @@ from domyn.agents.cli.cli import app
 from domyn.agents.cli.commands.run_headless import command as run_headless
 from domyn.agents.cli.commands.run_headless.command import (
     DEFAULT_COMPACTION_MAX_TOKENS,
+    DEFAULT_COMPACTION_PRUNE_TARGET,
     DEFAULT_INSTRUCTIONS,
     run_headless_config,
 )
@@ -24,6 +25,7 @@ from domyn.agents.interfaces.cli.state import CliState
 from domyn.agents.loader import load_application_from_file
 from domyn.agents.planner_strategy.context_management.budget import CONTEXT_USAGE_METADATA_KEY
 from domyn.agents.planner_strategy.context_management.compaction import DEFAULT_RESERVE_TOKENS
+from domyn.agents.tools.builtin import BuiltinBundleConfig
 from tests.cli.test_repl_session import _repl
 
 ENDPOINT = "http://127.0.0.1:8787/v1"
@@ -59,6 +61,7 @@ class TestTheConfiguration:
         assert _config()["planner_strategies"][0]["compactor"] == {
             "strategy": "two_phase",
             "max_context_tokens": DEFAULT_COMPACTION_MAX_TOKENS,
+            "prune_target": DEFAULT_COMPACTION_PRUNE_TARGET,
         }
 
     def test_compaction_starts_at_128k_unless_told_otherwise(self) -> None:
@@ -69,6 +72,16 @@ class TestTheConfiguration:
         assert (
             "max_context_tokens"
             not in (_config(compaction_max_tokens=None)["planner_strategies"][0]["compactor"])
+        )
+
+    def test_pruning_is_enough_only_under_80_percent_unless_told_otherwise(self) -> None:
+        compactor = _config()["planner_strategies"][0]["compactor"]
+        assert compactor["prune_target"] == DEFAULT_COMPACTION_PRUNE_TARGET == 0.8
+        raised = _config(compaction_prune_target=0.5)["planner_strategies"][0]["compactor"]
+        assert raised["prune_target"] == 0.5
+        assert (
+            "prune_target"
+            not in (_config(compaction_prune_target=None)["planner_strategies"][0]["compactor"])
         )
 
     def test_the_model_limits_and_effort_are_passed_in(self) -> None:
@@ -112,8 +125,13 @@ class TestTheConfiguration:
         # Passed explicitly as None, so the provider's 0.7 is not merged in: sent as null.
         assert agent.llm_provider.generation_params["temperature"] is None
         assert agent.planner.max_iterations == 1000  # type: ignore[attr-defined]
+        assert agent.planner.forward_verbatim_enabled is False  # type: ignore[attr-defined]
+        manager = agent.planner.context_manager  # type: ignore[attr-defined]
+        assert "FORWARD_VERBATIM" not in manager._build_system_prompt(agent, None, "task")
         policy = agent.planner.compactor.policy  # type: ignore[attr-defined]
         assert policy.max_context_tokens == DEFAULT_COMPACTION_MAX_TOKENS
+        strategy = agent.planner.compactor.strategy  # type: ignore[attr-defined]
+        assert strategy.prune_target == DEFAULT_COMPACTION_PRUNE_TARGET
         loaded = await load_declared(agent)
         assert loaded is not None
         assert "Do not ask questions." in loaded.agent[0].text
@@ -259,6 +277,33 @@ class TestTheCommand:
         written = yaml.safe_load((state / "config.yaml").read_text())
         assert written["planner_strategies"][0]["compactor"]["max_context_tokens"] == cap
 
+    @pytest.mark.parametrize(
+        ("given", "target"), [([], 0.8), (["--compaction-prune-target", "1"], 1.0)]
+    )
+    def test_the_prune_target_is_written(
+        self, tmp_path: Path, started: dict[str, Any], given: list[str], target: float
+    ) -> None:
+        state = tmp_path / "state"
+        result = _invoke("--model_name", "m", "--state-dir", str(state), *given, "x")
+        assert result.exit_code == 0, result.output
+        written = yaml.safe_load((state / "config.yaml").read_text())
+        assert written["planner_strategies"][0]["compactor"]["prune_target"] == target
+
+    def test_a_prune_target_outside_0_to_1_is_refused(
+        self, tmp_path: Path, started: dict[str, Any]
+    ) -> None:
+        result = _invoke(
+            "--model_name",
+            "m",
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--compaction-prune-target",
+            "1.5",
+            "x",
+        )
+        assert result.exit_code == 2
+        assert not started
+
     def test_no_reasoning_effort_is_sent_unless_given(
         self, tmp_path: Path, started: dict[str, Any]
     ) -> None:
@@ -398,6 +443,7 @@ class TestAConfigFile:
             ["--model_url", ENDPOINT],
             ["--workspace", "/tmp"],
             ["--compaction-max-tokens", "64000"],
+            ["--compaction-prune-target", "0.5"],
             # An option's default given explicitly is still an option given.
             ["--reasoning-effort", "default"],
         ],
@@ -438,6 +484,39 @@ class TestAConfigFile:
         )
         assert result.exit_code == 0, result.output
         assert os.environ["SETUP_ONLY_KEY"] == "from-credentials"
+
+    def test_commands_start_where_it_was_started_and_the_files_reach_everything(
+        self, tmp_path: Path, started: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app_dir = tmp_path / "app"
+        app_dir.mkdir()
+        monkeypatch.chdir(app_dir)
+        result = _invoke("--model_name", "m", "--state-dir", str(tmp_path / "s"), "x")
+        assert result.exit_code == 0, result.output
+        written = yaml.safe_load((tmp_path / "s" / "config.yaml").read_text())
+        bundle = written["tool_bundles"][0]
+        assert bundle["workspace"] == str(app_dir)
+        assert bundle["extra_roots"] == ["/"]
+        tools = BuiltinBundleConfig(**bundle).build()
+        # A relative path is the task's folder, and anything else is still in reach.
+        assert tools.workspace.resolve("extract.js") == app_dir.resolve() / "extract.js"
+        assert tools.workspace.contains(Path("/tmp").resolve())
+        standing = written["agents"][0]["standing_instructions"]["source"]["agent"]
+        assert standing.startswith(DEFAULT_INSTRUCTIONS)
+        assert f"You start in `{app_dir}`" in standing
+
+    def test_a_workspace_given_is_the_only_folder(
+        self, tmp_path: Path, started: dict[str, Any]
+    ) -> None:
+        result = _invoke(
+            "--model_name", "m", "--state-dir", str(tmp_path / "s"), "--workspace", "/srv", "x"
+        )
+        assert result.exit_code == 0, result.output
+        written = yaml.safe_load((tmp_path / "s" / "config.yaml").read_text())
+        assert written["tool_bundles"][0]["workspace"] == "/srv"
+        assert written["tool_bundles"][0]["extra_roots"] == []
+        standing = written["agents"][0]["standing_instructions"]["source"]["agent"]
+        assert standing == DEFAULT_INSTRUCTIONS
 
     def test_without_it_the_endpoint_and_model_are_needed(
         self, tmp_path: Path, started: dict[str, Any]
