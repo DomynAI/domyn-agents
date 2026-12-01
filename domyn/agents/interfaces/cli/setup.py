@@ -875,7 +875,7 @@ def _discover_endpoint_models(
         )
     if not models:
         console.print(
-            "  The endpoint lists no models: type the name instead",
+            "  Could not list models from the provided endpoint, type the name instead",
             style=theme.style("warning"),
             highlight=False,
         )
