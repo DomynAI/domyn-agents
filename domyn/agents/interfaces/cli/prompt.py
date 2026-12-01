@@ -220,9 +220,11 @@ def shared_stdout(progress: OutputProgress | None = None) -> Iterator[None]:
     with proxy:
         saved_out, saved_err = sys.stdout, sys.stderr
         sys.stdout, sys.stderr = proxy, proxy
+        # A snapshot: another thread creating a logger meanwhile (a first
+        # import in `asyncio.to_thread` work) would change the dict mid-loop.
         loggers = [logging.getLogger()] + [
             logger
-            for logger in logging.root.manager.loggerDict.values()
+            for logger in list(logging.root.manager.loggerDict.values())
             if isinstance(logger, logging.Logger)
         ]
         repointed: list[tuple[logging.StreamHandler[Any], Any]] = []
