@@ -375,3 +375,80 @@ class TestWhatTheProxyHasWritten:
         with self._quiet_terminal(), shared_stdout(progress):
             sys.stdout.write("no newline")
         assert progress.written == progress.sent == len("no newline")
+
+
+class TestLogRecordsGoAboveTheEditor:
+    """A ``StreamHandler`` keeps the stream it was built with, so swapping
+    ``sys.stderr`` does not reach it: a warning logged during a turn was written
+    at the cursor, on the editor's ``you`` line, and stayed in the scrollback
+    looking like a message the user had typed."""
+
+    @staticmethod
+    def _quiet_terminal() -> Any:
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.output import DummyOutput
+
+        return create_app_session(output=DummyOutput())
+
+    def test_a_record_goes_through_the_proxy(self) -> None:
+        import logging
+        import sys
+
+        from domyn.agents.interfaces.cli.prompt import OutputProgress, shared_stdout
+
+        handler = logging.StreamHandler()
+        original = handler.stream
+        root = logging.getLogger()
+        root.addHandler(handler)
+        logger = logging.getLogger("tests.live_prompt.root")
+        logger.setLevel(logging.WARNING)
+        progress = OutputProgress()
+        try:
+            with self._quiet_terminal(), shared_stdout(progress):
+                assert handler.stream is sys.stderr
+                logger.warning("careful")
+                assert progress.sent == len("careful\n")
+            assert handler.stream is original
+        finally:
+            root.removeHandler(handler)
+
+    def test_a_named_loggers_handler_is_covered(self) -> None:
+        import logging
+        import sys
+
+        from domyn.agents.interfaces.cli.prompt import OutputProgress, shared_stdout
+
+        handler = logging.StreamHandler()
+        original = handler.stream
+        logger = logging.getLogger("tests.live_prompt.named")
+        logger.setLevel(logging.WARNING)
+        logger.propagate = False
+        logger.addHandler(handler)
+        progress = OutputProgress()
+        try:
+            with self._quiet_terminal(), shared_stdout(progress):
+                assert handler.stream is sys.stderr
+                logger.warning("careful")
+                assert progress.sent == len("careful\n")
+            assert handler.stream is original
+        finally:
+            logger.removeHandler(handler)
+
+    def test_other_streams_are_left_alone(self) -> None:
+        import logging
+
+        from domyn.agents.interfaces.cli.prompt import shared_stdout
+
+        elsewhere = io.StringIO()
+        handler = logging.StreamHandler(elsewhere)
+        logger = logging.getLogger("tests.live_prompt.elsewhere")
+        logger.setLevel(logging.WARNING)
+        logger.propagate = False
+        logger.addHandler(handler)
+        try:
+            with self._quiet_terminal(), shared_stdout():
+                logger.warning("careful")
+                assert handler.stream is elsewhere
+            assert elsewhere.getvalue() == "careful\n"
+        finally:
+            logger.removeHandler(handler)

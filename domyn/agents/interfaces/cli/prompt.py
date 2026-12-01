@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import sys
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
@@ -208,14 +209,37 @@ def shared_stdout(progress: OutputProgress | None = None) -> Iterator[None]:
       chunks a second instead of a flow.
 
     And ``progress``, when given, counts what goes in and what comes out.
+
+    Log handlers are repointed too: a ``StreamHandler`` keeps the stream it was
+    built with (``logging.basicConfig`` at startup takes the real stderr), so
+    swapping ``sys.stderr`` does not reach it, and a warning logged during a turn
+    was written at the cursor, on the editor's ``you`` line, where it stayed in
+    the scrollback looking like a message the user had typed.
     """
     proxy = _tracked_proxy(progress)
     with proxy:
         saved_out, saved_err = sys.stdout, sys.stderr
         sys.stdout, sys.stderr = proxy, proxy
+        loggers = [logging.getLogger()] + [
+            logger
+            for logger in logging.root.manager.loggerDict.values()
+            if isinstance(logger, logging.Logger)
+        ]
+        repointed: list[tuple[logging.StreamHandler[Any], Any]] = []
+        for logger in loggers:
+            for handler in logger.handlers:
+                if isinstance(handler, logging.StreamHandler) and (
+                    handler.stream is saved_out or handler.stream is saved_err
+                ):
+                    # `setStream` takes the handler's lock, so a record emitted
+                    # from another thread meanwhile goes wholly to one stream.
+                    repointed.append((handler, handler.setStream(proxy)))
         try:
             yield
         finally:
+            # Before the proxy closes, so no record is written to a closed one.
+            for handler, previous in repointed:
+                handler.setStream(previous)
             sys.stdout, sys.stderr = saved_out, saved_err
     if progress is not None:
         # Closed: whatever it was going to write is written. Text it still held
