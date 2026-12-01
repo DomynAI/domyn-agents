@@ -124,7 +124,7 @@ class TestAFailedListingFallsBackToTyping:
 
         assert result is not None
         assert result["llm_providers"][0]["model_name"] == "typed-model"
-        assert "lists no models" in shown
+        assert "Could not list models from the provided endpoint" in shown
 
 
 class TestOnlyChatModelsAreListed:
@@ -161,7 +161,7 @@ class TestOnlyChatModelsAreListed:
         assert result is not None
         assert result["llm_providers"][0]["model_name"] == "typed-model"
         assert "2 embedding or other non-chat models are not listed" in shown
-        assert "lists no models" in shown
+        assert "Could not list models from the provided endpoint" in shown
 
 
 @pytest.mark.parametrize(
