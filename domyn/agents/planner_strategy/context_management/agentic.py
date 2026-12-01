@@ -1,14 +1,16 @@
 """The model chooses what to summarize: ``compact_context``.
 
 Offered by ``AgenticCompaction`` (``compaction.py``), which the configuration selects
-as its compaction strategy. The model names a stretch of the conversation by text
-copied from its first and its last message; the stretch is found in the conversation
+as its compaction strategy. The model names a stretch of the conversation by the
+numbers of its first and its last message, counted by the model itself in its request:
+nothing numbers the messages it is shown. The stretch is taken from the conversation
 as the model was shown it, widened to whole tool calls and to the summaries beside it,
 and summarized by the strategy's ``ConversationSummarizer``, the reasoning included.
+A model may count wrong; the tool's answer says which messages it summarized.
 
-Positions are only how the model and the tool talk: what is recorded is the events the
+Numbers are only how the model and the tool talk: what is recorded is the events the
 stretch stands for (``record_summary``), so the record holds whatever the conversation
-becomes later, and text repeated in a later message is never taken for the stretch.
+becomes later.
 
 No agent lists the tool. The tool-use context manager offers it when the agent's
 planner has the strategy (``offered_compaction_tools``), ``Agent.get_tool_by_name``
@@ -17,7 +19,6 @@ through the reserved ``context_compaction`` argument.
 """
 
 # No `from __future__ import annotations`: FunctionTool reads the annotations.
-import json
 from typing import Any, Self
 
 from pydantic import BaseModel, Field
@@ -25,8 +26,11 @@ from pydantic import BaseModel, Field
 from domyn.agents.core import BaseAgent, InteractionContext
 from domyn.agents.llm.base import LLMMessage
 from domyn.agents.logger import get_logger
+from domyn.agents.planner_strategy.context_injection import turn_context_messages
 from domyn.agents.planner_strategy.context_management.compaction import (
+    SUMMARY_SOURCE_PREFIX,
     AgenticCompaction,
+    CompactionRecord,
     Compactor,
     SummaryOrigin,
     SummarySpan,
@@ -43,10 +47,11 @@ from domyn.agents.planner_strategy.context_management.compaction import (
 )
 from domyn.agents.tools.function_tool import FunctionTool
 
-# How much of a message an error shows around a match, on either side.
-_AROUND = 60
-# How many candidates an error lists at most.
-_MAX_CANDIDATES = 5
+# How many characters of a message a description of it quotes.
+_QUOTED = 50
+# Under the conversation's state: the summaries as the response being run found them,
+# per agent, so every call of the response counts the conversation the model counted.
+_NUMBERING_KEY = "compaction_numbering"
 
 
 class CompactionRefusedError(ValueError):
@@ -60,6 +65,11 @@ class SpanSelection(BaseModel):
     """Position of the first message replaced."""
     end: int
     """Position after the last message replaced."""
+    first_number: int | None = None
+    """The number the model counts for the first message replaced; ``None`` when the
+    conversation has changed since the model counted (``ShownConversation``)."""
+    last_number: int | None = None
+    """The same for the last message replaced."""
     event_ids: list[str] = Field(default_factory=list)
     """The sources of the messages replaced: event ids, and an earlier summary's own
     (``SUMMARY_SOURCE_PREFIX``) for one absorbed."""
@@ -67,113 +77,147 @@ class SpanSelection(BaseModel):
     """How the stretch differs from the one asked for, for the tool's answer."""
 
 
-def _flat(text: str) -> str:
-    """Runs of whitespace as one space: a model quotes whitespace loosely."""
-    return " ".join(text.split())
+def _quoted(text: str) -> str:
+    flat = " ".join(text.split())
+    return flat if len(flat) <= _QUOTED else flat[: _QUOTED - 1] + "…"
 
 
-def searchable_text(message: LLMMessage) -> str:
-    """The text of ``message`` a pattern is matched against: what the model is shown of
-    it, its calls written out as the tool's name and each argument's value (a value
-    with quotes or line breaks is shown escaped inside the call's JSON, and a model
-    quotes it as it reads). Never the reasoning, which the model is not shown as text."""
-    parts: list[str] = []
+def describe_message(message: LLMMessage) -> str:
+    """``message`` in a few words, so the model can check it counted the one it meant."""
+    if is_summary_message(message):
+        return "an earlier summary"
     content = message.content
-    if isinstance(content, str):
-        parts.append(content)
-    elif isinstance(content, list):
-        parts.extend(str(part.get("text") or "") for part in content if isinstance(part, dict))
-    for call in message.tool_calls or []:
-        parts.append(call.function.name or "")
-        arguments: Any = call.function.arguments
-        try:
-            decoded = json.loads(arguments) if isinstance(arguments, str) else arguments
-        except json.JSONDecodeError:
-            decoded = None
-        if isinstance(decoded, dict):
-            parts.extend(
-                value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-                for value in decoded.values()
-            )
-        parts.append(arguments if isinstance(arguments, str) else json.dumps(arguments))
-    return _flat(" ".join(parts))
+    if isinstance(content, list):
+        content = " ".join(str(p.get("text") or "") for p in content if isinstance(p, dict))
+    text = _quoted(content) if isinstance(content, str) else ""
+    if message.role == "tool":
+        return f"the result of {message.name or 'a tool'}" + (f" {text!r}" if text else "")
+    if message.role == "assistant":
+        calls = [call.function.name or "a tool" for call in message.tool_calls or []]
+        if calls:
+            return f"your call to {', '.join(calls)}"
+        return f"your message {text!r}"
+    return f"the {message.role}'s message {text!r}"
 
 
-def _snippet(text: str, pattern: str) -> str:
-    at = text.find(pattern)
-    start = max(0, at - _AROUND)
-    end = min(len(text), at + len(pattern) + _AROUND)
-    return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+class ShownConversation(BaseModel):
+    """The conversation as the request that made the call showed it, when a call made
+    earlier in the same response has summarized part of it since: the numbers the
+    model gives count these messages."""
+
+    messages: list[LLMMessage]
+    summaries: list[SummarySpan]
+    """The summaries in ``messages``; ``summaries_now`` those in the conversation now."""
+    summaries_now: list[SummarySpan]
 
 
-def _describe(view: list[LLMMessage], indices: list[int], pattern: str) -> str:
-    shown = [
-        f"- a {view[i].role} message: {_snippet(searchable_text(view[i]), pattern)!r}"
-        for i in indices[:_MAX_CANDIDATES]
-    ]
-    more = len(indices) - len(shown)
-    if more:
-        shown.append(f"- and {more} more")
-    return "\n".join(shown)
+def _sources(message: LLMMessage, summaries: list[SummarySpan]) -> set[str]:
+    """The events ``message`` stands for: its own, or a summary's."""
+    source = message.source_event_id
+    if not source:
+        return set()
+    for span in summaries:
+        if source == f"{SUMMARY_SOURCE_PREFIX}{span.id}":
+            return set(span.event_ids)
+    return {source}
 
 
-def _matches(view: list[LLMMessage], pattern: str, start: int, stop: int) -> list[int]:
-    return [i for i in range(start, stop) if pattern in searchable_text(view[i])]
+def _translated(
+    view: list[LLMMessage], shown: ShownConversation, begin: int, stop: int
+) -> tuple[int, int]:
+    """``begin`` and ``stop``, positions in ``shown``, as positions in ``view``: from
+    the first message standing for the first one's events to the last standing for the
+    last one's."""
+    first = _sources(shown.messages[begin], shown.summaries)
+    last = _sources(shown.messages[stop - 1], shown.summaries)
+    now = [_sources(message, shown.summaries_now) for message in view]
+    starts = [i for i, sources in enumerate(now) if sources & first]
+    ends = [i for i, sources in enumerate(now) if sources & last]
+    if not starts or not ends or ends[-1] < starts[0]:
+        raise CompactionRefusedError(
+            "The conversation has changed since your request: count its messages again "
+            "in your next step."
+        )
+    return starts[0], ends[-1] + 1
 
 
 def select_span(
     view: list[LLMMessage],
-    start: str,
-    end: str,
+    first: int,
+    last: int,
     *,
     limit: int,
     keep_last_user_messages: int = 1,
+    injected: int = 0,
+    shown: ShownConversation | None = None,
 ) -> SpanSelection:
-    """The stretch from the message holding ``start`` to the one holding ``end``.
+    """The stretch from message number ``first`` to message number ``last``, both
+    included.
 
-    ``view`` is the conversation as the model was shown it; ``limit`` the position of
-    the message carrying the call, before which the stretch must end (the call cannot
-    summarize itself, nor what came after it). Raises ``CompactionRefusedError`` with a
-    message for the model.
+    Messages are numbered as the model counts them in its request: from 1, every
+    message after the system prompt, ``injected`` of them (the turn's recalled
+    memory) before the conversation and never part of a stretch. ``view`` is the
+    conversation as the model was shown it, unless a call made earlier in the same
+    response has summarized part of it since: then the numbers count the messages of
+    ``shown``, and the stretch is the same events in ``view``. ``limit`` is the
+    position in ``view`` of the message carrying the call, before which the stretch
+    must end (the call cannot summarize itself, nor what came after it). Raises
+    ``CompactionRefusedError`` with a message for the model.
 
-    ``start`` must be in one message only, ``end`` in one message only from there on:
-    a short end that also occurs earlier is still one. Both ends are then widened to
-    clean boundaries — a call with its results, the results with their call — and
-    over a summary right before or after, which is absorbed.
+    Both ends are then widened to clean boundaries — a call with its results, the
+    results with their call — and over a summary right before or after, which is
+    absorbed.
     """
-    first = 1 if view and view[0].role == "system" else 0
-    start_text, end_text = _flat(start), _flat(end)
-    if not start_text or not end_text:
-        raise CompactionRefusedError("Both start and end must be text copied from a message.")
+    counted = shown.messages if shown is not None else view
+    offset = 1 if counted and counted[0].role == "system" else 0
+    # Where the call is in what the model counted: the conversation after it is the
+    # same in both.
+    call = len(counted) - (len(view) - limit)
 
-    starts = _matches(view, start_text, first, limit)
-    if not starts:
+    def number(position: int) -> int:
+        return position - offset + 1 + injected
+
+    lowest, highest = injected + 1, number(call - 1)
+    if first > last:
         raise CompactionRefusedError(
-            f"No message before this call contains start={start!r}. Copy a few words "
-            "exactly as they appear in the first message of the stretch."
+            f"first={first} comes after last={last}; give the first message of the "
+            "stretch, then the last."
         )
-    if len(starts) > 1:
+    if highest < lowest:
+        raise CompactionRefusedError("There is no message before this call to summarize.")
+    if first < lowest:
         raise CompactionRefusedError(
-            f"start={start!r} is in {len(starts)} messages; give more of the text, so it "
-            f"is in one only:\n{_describe(view, starts, start_text)}"
+            f"There is no message {first} in the conversation: it "
+            + (
+                f"starts at message {lowest}, as the message{'s' if injected > 1 else ''} "
+                f"before {'are' if injected > 1 else 'is'} the recalled memory, which is "
+                "not summarized."
+                if injected
+                else "starts at message 1, the first message after the system prompt."
+            )
         )
-    begin = starts[0]
-    ends = _matches(view, end_text, begin, limit)
-    if not ends:
+    if last > highest:
         raise CompactionRefusedError(
-            f"No message from the start of the stretch up to this call contains end={end!r}."
-            " Copy a few words exactly as they appear in the last message of the stretch."
+            f"The stretch must end before this call: message {highest} ("
+            f"{describe_message(counted[call - 1])}) is the last one it can include."
         )
-    if len(ends) > 1:
-        raise CompactionRefusedError(
-            f"end={end!r} is in {len(ends)} messages from the start on; give more of the "
-            f"text, so it is in one only:\n{_describe(view, ends, end_text)}"
-        )
-    stop = ends[0] + 1
+    begin, stop = first - injected - 1 + offset, last - injected + offset
+    if shown is not None:
+        begin, stop = _translated(view, shown, begin, stop)
+        offset = 1 if view and view[0].role == "system" else 0
+        # Numbers in what follows are the conversation's now, which the model has
+        # not seen: none is given.
+        numbered = False
+    else:
+        numbered = True
+
+    def named(position: int) -> str:
+        what = describe_message(view[position])
+        return f"Message {number(position)} ({what})" if numbered else what[0].upper() + what[1:]
 
     notes: list[str] = []
     asked = (begin, stop)
-    while begin > first and not _clean_boundary(view, begin):
+    while begin > offset and not _clean_boundary(view, begin):
         begin -= 1
     while stop < limit and not _clean_boundary(view, stop):
         stop += 1
@@ -195,19 +239,27 @@ def select_span(
         notes.append("widened to take in the summary next to it, folded into the new one")
 
     if stop - begin == 1 and is_summary_message(view[begin]):
-        raise CompactionRefusedError("That message is already a summary.")
+        raise CompactionRefusedError(f"{named(begin)} is already a summary.")
 
     kept = {id(message) for message in _last_requests(view, keep_last_user_messages)}
-    if any(id(message) in kept for message in view[begin:stop]):
-        raise CompactionRefusedError(
-            "The stretch includes the user's latest request, which is kept as it is. "
-            "End the stretch before it."
-        )
+    for position in range(begin, stop):
+        if id(view[position]) in kept:
+            raise CompactionRefusedError(
+                f"{named(position)} is the user's latest request, which is kept as it "
+                "is. End the stretch before it."
+            )
 
     event_ids = _exclusive_event_ids(view[begin:stop], keep=[*view[:begin], *view[stop:]])
     if not event_ids:
         raise CompactionRefusedError("Nothing in that stretch can be summarized.")
-    return SpanSelection(begin=begin, end=stop, event_ids=event_ids, notes=notes)
+    return SpanSelection(
+        begin=begin,
+        end=stop,
+        first_number=number(begin) if numbered else None,
+        last_number=number(stop - 1) if numbered else None,
+        event_ids=event_ids,
+        notes=notes,
+    )
 
 
 def _unanswered(messages: list[LLMMessage]) -> set[str]:
@@ -219,6 +271,16 @@ def _unanswered(messages: list[LLMMessage]) -> set[str]:
         if message.role == "tool" and message.tool_call_id
     }
     return calls ^ results
+
+
+def _response_of(view: list[LLMMessage], call_id: str | None) -> list[str]:
+    """The ids of the calls made with ``call_id``, in the response that made it."""
+    if call_id:
+        for message in view:
+            ids = [call.id for call in message.tool_calls or [] if call.id]
+            if call_id in ids:
+                return ids
+    return []
 
 
 def _call_position(view: list[LLMMessage], call_id: str | None) -> int:
@@ -249,7 +311,40 @@ class ContextCompaction:
     def __deepcopy__(self, memo: dict[int, Any]) -> Self:
         return self
 
-    async def compact(self, start: str, end: str, focus: str = "") -> str:
+    def _shown(
+        self, rendered: list[LLMMessage], record: CompactionRecord, response: list[str]
+    ) -> ShownConversation | None:
+        """The conversation the model counted, when a call made earlier in the same
+        response has summarized part of it since; ``None`` when it is the one now.
+
+        The first call of a response to run keeps the summaries as they were
+        (``_NUMBERING_KEY``); every later one of the response counts on those.
+        """
+        state = self._context.state
+        if not response or state is None:
+            return None
+        kept = state.setdefault(_NUMBERING_KEY, {})
+        key = compaction_key(self._agent.name, self._context)
+        saved = kept.get(key)
+        if not isinstance(saved, dict) or saved.get("response") != response:
+            kept[key] = {
+                "response": response,
+                "summaries": [span.model_dump(mode="json") for span in record.summaries],
+            }
+            return None
+        try:
+            summaries = [SummarySpan.model_validate(span) for span in saved["summaries"]]
+        except Exception:
+            return None
+        if [span.id for span in summaries] == [span.id for span in record.summaries]:
+            return None
+        return ShownConversation(
+            messages=restore_summaries(rendered, summaries),
+            summaries=summaries,
+            summaries_now=record.summaries,
+        )
+
+    async def compact(self, first: int, last: int, focus: str = "") -> str:
         agent, context = self._agent, self._context
         planner = getattr(agent, "planner", None)
         manager = getattr(planner, "context_manager", None)
@@ -266,13 +361,21 @@ class ContextCompaction:
 
         # The conversation as the model was shown it: rendered from the events, with
         # what has already been compacted put back.
-        view = compactor.replay(await manager.get_context(context=context, agent=agent), state, key)
+        rendered = await manager.get_context(context=context, agent=agent)
+        view = compactor.replay(rendered, state, key)
+        record = read_record(state, key)
+        # The memory the request carries between the system prompt and the
+        # conversation, which the model counts too: recalled once per turn, so this
+        # is the block its request had.
+        injected = len(await turn_context_messages(agent, context))
         selection = select_span(
             view,
-            start,
-            end,
+            first,
+            last,
             limit=_call_position(view, self._call_id),
             keep_last_user_messages=compactor.policy.keep_last_user_messages,
+            injected=injected,
+            shown=self._shown(rendered, record, _response_of(view, self._call_id)),
         )
         new = SummarySpan(text="", event_ids=selection.event_ids, origin=SummaryOrigin.MODEL)
         if _unanswered(restore_summaries(view, [new])) - _unanswered(view):
@@ -281,7 +384,6 @@ class ContextCompaction:
                 "result. Start or end it at another message."
             )
 
-        record = read_record(state, key)
         provider = strategy.llm_provider or getattr(agent, "llm_provider", None)
         carry = isinstance(
             getattr(getattr(agent, "llm_provider", None), "reasoning_key_in_use", None), str
@@ -319,8 +421,12 @@ class ContextCompaction:
             f"summarized, about {saved} tokens saved"
         )
         notes = "".join(f"; {note}" for note in selection.notes)
+        count = f"{selection.end - selection.begin} messages"
+        if selection.first_number is not None:
+            count = f"messages {selection.first_number} to {selection.last_number} ({count})"
         return (
-            f"Summarized {selection.end - selection.begin} messages into one{notes}. "
+            f"Summarized {count}, from {describe_message(view[selection.begin])} to "
+            f"{describe_message(view[selection.end - 1])}, into one{notes}. "
             f"About {max(saved, 0):,} tokens saved. The summary is in place of the "
             "stretch from your next step on."
         )
@@ -361,18 +467,18 @@ def with_usage_notice(messages: list[LLMMessage], notice: str) -> list[LLMMessag
 
 
 async def compact_context(
-    start: str,
-    end: str,
+    first: int,
+    last: int,
     focus: str = "",
     context_compaction: ContextCompaction | None = None,
 ) -> str:
     """Summarize a stretch of this conversation you no longer need word for word, to free context.
 
-    Name the stretch by text copied exactly from its first message (start) and from
-    its last (end): a few distinctive words of what a message says, of a tool's
-    output, or of a call you made (the tool's name or an argument). Both messages are
-    part of the stretch. start must be in one message only; end in one message only
-    from start on. The stretch is widened to whole tool calls with their results. A
+    Name the stretch by the numbers of its first and its last message, both part of
+    it. Count the messages of this conversation from 1, starting with the first one
+    after the system prompt: every user message, every message of yours (one with
+    several tool calls counts once) and every tool result (one per call), in order.
+    The stretch is widened to whole tool calls with their results. A
     separate model writes the summary, which takes the stretch's place from your next
     step on: the original messages are no longer shown. The user's latest request is
     never summarized. Use it on stretches whose details you have already used: long
@@ -386,13 +492,13 @@ async def compact_context(
     on a long stretch to several on short ones.
 
     Args:
-        start: Text from the first message of the stretch, copied exactly.
-        end: Text from the last message of the stretch, copied exactly.
+        first: Number of the first message of the stretch.
+        last: Number of the last message of the stretch.
         focus: What the summary must keep, if anything in particular: names, paths, values or decisions you will still need.
     """
     if context_compaction is None:
         raise CompactionRefusedError("This agent cannot compact its context.")
-    return await context_compaction.compact(start, end, focus)
+    return await context_compaction.compact(first, last, focus)
 
 
 COMPACT_CONTEXT = FunctionTool(  # type: ignore[no-untyped-call]

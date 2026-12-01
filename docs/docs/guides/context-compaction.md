@@ -60,17 +60,17 @@ This needs no `context_window`. It works with every provider: a rejection is rec
 
 With the `agentic` strategy the model decides what to summarize, before the threshold is reached. It is given a `compact_context` tool, on the same terms as `read_tool_result`: to an agent with tools of its own or agents to hand off to, and not when one of its own tools has that name. Under every other strategy the tool is not offered and requests are unchanged.
 
-The model names a stretch of the conversation by text copied from its first message and from its last, with an optional `focus`, what the summary must keep:
+The model names a stretch of the conversation by the numbers of its first message and its last, both included, with an optional `focus`, what the summary must keep:
 
 ```json
-{"start": "list the files in src", "end": "All 14 files are Python modules.", "focus": "the file names"}
+{"first": 3, "last": 12, "focus": "the file names"}
 ```
 
-- `start` must be in one message only, and `end` in one message only from `start` on. Whitespace is matched loosely. A message's text, a tool's output, and a call (the tool's name or an argument) can all be matched; reasoning cannot. When a text is in several messages, the call is refused with the candidates, so the model can give more of it.
+- The model counts the messages itself: nothing is added to them. They are counted from 1, starting with the first message after the system prompt, the recalled [memory](conversations-and-memory.md) included when there is one (it is never summarized): every user message, every assistant message (one with several tool calls counts once) and every tool result. A model can count wrong, so the tool's result names the first and the last message it summarized, and a refusal names the message it is about.
 - The stretch is widened to whole tool calls, each with its results, which providers require. A summary right before or right after it is taken in, and so is one inside it.
 - The system prompt, the message carrying the call, and the user's latest request (`keep_last_user_messages`) are never part of it.
 
-The summary is written by a separate model call, as in `two_phase`, reasoning included (the `reasoning` option): the model chooses the stretch, but does not see the reasoning of the messages in it. It is recorded like an automatic summary and takes the stretch's place from the agent's next step on. The tool's result says how many messages were summarized, about how many tokens were saved, and whether the stretch was widened. Two calls in one response run one after the other, each on the conversation the previous one left. A summary that cannot be written records nothing, and the model is told why.
+The summary is written by a separate model call, as in `two_phase`, reasoning included (the `reasoning` option): the model chooses the stretch, but does not see the reasoning of the messages in it. It is recorded like an automatic summary and takes the stretch's place from the agent's next step on. The tool's result says which messages were summarized, about how many tokens were saved, and whether the stretch was widened. Two calls in one response run one after the other, each on the conversation the previous one left; the numbers of both count the messages as the model was shown them in its request, before either summary. A summary that cannot be written records nothing, and the model is told why.
 
 Once a request reaches `usage_notice_share` of the threshold (80% by default), it ends with a line saying how full the context is and pointing to the tool, such as `[Context usage, written automatically, not by the user: about 84,200 of 100,000 tokens (84%) used before the conversation is compacted automatically. …]`. It is added to the last user message when the request ends with one, and is never stored in the conversation, so it disappears once the context is smaller. It needs a known window, like the threshold.
 

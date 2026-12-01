@@ -1,6 +1,6 @@
 """The model chooses what to summarize: ``compact_context`` and ``AgenticCompaction``.
 
-The model names a stretch by text copied from its first and last message; the stretch
+The model names a stretch by the numbers of its first and last message; the stretch
 is widened to whole tool calls and to the summaries beside it, summarized by the
 strategy's summarizer, the reasoning included, and recorded by event id, so every
 later rendering puts the summary back whatever the conversation has become.
@@ -27,8 +27,8 @@ from domyn.agents.planner_strategy.context_management.agentic import (
     COMPACT_CONTEXT,
     CompactionRefusedError,
     compact_context,
+    describe_message,
     offered_compaction_tools,
-    searchable_text,
     select_span,
     with_usage_notice,
 )
@@ -113,8 +113,8 @@ def _view() -> list[LLMMessage]:
     ]
 
 
-def _select(view: list[LLMMessage], start: str, end: str, **kwargs: Any) -> tuple[int, int]:
-    selection = select_span(view, start, end, limit=kwargs.pop("limit", len(view)), **kwargs)
+def _select(view: list[LLMMessage], first: int, last: int, **kwargs: Any) -> tuple[int, int]:
+    selection = select_span(view, first, last, limit=kwargs.pop("limit", len(view)), **kwargs)
     return selection.begin, selection.end
 
 
@@ -268,68 +268,69 @@ class TestAbsorbingSummariesAlongside:
 
 
 class TestFindingTheStretch:
-    def test_from_the_message_holding_start_to_the_one_holding_end(self) -> None:
-        assert _select(_view(), "first request", "parser is a stub") == (1, 5)
+    # In `_view()` the number the model counts is the position: the system prompt is 0.
 
-    def test_whitespace_is_matched_loosely(self) -> None:
-        assert _select(_view(), "first   request\nabout", "parser  is a stub") == (1, 5)
+    def test_from_message_first_to_message_last(self) -> None:
+        assert _select(_view(), 1, 4) == (1, 5)
 
-    def test_a_call_is_found_by_its_arguments(self) -> None:
-        assert _select(_view(), "lexer.py", "lexer is a stub") == (6, 9)
+    def test_the_numbers_are_reported(self) -> None:
+        selection = select_span(_view(), 5, 8, limit=10)
 
-    def test_the_text_of_a_call_is_its_name_and_values(self) -> None:
-        assert "look parser.py" in searchable_text(_view()[2])
+        assert (selection.first_number, selection.last_number) == (5, 8)
 
-    def test_start_found_twice_is_refused_with_the_candidates(self) -> None:
-        with pytest.raises(CompactionRefusedError, match="in 2 messages") as refused:
-            _select(_view(), "stub", "lexer is a stub")
+    def test_one_message_is_a_stretch(self) -> None:
+        assert _select(_view(), 4, 4) == (4, 5)
 
-        assert "parser is a stub" in str(refused.value)
+    def test_first_after_last_is_refused(self) -> None:
+        with pytest.raises(CompactionRefusedError, match="comes after"):
+            _select(_view(), 4, 1)
 
-    def test_end_counts_only_from_start_on(self) -> None:
-        # "a stub" is in both answers, but in only one after the lexer's request.
-        assert _select(_view(), "second request", "a stub too") == (5, 9)
+    def test_the_system_prompt_is_not_counted(self) -> None:
+        with pytest.raises(CompactionRefusedError, match="no message 0"):
+            _select(_view(), 0, 4)
 
-    def test_end_found_twice_after_start_is_refused(self) -> None:
-        with pytest.raises(CompactionRefusedError, match="end="):
-            _select(_view(), "first request", "stub")
+    def test_without_a_system_prompt_the_first_message_is_1(self) -> None:
+        assert _select(_view()[1:], 1, 4) == (0, 4)
 
-    def test_text_in_no_message_is_refused(self) -> None:
-        with pytest.raises(CompactionRefusedError, match="No message"):
-            _select(_view(), "never said", "lexer is a stub")
+    def test_nothing_from_the_call_on_is_counted(self) -> None:
+        with pytest.raises(CompactionRefusedError, match="message 5") as refused:
+            _select(_view(), 1, 6, limit=6)
 
-    def test_the_system_prompt_is_never_matched(self) -> None:
-        with pytest.raises(CompactionRefusedError, match="No message"):
-            _select(_view(), "sys", "parser is a stub")
+        assert "second request" in str(refused.value)
 
-    def test_nothing_from_the_call_on_is_matched(self) -> None:
+    def test_the_recalled_memory_is_counted_but_never_summarized(self) -> None:
+        assert _select(_view(), 2, 5, injected=1) == (1, 5)
+        with pytest.raises(CompactionRefusedError, match="recalled memory"):
+            _select(_view(), 1, 5, injected=1)
+
+    def test_a_message_is_described_in_a_few_words(self) -> None:
         view = _view()
 
-        with pytest.raises(CompactionRefusedError, match="No message"):
-            _select(view, "lexer.py", "lexer is a stub", limit=6)
-
-    def test_empty_text_is_refused(self) -> None:
-        with pytest.raises(CompactionRefusedError, match="copied"):
-            _select(_view(), " ", "parser is a stub")
+        assert describe_message(view[1]) == "the user's message 'first request about the parser'"
+        assert describe_message(view[2]) == "your call to look"
+        assert describe_message(view[3]).startswith("the result of look 'def parse()")
+        assert describe_message(view[4]) == "your message 'The parser is a stub.'"
+        assert describe_message(_summary_message("s", "x")) == "an earlier summary"
 
 
 class TestWideningToWholeCalls:
     def test_a_start_on_a_result_goes_back_to_its_call(self) -> None:
-        assert _select(_view(), "def parse", "parser is a stub") == (2, 5)
+        assert _select(_view(), 3, 4) == (2, 5)
 
     def test_an_end_on_a_call_goes_on_to_its_result(self) -> None:
-        selection = select_span(_view(), "second request", "lexer.py", limit=10)
+        selection = select_span(_view(), 5, 6, limit=10)
 
         assert (selection.begin, selection.end) == (5, 8)
+        assert (selection.first_number, selection.last_number) == (5, 7)
         assert any("whole tool calls" in note for note in selection.notes)
 
     def test_the_latest_request_is_refused(self) -> None:
-        with pytest.raises(CompactionRefusedError, match="latest request"):
-            _select(_view(), "second request", "third request")
+        with pytest.raises(CompactionRefusedError, match=r"Message 9 .* latest request"):
+            _select(_view(), 5, 9)
 
     def test_more_requests_can_be_kept(self) -> None:
         with pytest.raises(CompactionRefusedError, match="latest request"):
-            _select(_view(), "second request", "lexer is a stub", keep_last_user_messages=2)
+            _select(_view(), 5, 8, keep_last_user_messages=2)
 
 
 class TestSummariesInTheStretch:
@@ -345,24 +346,24 @@ class TestSummariesInTheStretch:
         ]
 
     def test_a_summary_right_before_is_absorbed(self) -> None:
-        selection = select_span(self._view(), "second request", "lexer is", limit=7)
+        selection = select_span(self._view(), 2, 3, limit=7)
 
         assert (selection.begin, selection.end) == (1, 4)
         assert selection.event_ids == ["summary:x", "u2", "a2"]
         assert any("summary next to it" in note for note in selection.notes)
 
     def test_a_summary_inside_is_absorbed(self) -> None:
-        selection = select_span(self._view(), "about the parser", "lexer is", limit=7)
+        selection = select_span(self._view(), 1, 3, limit=7)
 
         assert (selection.begin, selection.end) == (1, 4)
         assert any("folded" in note for note in selection.notes)
 
     def test_a_summary_alone_is_refused(self) -> None:
         with pytest.raises(CompactionRefusedError, match="already a summary"):
-            select_span(self._view(), "about the parser", "about the parser", limit=7)
+            select_span(self._view(), 1, 1, limit=7)
 
     def test_a_stretch_with_a_summary_between_is_not_widened(self) -> None:
-        selection = select_span(self._view(), "third request", "tests pass", limit=7)
+        selection = select_span(self._view(), 4, 5, limit=7)
 
         assert (selection.begin, selection.end) == (4, 6)
 
@@ -460,8 +461,8 @@ def _first_turn() -> list[LLMResponse]:
     ]
 
 
-def _compact_call(start: str, end: str, focus: str = "") -> LLMResponse:
-    arguments = {"start": start, "end": end, "reasoning": "free context"}
+def _compact_call(first: int, last: int, focus: str = "") -> LLMResponse:
+    arguments: dict[str, Any] = {"first": first, "last": last, "reasoning": "free context"}
     if focus:
         arguments["focus"] = focus
     return _calls(_tool_call("k1", "compact_context", arguments))
@@ -482,7 +483,7 @@ class TestTheToolThroughARunner:
         provider = _Script(
             replies=[
                 *_first_turn(),
-                _compact_call("list a and b", "Both files are long lists."),
+                _compact_call(1, 5),
                 _answer(SUMMARIZED),
                 _answer("Done."),
             ]
@@ -498,14 +499,17 @@ class TestTheToolThroughARunner:
         assert f"{SUMMARY_MARKER}\nThe user asked for a.txt and b.txt" in _texts(after)
         assert "now tidy up" in _texts(after), "the latest request was summarized"
         (end,) = [e for e in events if e.event_type == ExecutionEventType.TOOL_END]
-        assert "Summarized 5 messages" in str(end.action.observation)
+        observation = str(end.action.observation)
+        assert "Summarized messages 1 to 5 (5 messages)" in observation
+        assert "from the user's message 'USER INPUT: list a and b'" in observation
+        assert "to your message 'Both files are long lists.'" in observation
 
     @pytest.mark.asyncio
     async def test_later_turns_get_the_summary_back(self) -> None:
         provider = _Script(
             replies=[
                 *_first_turn(),
-                _compact_call("list a and b", "Both files are long lists."),
+                _compact_call(1, 5),
                 _answer(SUMMARIZED),
                 _answer("Done."),
                 _answer("Still here."),
@@ -530,7 +534,7 @@ class TestTheToolThroughARunner:
         provider = _Script(
             replies=[
                 *_first_turn(),
-                _compact_call("list a and b", "Both files are long lists."),
+                _compact_call(1, 5),
                 _answer(SUMMARIZED),
                 _answer("Done."),
                 _answer("Still here."),
@@ -552,7 +556,7 @@ class TestTheToolThroughARunner:
         provider = _Script(
             replies=[
                 *_first_turn(),
-                _compact_call("list a and b", "long lists", focus="keep the file names"),
+                _compact_call(1, 5, focus="keep the file names"),
                 _answer(SUMMARIZED),
                 _answer("Done."),
             ]
@@ -565,16 +569,14 @@ class TestTheToolThroughARunner:
 
     @pytest.mark.asyncio
     async def test_a_refusal_reaches_the_model_and_records_nothing(self) -> None:
-        provider = _Script(
-            replies=[*_first_turn(), _compact_call("contents of", "long lists"), _answer("Fine.")]
-        )
+        provider = _Script(replies=[*_first_turn(), _compact_call(5, 1), _answer("Fine.")])
         runner, agent = Runner(), _agent(provider)
         await _turn(runner, agent, "list a and b", "refused")
 
         events = await _turn(runner, agent, "now tidy up", "refused")
 
         (error,) = [e for e in events if e.event_type == ExecutionEventType.TOOL_ERROR]
-        assert "in 2 messages" in str(error.error_message or error.action.observation)
+        assert "comes after" in str(error.error_message or error.action.observation)
         info = await runner.conversation_manager.get_conversation("agentic", "u", "refused")
         assert not read_record(info.state, AGENT).summaries
 
@@ -583,7 +585,7 @@ class TestTheToolThroughARunner:
         provider = _Script(
             replies=[
                 *_first_turn(),
-                _compact_call("list a and b", "long lists"),
+                _compact_call(1, 5),
                 _answer(""),
                 _answer("Fine."),
             ]
@@ -605,12 +607,13 @@ class TestTheToolThroughARunner:
             _tool_call(
                 "k1",
                 "compact_context",
-                {"start": "list a and b", "end": "long lists", "reasoning": "r"},
+                {"first": 1, "last": 5, "reasoning": "r"},
             ),
             _tool_call(
                 "k2",
                 "compact_context",
-                {"start": "now read c.txt", "end": "C is short.", "reasoning": "r"},
+                # Counted on the request: the first call's summary is not there yet.
+                {"first": 6, "last": 9, "reasoning": "r"},
             ),
         )
         provider = _Script(
@@ -702,7 +705,7 @@ class TestWhenTheToolIsOffered:
     @pytest.mark.asyncio
     async def test_without_its_object_it_refuses(self) -> None:
         with pytest.raises(CompactionRefusedError):
-            await compact_context("a", "b")
+            await compact_context(1, 2)
 
 
 # --- the usage line -----------------------------------------------------------
