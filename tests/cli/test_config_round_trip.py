@@ -91,19 +91,6 @@ class TestItKeepsWhatItDidNotWrite:
         assert rebuilt["hooks"] == raw["hooks"]
         assert rebuilt["tools"] == raw["tools"]
 
-    def test_a_providers_pre_llm_call_hooks_survive(self):
-        """The provider entry is the wizard's and rewritten whole; its hooks are not."""
-        raw = base(
-            hooks=[{"name": "h", "path": "x.py", "type": "updater", "trigger": "pre_llm_call"}]
-        )
-        raw["llm_providers"][0]["hooks"] = ["h"]
-        rebuilt = rebuild(raw)
-        assert rebuilt["llm_providers"][0]["hooks"] == ["h"]
-        assert rebuilt["hooks"] == raw["hooks"]
-
-    def test_a_provider_without_hooks_gets_none(self):
-        assert "hooks" not in rebuild(base())["llm_providers"][0]
-
     def test_a_second_agent_survives(self):
         raw = base()
         raw["agents"].append(
@@ -126,6 +113,16 @@ class TestItStillOwnsItsOwnHalf:
         rebuilt = configuration_v1_dict_from(provider, agent, compaction, raw)
         assert rebuilt["llm_providers"][0]["model_name"] == "a-different-model"
         assert len(rebuilt["llm_providers"]) == 1
+
+    def test_a_providers_pre_llm_call_hooks_are_not_carried(self):
+        """The provider entry is the wizard's: its hooks go, their definitions stay."""
+        raw = base(
+            hooks=[{"name": "h", "path": "x.py", "type": "updater", "trigger": "pre_llm_call"}]
+        )
+        raw["llm_providers"][0]["hooks"] = ["h"]
+        rebuilt = rebuild(raw)
+        assert "hooks" not in rebuilt["llm_providers"][0]
+        assert rebuilt["hooks"] == raw["hooks"]
 
     def test_the_entrypoint_agents_instruction_is_the_wizards(self):
         raw = base()

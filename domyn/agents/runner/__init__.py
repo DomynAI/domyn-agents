@@ -2844,6 +2844,9 @@ class Runner:
                                     async for chunk in provider.wrapped.generate_streaming(
                                         messages=event.action.messages,
                                         tools=event.action.tools,
+                                        # The turn's context and agent for the provider's
+                                        # pre_llm_call hooks; nothing for a provider without
+                                        # hooks, whose **kwargs may go into the request body.
                                         **call_context_kwargs(
                                             provider.wrapped, context, state.current_agent
                                         ),

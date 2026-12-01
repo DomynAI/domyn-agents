@@ -63,6 +63,8 @@ class DomynProvider(BaseLLMProvider):
     # model's reasoning back from the assistant messages.
     reasoning_content_key: ClassVar[str | None] = "reasoning_content"
 
+    # Headers a hook sets cannot be sent (the SDK owns them). Warned once per provider,
+    # not per request: the same hook sets them on every call and would flood the log.
     _warned_hook_headers: bool = PrivateAttr(default=False)
 
     def model_post_init(self, context: Any, /) -> None:
