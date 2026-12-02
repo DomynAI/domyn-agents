@@ -139,6 +139,8 @@ Every model can read only a limited amount of text at once, its **context window
 
 When a conversation gets close to the limit, the session shortens it automatically: first it replaces old tool outputs with a short note saying what they were, and if that is not enough, it has the model summarize the older part of the conversation. You see when this happens. `/compact` replaces old tool outputs right away, without waiting for the limit. For how it works and how to change it, see [Context compaction](../guides/context-compaction.md).
 
+A message too large for any window is refused rather than shortened: one estimated at more than twice the context window is not sent, and is left out of the conversation. When the window is declared in the configuration (`context_window`), the session names it and the file where to raise it, in case the model takes more.
+
 ## Next steps
 
 - [Unattended tasks](run-headless.md): hand the agent one task with `domyn run-headless`, to carry out with nobody to answer.

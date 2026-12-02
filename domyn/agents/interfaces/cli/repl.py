@@ -107,7 +107,6 @@ from domyn.agents.planner_strategy.context_management.budget import (
     ContextUsage,
 )
 from domyn.agents.planner_strategy.context_management.compaction import (
-    CONVERSATION_TOO_LONG,
     REQUEST_TOO_LONG,
 )
 from domyn.agents.runner import PushResult, Runner
@@ -1436,7 +1435,7 @@ class Repl:
         return None
 
     def _agent_named(self, name: str) -> Any:
-        """The agent of the tree called ``name``, the root when none is."""
+        """The agent of the tree called ``name``, ``None`` when none is."""
         pending, seen = [self._agent], set()
         while pending:
             agent = pending.pop()
@@ -1447,7 +1446,7 @@ class Repl:
                 pending.extend(
                     a for a in getattr(agent, "sub_agents", None) or [] if not isinstance(a, str)
                 )
-        return self._agent
+        return None
 
     def _record_usage(self, event: BaseEvent) -> None:
         """Collect the context measurement, or a model call's cost, if the event carries one.
@@ -1464,7 +1463,7 @@ class Repl:
         """
         metadata = event.metadata or {}
         usage = self._state.last_usage
-        if event.error_code in (REQUEST_TOO_LONG, CONVERSATION_TOO_LONG):
+        if event.error_code == REQUEST_TOO_LONG:
             # After a rejection the window in use says nothing about the model.
             if not metadata.get("rejected"):
                 self._window_refused = event.author or getattr(self._agent, "name", "")

@@ -662,6 +662,13 @@ class TestAMessageLargerThanTheWindow:
         assert repl._window_refused == "Helper"
         assert "20,000 tokens" in str(repl._window_hint(repl._window_refused))
 
+    def test_an_author_outside_the_tree_gets_no_window_hint(self) -> None:
+        """The root's window is not the one that refused: no hint rather than a wrong one."""
+        config = {"llm_providers": [{"name": "main", "context_window": 100_000}]}
+        repl, _, _, _ = self._repl(config=config, window=100_000)
+        repl._agent.llm_provider.name = "main"
+        assert repl._window_hint("Elsewhere") is None
+
     def test_a_refusal_after_a_rejection_gives_no_window_hint(self) -> None:
         """The model has just rejected a request under the window in use: "if the model
         takes more" would point the wrong way."""
@@ -670,7 +677,7 @@ class TestAMessageLargerThanTheWindow:
             BaseEvent(
                 event_type=ExecutionEventType.ERROR_OCCURRED,
                 author="Assistant",
-                error_code="ConversationTooLong",
+                error_code="RequestTooLong",
                 metadata={"rejected": True},
             )
         )
