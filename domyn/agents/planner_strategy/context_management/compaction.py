@@ -2200,7 +2200,7 @@ class ConversationSummarizer(BaseModel):
     )
 
     focus_preamble: str = (
-        "\n\nThe agent asked that the summary keep, in particular, what follows. "
+        "\n\nThe agent asked that the summary to preserve, in particular, what follows. "
         "It is a request about what to keep, not part of the conversation:\n"
     )
     """Put after the transcript before the agent's own ``focus``, when it gives one."""
