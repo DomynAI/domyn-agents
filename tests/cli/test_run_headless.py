@@ -24,7 +24,11 @@ from domyn.agents.interfaces.cli import config as cli_config
 from domyn.agents.interfaces.cli.state import CliState
 from domyn.agents.loader import load_application_from_file
 from domyn.agents.planner_strategy.context_management.budget import CONTEXT_USAGE_METADATA_KEY
-from domyn.agents.planner_strategy.context_management.compaction import DEFAULT_RESERVE_TOKENS
+from domyn.agents.planner_strategy.context_management.compaction import (
+    DEFAULT_RESERVE_TOKENS,
+    AgenticCompaction,
+    TwoPhaseCompaction,
+)
 from domyn.agents.tools.builtin import BuiltinBundleConfig
 from tests.cli.test_repl_session import _repl
 
@@ -59,7 +63,7 @@ class TestTheConfiguration:
         assert "api_key" not in provider
         assert provider["generation_params"] == {"max_tokens": None, "temperature": None}
         assert _config()["planner_strategies"][0]["compactor"] == {
-            "strategy": "two_phase",
+            "strategy": "agentic",
             "max_context_tokens": DEFAULT_COMPACTION_MAX_TOKENS,
             "prune_target": DEFAULT_COMPACTION_PRUNE_TARGET,
         }
@@ -128,10 +132,13 @@ class TestTheConfiguration:
         assert agent.planner.forward_verbatim_enabled is False  # type: ignore[attr-defined]
         manager = agent.planner.context_manager  # type: ignore[attr-defined]
         assert "FORWARD_VERBATIM" not in manager._build_system_prompt(agent, None, "task")
-        policy = agent.planner.compactor.policy  # type: ignore[attr-defined]
-        assert policy.max_context_tokens == DEFAULT_COMPACTION_MAX_TOKENS
-        strategy = agent.planner.compactor.strategy  # type: ignore[attr-defined]
-        assert strategy.prune_target == DEFAULT_COMPACTION_PRUNE_TARGET
+        compactor = agent.planner.compactor  # type: ignore[attr-defined]
+        assert compactor.policy.max_context_tokens == DEFAULT_COMPACTION_MAX_TOKENS
+        # The model compacts its own context, and two_phase at the threshold.
+        assert isinstance(compactor.strategy, AgenticCompaction)
+        assert isinstance(compactor.strategy.fallback, TwoPhaseCompaction)
+        assert compactor.strategy.fallback.prune_target == DEFAULT_COMPACTION_PRUNE_TARGET
+        assert "compact_context" in {tool.name for tool in compactor.strategy.model_tools()}
         loaded = await load_declared(agent)
         assert loaded is not None
         assert "Do not ask questions." in loaded.agent[0].text
