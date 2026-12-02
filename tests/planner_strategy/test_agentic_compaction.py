@@ -510,10 +510,12 @@ def _first_turn() -> list[LLMResponse]:
     ]
 
 
-def _compact_call(first: int, last: int, focus: str = "") -> LLMResponse:
+def _compact_call(first: int, last: int, focus: str = "", llm_summary: bool = True) -> LLMResponse:
     arguments: dict[str, Any] = {"first": first, "last": last, "reasoning": "free context"}
     if focus:
         arguments["focus"] = focus
+    if not llm_summary:
+        arguments["llm_summary"] = False
     return _calls(_tool_call("k1", "compact_context", arguments))
 
 
@@ -553,6 +555,50 @@ class TestTheToolThroughARunner:
         assert "from the user's message 'USER INPUT: list a and b'" in observation
         assert "to your message 'Both files are long lists.'" in observation
         assert re.search(r"About [\d,]+ tokens saved, \d+% of the context\.", observation)
+
+    @pytest.mark.asyncio
+    async def test_pruning_replaces_the_tool_outputs_and_keeps_the_messages(self) -> None:
+        provider = _Script(
+            replies=[
+                *_first_turn(),
+                _compact_call(1, 5, llm_summary=False),
+                _answer("Done."),
+                _answer("ok"),
+            ]
+        )
+        runner, agent = Runner(), _agent(provider)
+        await _turn(runner, agent, "list a and b", "pruned")
+
+        events = await _turn(runner, agent, "now tidy up", "pruned")
+        await _turn(runner, agent, "anything else?", "pruned")
+
+        assert len(provider.requests) == 5, "pruning asked a model"
+        for after in provider.requests[3:]:
+            assert "contents of a.txt" not in _texts(after)
+            assert "contents of b.txt" not in _texts(after)
+            assert "Both files are long lists." in _texts(after)
+            assert SUMMARY_MARKER not in _texts(after)
+            assert sum("output dropped" in str(m.content) for m in after) == 2
+        (end,) = [e for e in events if e.event_type == ExecutionEventType.TOOL_END]
+        observation = str(end.action.observation)
+        assert "Pruned 2 tool outputs of messages 1 to 5 (5 messages)" in observation
+        assert "The messages keep their numbers." in observation
+        assert re.search(r"About [\d,]+ tokens saved, \d+% of the context\.", observation)
+
+    @pytest.mark.asyncio
+    async def test_pruning_a_stretch_without_tool_outputs_changes_nothing(self) -> None:
+        provider = _Script(
+            replies=[*_first_turn(), _compact_call(5, 5, llm_summary=False), _answer("Done.")]
+        )
+        runner, agent = Runner(), _agent(provider)
+        await _turn(runner, agent, "list a and b", "nothing")
+
+        events = await _turn(runner, agent, "now tidy up", "nothing")
+
+        assert not [e for e in events if e.event_type == ExecutionEventType.TOOL_ERROR]
+        assert "contents of a.txt" in _texts(provider.requests[3])
+        (end,) = [e for e in events if e.event_type == ExecutionEventType.TOOL_END]
+        assert "Nothing was pruned in message" in str(end.action.observation)
 
     @pytest.mark.asyncio
     async def test_a_stretch_over_the_request_is_cut_and_the_model_told(self) -> None:

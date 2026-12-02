@@ -42,10 +42,12 @@ from domyn.agents.planner_strategy.context_management.compaction import (
     Compactor,
     SummaryOrigin,
     SummarySpan,
+    ToolResultPruner,
     _clean_boundary,
     _exclusive_event_ids,
     _last_requests,
     absorb_adjacent_summaries,
+    add_to_record,
     compaction_key,
     is_summary_message,
     read_record,
@@ -467,7 +469,9 @@ class ContextCompaction:
             summaries_now=record.summaries,
         )
 
-    async def compact(self, first: int, last: int, focus: str = "") -> str:
+    async def compact(
+        self, first: int, last: int, focus: str = "", llm_summary: bool = True
+    ) -> str:
         agent, context = self._agent, self._context
         planner = getattr(agent, "planner", None)
         manager = getattr(planner, "context_manager", None)
@@ -501,15 +505,8 @@ class ContextCompaction:
             injected=injected,
             shown=self._shown(rendered, record, _response_of(view, self._call_id)),
         )
-        new = SummarySpan(text="", event_ids=selection.event_ids, origin=SummaryOrigin.MODEL)
-        if _unanswered(restore_summaries(view, [new])) - _unanswered(view):
-            raise CompactionRefusedError(
-                "That stretch cannot be cut without separating a tool call from its "
-                "result. Start or end it at another message."
-            )
-
-        # The whole request as the usage line counts it, before the summary changes
-        # the record the measured correction belongs to.
+        # The whole request as the usage line counts it, before the record the measured
+        # correction belongs to changes.
         usage = compactor.usage_metadata(
             insert_turn_context(list(view), turn_context),
             manager.get_tool_definitions(agent, context),
@@ -519,7 +516,59 @@ class ContextCompaction:
             key,
         )
         whole = ContextUsage.model_validate(usage[CONTEXT_USAGE_METADATA_KEY]).total_tokens
+        size = selection.end - selection.begin
+        stretch = f"{size} messages"
+        if selection.first_number is not None:
+            stretch = f"messages {selection.first_number} to {selection.last_number} ({stretch})"
+        stretch += (
+            f", from {describe_message(view[selection.begin])} to "
+            f"{describe_message(view[selection.end - 1])}"
+        )
+        notes = "".join(f"; {note}" for note in selection.notes)
+        warning = ""
+        if selection.warnings:
+            warning = (
+                f" Not the stretch you named (messages {first} to {last}): "
+                + "; ".join(selection.warnings)
+                + "."
+            )
+        generation = record.generation
+        before = compactor.tokens_after(view)
 
+        if not llm_summary:
+            # The deterministic phase of `two_phase` on the stretch alone: its tool
+            # outputs become the pruner's placeholders, and the messages stay.
+            over = compactor.policy.prune_tool_results_over_chars
+            pruned, _, event_ids = (strategy.pruner or ToolResultPruner()).prune_reporting(
+                view[selection.begin : selection.end], over_chars=over
+            )
+            if not event_ids:
+                return (
+                    f"Nothing was pruned in {stretch}{notes}: it holds no tool output over "
+                    f"{over:,} characters that is not pruned already.{warning} Summarize "
+                    "it instead (llm_summary true), or name a stretch with long tool outputs."
+                )
+            after = [*view[: selection.begin], *pruned, *view[selection.end :]]
+            dropped = before - compactor.tokens_after(after)
+            add_to_record(state, key, event_ids)
+            saved = dropped + compactor.carry_count(state, key, generation, dropped)
+            get_logger().info(
+                f"compact_context for {agent.name}: {len(event_ids)} tool outputs pruned "
+                f"in {size} messages, about {saved} tokens saved"
+            )
+            outputs = f"{len(event_ids)} tool output{'' if len(event_ids) == 1 else 's'}"
+            return (
+                f"Pruned {outputs} of {stretch}{notes}: each is now a line saying what it "
+                f"was and how to read it again.{warning} About {max(saved, 0):,} tokens "
+                f"saved{_share_of(saved, whole)}. The messages keep their numbers."
+            )
+
+        new = SummarySpan(text="", event_ids=selection.event_ids, origin=SummaryOrigin.MODEL)
+        if _unanswered(restore_summaries(view, [new])) - _unanswered(view):
+            raise CompactionRefusedError(
+                "That stretch cannot be cut without separating a tool call from its "
+                "result. Start or end it at another message."
+            )
         provider = strategy.llm_provider or getattr(agent, "llm_provider", None)
         carry = isinstance(
             getattr(getattr(agent, "llm_provider", None), "reasoning_key_in_use", None), str
@@ -539,9 +588,7 @@ class ContextCompaction:
             ) from exc
 
         new = new.model_copy(update={"text": summary.text, "reasoning": summary.reasoning})
-        before = compactor.tokens_after(view)
         dropped = before - compactor.tokens_after(restore_summaries(view, [new]))
-        generation = record.generation
         record_summary(
             state,
             key,
@@ -553,25 +600,12 @@ class ContextCompaction:
         )
         saved = dropped + compactor.carry_count(state, key, generation, dropped)
         get_logger().info(
-            f"compact_context for {agent.name}: {selection.end - selection.begin} messages "
-            f"summarized, about {saved} tokens saved"
+            f"compact_context for {agent.name}: {size} messages summarized, "
+            f"about {saved} tokens saved"
         )
-        notes = "".join(f"; {note}" for note in selection.notes)
-        count = f"{selection.end - selection.begin} messages"
-        if selection.first_number is not None:
-            count = f"messages {selection.first_number} to {selection.last_number} ({count})"
-        warning = ""
-        if selection.warnings:
-            warning = (
-                f" Not the stretch you named (messages {first} to {last}): "
-                + "; ".join(selection.warnings)
-                + "."
-            )
         return (
-            f"Summarized {count}, from {describe_message(view[selection.begin])} to "
-            f"{describe_message(view[selection.end - 1])}, into one{notes}.{warning} "
-            f"About {max(saved, 0):,} tokens saved{_share_of(saved, whole)}. From your "
-            "next step on, the summary "
+            f"Summarized {stretch}, into one{notes}.{warning} About {max(saved, 0):,} "
+            f"tokens saved{_share_of(saved, whole)}. From your next step on, the summary "
             "is one message in place of the stretch, and the messages after it are "
             "numbered again: count them anew before naming another stretch."
         )
@@ -622,6 +656,7 @@ async def compact_context(
     first: int,
     last: int,
     focus: str = "",
+    llm_summary: bool = True,
     context_compaction: ContextCompaction | None = None,
 ) -> str:
     """Replace a long stretch of this conversation with a summary, to keep context compact.
@@ -636,7 +671,14 @@ async def compact_context(
     each side of it, one call each, in the same response.
 
     The stretch is widened to whole tool calls with their results, and cut before the
-    user's latest request and this call. The result says what was summarized.
+    user's latest request and this call. The result says what was compacted.
+
+    By default (llm_summary true) another model summarizes the stretch into one
+    message. With llm_summary false no model is called: only the tool outputs in the
+    stretch are replaced, each by a line saying what it was and how to read it again,
+    and the messages stay and keep their numbers. Use it when the outputs are what
+    weighs and the rest is worth keeping as it is; have finished work you need only
+    the gist of summarized.
 
     Summarize what you no longer need word for word: long tool outputs, file reads,
     finished sub-tasks, abandoned attempts. What a stretch saves depends on how much
@@ -647,11 +689,12 @@ async def compact_context(
     Args:
         first: Number of the first message of the stretch.
         last: Number of the last message of the stretch.
-        focus: Optional, short: the specific facts the summary must keep, such as results, values or decisions you will still need. Not a to-do list, a plan or next steps.
+        focus: Optional, for a summary (llm_summary true), short: the specific facts the summary must keep, such as results, values or decisions you will still need. Not a to-do list, a plan or next steps.
+        llm_summary: True: another model summarizes the stretch. False: no model is called and only its tool outputs are replaced.
     """
     if context_compaction is None:
         raise CompactionRefusedError("This agent cannot compact its context.")
-    return await context_compaction.compact(first, last, focus)
+    return await context_compaction.compact(first, last, focus, llm_summary)
 
 
 COMPACT_CONTEXT = FunctionTool(  # type: ignore[no-untyped-call]
