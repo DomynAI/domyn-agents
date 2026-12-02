@@ -2,16 +2,27 @@
 
 The outermost module of the package: it knows every backend, and none of them knows
 it, which is what lets ``base`` be imported by all the rest without a cycle.
+
+It imports none of them up front: ``build_backend`` checks that this process has the
+backend asked for (``DOMYN_ALLOWED_BACKENDS``, ``domyn/agents/settings.py``) and only then
+imports its module, so the code of a disabled backend is never loaded.
 """
 
 import os
+import sys
 from collections.abc import Iterable
+from typing import TYPE_CHECKING, TypeGuard
 
-from domyn.agents.tools.builtin.backends.auto import AutoBackend
-from domyn.agents.tools.builtin.backends.base import BackendUnavailableError, CommandBackend
-from domyn.agents.tools.builtin.backends.docker import DockerBackend, DockerBackendOptions
-from domyn.agents.tools.builtin.backends.local import this_machine
+from domyn.agents.tools.builtin.backends.base import (
+    BackendUnavailableError,
+    CommandBackend,
+    refuse_if_disabled,
+)
+from domyn.agents.tools.builtin.backends.options import DockerBackendOptions
 from domyn.agents.tools.builtin.workspace import Workspace
+
+if TYPE_CHECKING:
+    from domyn.agents.tools.builtin.backends.docker import DockerBackend
 
 BACKEND_NAMES: tuple[str, ...] = ("auto", "local", "docker")
 
@@ -44,11 +55,18 @@ def build_backend(
                 "Refusing to fall back to another shell."
             )
         name = "local"
-    if name in ("auto", "docker") and os.environ.get("DOMYN_BACKEND") == "docker":
-        # A `domyn` the agent runs inside our container (it sets this variable): there is
-        # no Docker there to look for, and the container already is the boundary.
-        name = "local"
+    if name == "auto":
+        from domyn.agents.settings import settings
+
+        if "docker" not in settings.allowed_backends:
+            # A choice between the two, with one left: this machine, or the refusal below.
+            # This is also a `domyn` the agent runs in our container, which has `local` only.
+            name = "local"
+    if name in ("local", "docker"):
+        refuse_if_disabled(name)
     if name == "local":
+        from domyn.agents.tools.builtin.backends.local import this_machine
+
         return this_machine(
             workspace,
             isolate_environment=isolate_environment,
@@ -56,6 +74,8 @@ def build_backend(
             state_dir=state_dir,
         )
     if name == "auto":
+        from domyn.agents.tools.builtin.backends.auto import AutoBackend
+
         return AutoBackend(
             workspace,
             isolate_environment=isolate_environment,
@@ -64,6 +84,8 @@ def build_backend(
             state_dir=state_dir,
         )
     if name == "docker":
+        from domyn.agents.tools.builtin.backends.docker import DockerBackend
+
         return DockerBackend(
             workspace, options=docker, allowed_env=allowed_env, state_dir=state_dir
         )
@@ -71,3 +93,11 @@ def build_backend(
         f"unknown command backend '{name}' (available: {', '.join(BACKEND_NAMES)}, git_bash on Windows). "
         "Refusing to fall back to running on this machine."
     )
+
+
+def is_docker_backend(backend: object) -> "TypeGuard[DockerBackend]":
+    """Whether ``backend`` is a ``DockerBackend`` (an ``AutoBackend`` is one), for a
+    front-end that wants its lifecycle. Imports nothing: where the module was never
+    imported, nothing can be an instance of it."""
+    module = sys.modules.get("domyn.agents.tools.builtin.backends.docker.backend")
+    return module is not None and isinstance(backend, module.DockerBackend)

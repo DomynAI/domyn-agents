@@ -11,7 +11,13 @@ from typing import Any, Literal
 from pydantic import ConfigDict, Field, PrivateAttr
 
 from domyn.agents.core import ApprovalType
-from domyn.agents.core.utils import SerializedCallable, load_function_from_file, serialize_callable
+from domyn.agents.core.utils import (
+    CodeFromConfigDisabledError,
+    SerializedCallable,
+    load_function_from_file,
+    refuse_code_from_config,
+    serialize_callable,
+)
 from domyn.agents.hooks.base import Hook, HookPhase
 from domyn.agents.tools.base import (
     BaseTool,
@@ -108,6 +114,8 @@ class FunctionTool(BaseTool):
                 # Try to reconstruct the function from serialized data
                 try:
                     self._actual_callable = self._load_function_from_serialized(self.func)
+                except CodeFromConfigDisabledError:
+                    raise  # a refusal, not a function that could not be found
                 except Exception:
                     # If we can't load the function, we'll have to work without it
                     self._actual_callable = None
@@ -141,6 +149,9 @@ class FunctionTool(BaseTool):
             func_name = serialized.get("name")
 
             if module_name and func_name:
+                # Any installed module by name, the standard library's `subprocess`
+                # included: a stored tool is code execution, like a `path`.
+                refuse_code_from_config(f"'{func_name}' from the module {module_name}")
                 try:
                     module = importlib.import_module(module_name)
                     return getattr(module, func_name)

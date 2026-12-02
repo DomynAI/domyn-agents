@@ -14,8 +14,36 @@ if TYPE_CHECKING:
     from domyn.agents.core.interfaces import BaseAgent
 
 
-def load_function_from_file(name: str, path: str) -> Callable:
+class CodeFromConfigDisabledError(RuntimeError):
+    """Data named code to load (a file, or a module by name), and this process does not
+    allow it (``DOMYN_CODE_FROM_CONFIG=deny``, ``domyn/agents/settings.py``)."""
 
+
+def refuse_code_from_config(what: str) -> None:
+    """Raise ``CodeFromConfigDisabledError`` when this process does not let data name
+    code to load. Called by the two places that turn data into code:
+    ``load_function_from_file`` (a ``path``) and ``FunctionTool`` built from a
+    serialized function (a ``module`` and a ``name``, imported by name)."""
+    from domyn.agents.settings import settings
+
+    if settings.code_from_config != "allow":
+        raise CodeFromConfigDisabledError(
+            f"refusing to load {what}: this process does not let configurations name code "
+            "to run (DOMYN_CODE_FROM_CONFIG=deny). Register the function in code and name "
+            "it by `reference` instead."
+        )
+
+
+def load_function_from_file(name: str, path: str) -> Callable:
+    """Execute the file ``path`` and return its ``name``.
+
+    The one place a configuration's ``path`` is executed (``tools`` and ``hooks``
+    entries), so the host's ``code_from_config`` is checked here: denied, no
+    configuration can run code, however it reached the loader. A configuration that
+    names a file someone else wrote is still code execution: the standard library's
+    ``subprocess.py`` with ``getoutput`` is a tool that runs shell commands.
+    """
+    refuse_code_from_config(f"'{name}' from the file {path}")
     spec = util.spec_from_file_location(name, path, loader=machinery.SourceFileLoader(name, path))
     _module = util.module_from_spec(spec)
     spec.loader.exec_module(_module)

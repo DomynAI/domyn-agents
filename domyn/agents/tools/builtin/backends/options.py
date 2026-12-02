@@ -1,4 +1,8 @@
-"""The ``docker:`` block of a shell bundle's configuration."""
+"""The ``docker:`` block of a shell bundle's configuration.
+
+Outside ``docker/``, because the configuration schema reads it in every process,
+also one where the Docker backend is disabled and its package cannot be imported
+(``DOMYN_ALLOWED_BACKENDS``, ``domyn/agents/settings.py``)."""
 
 from typing import Any, Literal
 

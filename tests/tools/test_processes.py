@@ -519,7 +519,7 @@ class TestWaitingForIt:
     A poll loop costs a turn per look and re-reads the conversation each time;
     two minutes of watching would be dozens of turns. Waiting happens in the
     shell, on the machine the process is on, which is also why it works
-    unchanged against a pod behind a one-shot endpoint.
+    unchanged against a remote backend behind a one-shot endpoint.
     """
 
     @pytest.mark.asyncio
@@ -748,7 +748,7 @@ class TestNoCallBlocksForever:
     def test_the_initial_yield_is_capped_too(self) -> None:
         """Without this, `run_command(..., timeout=7200)` blocks for two hours
         and walks straight past the waiting budget, which only ever saw
-        `check_command`. The pod's own ceiling would catch it there; nothing
+        `check_command`. The remote backend's own ceiling would catch it there; nothing
         would catch it locally."""
         assert processes.block_seconds(7200, 120) == processes.MAX_BLOCK_S
 

@@ -129,7 +129,7 @@ class TestListing:
 
             async def run(self, command: str, **_: object) -> CommandResult:
                 return CommandResult(
-                    exit_code=None, stdout="", stderr="", backend_error="pod is gone"
+                    exit_code=None, stdout="", stderr="", backend_error="backend is gone"
                 )
 
         await processes_view.render(console, theme, _state_with(), _Broken())
@@ -192,7 +192,7 @@ class TestLookingIsWhatRecordsIt:
 
     @pytest.mark.asyncio
     async def test_many_processes_cost_one_call(self, console: Console, theme: Theme) -> None:
-        """Against a pod each probe is an HTTP round trip. A listing that cost
+        """Against a remote backend each probe is an HTTP round trip. A listing that cost
         one per process is a listing nobody can afford to draw."""
         state: dict = {}
         for i in range(5):

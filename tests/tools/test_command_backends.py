@@ -619,7 +619,7 @@ class TestSuppliedStdin:
         the command it builds detaches, so the caller is gone by the time the
         process reads anything and there is no pipe left to write into. The input
         is written to a file the detached command reads instead. The backend
-        parameter stays — it is a real capability, and the pod accepts one — but
+        parameter stays — it is a real capability, and a remote backend accepts one — but
         it is not what answers a prompt any more.
         """
         from domyn.agents.tools.builtin import bundle

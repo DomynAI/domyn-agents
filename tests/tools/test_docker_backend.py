@@ -870,6 +870,7 @@ class TestAStateFolderOutsideTheWorkspace:
         backend = DockerBackend(workspace, state_dir=state)
         arguments = backend._launcher._run_arguments("n", "f", "img", [])
         assert "DOMYN_BACKEND=docker" in arguments
+        assert 'DOMYN_ALLOWED_BACKENDS=["local"]' in arguments
         assert f"DOMYN_PROJECT_DIR={state}" in arguments
 
     def test_the_shell_tools_are_told_where_it_is(self, tmp_path: Path) -> None:
