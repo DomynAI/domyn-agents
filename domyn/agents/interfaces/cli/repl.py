@@ -201,7 +201,7 @@ class SessionState:
     in any case the useful number is the one from the request the model took, not a
     hypothetical one, nor one it rejected."""
 
-    sent_usage: dict[str, ContextUsage] = field(default_factory=dict)
+    pending_usage: dict[str, ContextUsage] = field(default_factory=dict)
     """Per agent call (its interaction), the measurement of the request it sent and has no
     answer to yet: two copies of one agent called together are two calls."""
 
@@ -211,7 +211,7 @@ class SessionState:
         # The measurement belongs to the conversation: keeping it past /clear
         # would say something false about the new one.
         self.last_usage = None
-        self.sent_usage.clear()
+        self.pending_usage.clear()
 
     def resume_conversation(self, info: ConversationInfo) -> None:
         """Continue ``info``, from ``--resume`` or ``/resume`` alike.
@@ -224,7 +224,7 @@ class SessionState:
         # It belongs to the conversation that was left, not to the one resumed;
         # the next request replaces it with a real measurement.
         self.last_usage = None
-        self.sent_usage.clear()
+        self.pending_usage.clear()
 
 
 @dataclass
@@ -1492,11 +1492,11 @@ class Repl:
             # Shown once answered: a request the model rejects does not describe the
             # conversation, and one it took is measured again with its count.
             if measured is not None:
-                self._state.sent_usage[call] = measured
+                self._state.pending_usage[call] = measured
             return
         self._add_turn_tokens(metadata.get(TOKEN_USAGE_METADATA_KEY))
-        sent = self._state.sent_usage.pop(call, None)
-        answered = measured if measured is not None else sent
+        pending = self._state.pending_usage.pop(call, None)
+        answered = measured if measured is not None else pending
         if answered is not None:
             self._state.last_usage = answered
 

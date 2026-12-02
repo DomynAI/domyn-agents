@@ -86,8 +86,8 @@ to, but no request is refused."""
 
 _assumed: dict[tuple[str, str, str], tuple[int, bool]] = {}
 """The window a host assumed for each provider class, endpoint and model that reports
-none (:func:`assume_context_window`), and whether the model took a request that large,
-kept until the process exits.
+none (:func:`assume_context_window`), and whether it is a lower bound (the model took a
+request that large), kept until the process exits.
 
 Only ever raised, by a request the model took that was larger
 (:func:`raise_assumed_window`): the model taking it proves the window is at least that."""
@@ -192,18 +192,18 @@ def remember_stated_window(provider: Any, window: int) -> None:
 
 
 def assume_context_window(provider: Any, window: int) -> None:
-    """Give ``provider`` ``window`` as an assumption, for an endpoint that reports none: or
-    the largest request its endpoint and model have taken, when that is larger, and then
-    marked taken again (``window_taken``)."""
+    """Give ``provider`` ``window`` as an assumption, for an endpoint that reports none; or
+    the window already assumed for its endpoint and model when larger, still a lower bound
+    if it was one (``window_is_lower_bound``)."""
     key = deployment_key(provider)
-    taken = False
+    lower_bound = False
     if key is not None:
-        known, taken = _assumed.get(key, (0, False))
-        taken = taken and known >= window
+        known, lower_bound = _assumed.get(key, (0, False))
+        lower_bound = lower_bound and known >= window
         window = max(window, known)
-        _assumed[key] = (window, taken)
+        _assumed[key] = (window, lower_bound)
     provider.context_window = provider._assumed_window = window
-    provider._window_taken = taken
+    provider._window_is_lower_bound = lower_bound
 
 
 def forget_assumed_window(provider: Any) -> None:
@@ -213,20 +213,20 @@ def forget_assumed_window(provider: Any) -> None:
     if key is not None:
         _assumed.pop(key, None)
     provider._assumed_window = None
-    provider._window_taken = False
+    provider._window_is_lower_bound = False
 
 
-def window_assumed(provider: Any) -> bool:
-    """Whether ``provider``'s window is the one assumed for it, not one declared or
-    reported, or stated by a rejection: any of those replaces it."""
+def has_assumed_window(provider: Any) -> bool:
+    """Whether ``provider``'s window is a guess (`assume_context_window`), not one declared,
+    reported or stated by a rejection: any of those replaces it."""
     window = getattr(provider, "context_window", None)
     return isinstance(window, int) and window == getattr(provider, "_assumed_window", None)
 
 
 def raise_assumed_window(provider: Any, tokens: int) -> None:
     """The model took a request and its answer, ``tokens`` together: an assumed window
-    smaller than that is wrong, and is raised to it. A declared one is left as it is."""
-    if not window_assumed(provider) or tokens <= provider.context_window:
+    smaller than that is raised to it and becomes a lower bound. A declared one is left."""
+    if not has_assumed_window(provider) or tokens <= provider.context_window:
         return
     get_logger().info(
         f"context window of {provider.model_name} raised to {tokens} tokens: "
@@ -236,24 +236,26 @@ def raise_assumed_window(provider: Any, tokens: int) -> None:
     if key is not None:
         _assumed[key] = (tokens, True)
     provider.context_window = provider._assumed_window = tokens
-    provider._window_taken = True
+    provider._window_is_lower_bound = True
 
 
 def doubt_assumed_window(provider: Any) -> None:
-    """A rejection stating no window: the assumed one, taken or not, is what compacts from
-    now on, as no request larger than it is known to fit."""
-    if not window_assumed(provider):
+    """A rejection that may be "too long" but states no window: the assumed window is a
+    limit again, not a lower bound, so compaction resumes at its threshold."""
+    if not has_assumed_window(provider):
         return
     key = deployment_key(provider)
     if key is not None:
         _assumed[key] = (provider.context_window, False)
-    provider._window_taken = False
+    provider._window_is_lower_bound = False
 
 
-def window_taken(provider: Any) -> bool:
-    """Whether ``provider``'s window is assumed and the model took a request that large:
-    then it is no more than a size the window is not below."""
-    return window_assumed(provider) and getattr(provider, "_window_taken", False) is True
+def window_is_lower_bound(provider: Any) -> bool:
+    """Whether ``provider``'s window is assumed and was raised to a request the model took:
+    the real window is at least that, so it is no limit to compact at."""
+    return (
+        has_assumed_window(provider) and getattr(provider, "_window_is_lower_bound", False) is True
+    )
 
 
 def deployment_key(provider: Any) -> tuple[str, str, str] | None:

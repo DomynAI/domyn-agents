@@ -13,8 +13,8 @@ import pytest
 from rich.console import Console
 
 from domyn.agents.core import (
+    ANSWER_CUT_METADATA_KEY,
     METADATA_TOOL_BATCH,
-    WINDOW_FILLED_METADATA_KEY,
     AgentAction,
     BaseEvent,
     ExecutionEventType,
@@ -190,7 +190,7 @@ class TestAnAnswerCutByTheWindow:
                 event_type=ExecutionEventType.LLM_END,
                 author="agent",
                 content=[Part(text="LLM response received")],
-                metadata={WINDOW_FILLED_METADATA_KEY: 262_144},
+                metadata={ANSWER_CUT_METADATA_KEY: 262_144},
             )
         )
         text = " ".join(_lines(buffer))

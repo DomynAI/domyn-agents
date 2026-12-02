@@ -1,5 +1,5 @@
-"""An answer cut because the request filled a window the provider does not report:
-LLM_END carries the window, prompt plus answer, for both tool-use planners."""
+"""An answer the server cut at a window the provider does not report: LLM_END carries
+that window, prompt plus answer, for both tool-use planners."""
 
 from typing import Any
 
@@ -7,7 +7,7 @@ import pytest
 from pydantic import Field
 
 from domyn.agents import Agent, BaseEvent, ExecutionEventType, Part, Runner
-from domyn.agents.core import WINDOW_FILLED_METADATA_KEY
+from domyn.agents.core import ANSWER_CUT_METADATA_KEY
 from domyn.agents.llm import BaseLLMProvider, LLMResponse
 from domyn.agents.llm.context_window import assume_context_window
 from domyn.agents.planner_strategy import PlannerStrategyFactory
@@ -83,7 +83,7 @@ async def test_a_cut_answer_on_an_assumed_window_names_the_window(
     planner: str, stream: bool
 ) -> None:
     end = await _llm_end(_assumed(), planner, stream)
-    assert end.metadata[WINDOW_FILLED_METADATA_KEY] == 1_500
+    assert end.metadata[ANSWER_CUT_METADATA_KEY] == 1_500
 
 
 @pytest.mark.asyncio
@@ -91,23 +91,23 @@ async def test_an_answer_cut_by_max_tokens_says_nothing() -> None:
     """As long as `max_tokens`: the ceiling cut it, not the window."""
     provider = _assumed(generation_params={"max_tokens": 500})
     end = await _llm_end(provider, "tool_use_thought", True)
-    assert WINDOW_FILLED_METADATA_KEY not in end.metadata
+    assert ANSWER_CUT_METADATA_KEY not in end.metadata
 
 
 @pytest.mark.asyncio
 async def test_an_answer_shorter_than_max_tokens_still_names_it() -> None:
     provider = _assumed(generation_params={"max_tokens": 4_000})
     end = await _llm_end(provider, "tool_use_thought", True)
-    assert end.metadata[WINDOW_FILLED_METADATA_KEY] == 1_500
+    assert end.metadata[ANSWER_CUT_METADATA_KEY] == 1_500
 
 
 @pytest.mark.asyncio
 async def test_a_declared_window_says_nothing() -> None:
     end = await _llm_end(_Provider(context_window=150_000), "tool_use_thought", True)
-    assert WINDOW_FILLED_METADATA_KEY not in end.metadata
+    assert ANSWER_CUT_METADATA_KEY not in end.metadata
 
 
 @pytest.mark.asyncio
 async def test_a_finished_answer_says_nothing() -> None:
     end = await _llm_end(_assumed(finish_reason="stop"), "tool_use_thought", True)
-    assert WINDOW_FILLED_METADATA_KEY not in end.metadata
+    assert ANSWER_CUT_METADATA_KEY not in end.metadata

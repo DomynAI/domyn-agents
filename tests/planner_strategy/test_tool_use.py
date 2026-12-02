@@ -2495,19 +2495,19 @@ class TestToolUseWithThoughtPlannerStrategy:
             (401, "request exceeds the upstream limit", False),
         ],
     )
-    async def test_a_rejection_in_unknown_words_makes_a_taken_window_compact_again(
+    async def test_a_rejection_in_unknown_words_makes_a_lower_bound_compact_again(
         self, monkeypatch, status, body, doubted
     ):
-        """Taken, the window compacts nothing before a rejection read as too long: one
+        """A lower bound compacts nothing before a rejection read as too long: one
         worded otherwise would leave every later turn sending the same request. A 400
-        about something else leaves the window taken."""
+        about something else leaves it a lower bound."""
         import httpx
 
         from domyn.agents.llm import VLLMProvider
         from domyn.agents.llm.context_window import (
             assume_context_window,
             raise_assumed_window,
-            window_taken,
+            window_is_lower_bound,
         )
 
         provider = VLLMProvider(model_name="m", url="http://llm.test/v1/chat/completions")
@@ -2530,7 +2530,7 @@ class TestToolUseWithThoughtPlannerStrategy:
         events = [event async for event in self._make_strategy().execute(agent, context)]
 
         assert any(e.event_type == ExecutionEventType.ERROR_OCCURRED for e in events)
-        assert window_taken(provider) is not doubted
+        assert window_is_lower_bound(provider) is not doubted
         assert provider.context_window == 6_000
 
     @pytest.mark.asyncio

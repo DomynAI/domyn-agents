@@ -577,7 +577,7 @@ class TestAMessageLargerThanTheWindow:
         def spy(event: BaseEvent) -> None:
             record(event)
             if event.event_type is ExecutionEventType.LLM_START:
-                usages.append(repl._state.sent_usage.get(event.interaction_id or ""))
+                usages.append(repl._state.pending_usage.get(event.interaction_id or ""))
 
         repl._record_usage = spy  # type: ignore[method-assign]
         return repl, buffer, repl._agent.llm_provider, usages
@@ -875,7 +875,7 @@ class TestAnAssumedWindowTheModelWentPast:
     async def test_max_context_tokens_still_compacts(self) -> None:
         """The cap is a choice, not a guess: it holds past a window the model took."""
         from domyn.agents.llm import LLMResponse
-        from domyn.agents.llm.context_window import assume_context_window, window_taken
+        from domyn.agents.llm.context_window import assume_context_window, window_is_lower_bound
         from tests.cli.test_repl_session import ScriptedProvider, _repl
 
         class Counting(ScriptedProvider):
@@ -899,7 +899,7 @@ class TestAnAssumedWindowTheModelWentPast:
         repl._agent.llm_provider = provider
         await repl.run()
 
-        assert window_taken(provider)
+        assert window_is_lower_bound(provider)
         assert "DOCSTART" not in str([m.content for m in provider.seen[-1]]), "not compacted"
 
     @pytest.mark.asyncio

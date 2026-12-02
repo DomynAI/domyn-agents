@@ -36,10 +36,10 @@ from domyn.agents.llm.context_window import (
     deployment_key,
     doubt_assumed_window,
     forget_assumed_window,
+    has_assumed_window,
     raise_assumed_window,
     remember_stated_window,
-    window_assumed,
-    window_taken,
+    window_is_lower_bound,
 )
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_management.budget import (
@@ -498,14 +498,14 @@ def _deployment(provider: Any) -> list[str] | None:
     return list(key) if key is not None else None
 
 
-def filled_window(provider: Any, response: Any) -> int | None:
-    """The window an answer cut short shows ``provider``'s server has, while the window
-    is only assumed; else `None`.
+def window_from_cut_answer(provider: Any, response: Any) -> int | None:
+    """The real window an answer cut by the server shows, while ``provider``'s window is
+    only assumed; else `None`.
 
     From vLLM 0.32 an answer longer than the room the prompt leaves is cut there, with
     ``finish_reason: length``: the prompt and the answer together are then the window.
     An answer cut by ``max_tokens`` is as long as ``max_tokens``, and says nothing."""
-    if not getattr(response, "truncated", False) or not window_assumed(provider):
+    if not getattr(response, "truncated", False) or not has_assumed_window(provider):
         return None
     usage = TokenUsage.from_provider(getattr(response, "usage", None))
     if usage is None or not usage.input_tokens or not usage.output_tokens:
@@ -561,6 +561,7 @@ class Budget(BaseModel):
 
     @property
     def over_cap(self) -> bool:
+        """Over ``max_context_tokens``, which compacts whatever the window."""
         return self.max_context_tokens is not None and self.current_tokens > self.max_context_tokens
 
     def tokens_for(self, messages: list[LLMMessage]) -> int:
@@ -804,7 +805,7 @@ def _adopt_window(agent: Any, window: int | None) -> None:
         return
     remember_stated_window(provider, window)
     declared = _context_window(agent)
-    if window_assumed(provider):
+    if has_assumed_window(provider):
         forget_assumed_window(provider)
     elif declared is not None and declared <= window:
         return
@@ -1630,23 +1631,23 @@ class Compactor(BaseModel):
         Computed like ``assess`` computes its total, so the usage a front-end
         shows and the number the threshold is checked against are one number.
         Threshold and strategy name only when a compaction will actually happen:
-        a threshold announced and never reached is misinformation. Against an assumed
-        window the model went past only a rejection compacts (`awaits_rejection`), or
+        a threshold announced and never reached is misinformation. Against a window that is
+        a lower bound only a rejection compacts (`waits_for_rejection`), or
         ``max_context_tokens``, which is then the threshold: without it, the strategy is
         named without a threshold.
         """
         window = _context_window(agent)
         memory = [m for m in (turn_context or []) if getattr(m, "part", None) == "memory"]
         threshold = None
-        taken = window_taken(getattr(agent, "llm_provider", None))
+        lower_bound = window_is_lower_bound(getattr(agent, "llm_provider", None))
         if self.active and window is not None:
             cap = self.policy.max_context_tokens
             reserve = _reserve(self.policy, agent)
             floor = _threshold_floor(self.policy, agent, window, reserve)
             threshold = _threshold(window, reserve, floor, cap)
-            # Taken, the window is only a size it is not below: the cap alone compacts,
-            # at its own size even when the window less the reserve is smaller.
-            if taken:
+            # A lower bound is no limit: the cap alone compacts, at its own size even
+            # when the window less the reserve is smaller.
+            if lower_bound:
                 threshold = cap
         usage = measure(
             messages,
@@ -1687,17 +1688,19 @@ class Compactor(BaseModel):
         turn_context: list[LLMMessage] | None = None,
         window: int | None = None,
         window_stated: bool = True,
-        assumed: bool = False,
+        include_assumed: bool = False,
     ) -> dict[str, int]:
         """The requests over ``window``, by event id, with their estimated tokens (no
         correction); without ``window``, over twice the agent's context window unless
         that window is assumed, which a rejection decides on (counted all the same with
-        ``assumed``). Each is counted together with what every request carries (system
+        ``include_assumed``). Each is counted together with what every request carries (system
         prompt, turn context, tool definitions) when ``window_stated``; alone when
         ``window`` is half a rejected request, which already holds all that."""
         context_window = window
         limit = window
-        if window is None and (assumed or not window_assumed(getattr(agent, "llm_provider", None))):
+        if window is None and (
+            include_assumed or not has_assumed_window(getattr(agent, "llm_provider", None))
+        ):
             context_window = _context_window(agent)
             if context_window is not None:
                 # The estimate counts prose at up to about twice its tokens: only past
@@ -1724,7 +1727,7 @@ class Compactor(BaseModel):
                 found[message.source_event_id] = tokens
         return found
 
-    def awaits_rejection(
+    def waits_for_rejection(
         self,
         messages: list[LLMMessage],
         agent: Any,
@@ -1732,16 +1735,15 @@ class Compactor(BaseModel):
         turn_context: list[LLMMessage] | None,
         budget: Budget | None = None,
     ) -> bool:
-        """Under an assumed window, nothing is compacted before a rejection says where
-        the window is: for a request a declared window of its size would refuse, or once
-        the model took a request that large, which proves only that it holds that much.
-        A request over ``max_context_tokens`` (``budget``'s) is compacted all the same:
+        """Whether compaction waits for a rejection to say where an assumed window is: for
+        a request a declared window of its size would refuse, or once the window is a
+        lower bound (`window_is_lower_bound`). A request over ``max_context_tokens`` (``budget``'s) is compacted all the same:
         the cap is a choice, not a guess."""
         provider = getattr(agent, "llm_provider", None)
-        if not window_assumed(provider) or (budget is not None and budget.over_cap):
+        if not has_assumed_window(provider) or (budget is not None and budget.over_cap):
             return False
-        return window_taken(provider) or bool(
-            self.oversized_requests(messages, agent, tool_defs, turn_context, assumed=True)
+        return window_is_lower_bound(provider) or bool(
+            self.oversized_requests(messages, agent, tool_defs, turn_context, include_assumed=True)
         )
 
     def exclude_oversized(

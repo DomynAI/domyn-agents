@@ -35,12 +35,12 @@ from pydantic import field_validator, model_validator
 from domyn.agents.core import (
     AGENT_ERROR_CODE,
     AGENT_ERROR_MESSAGE,
+    ANSWER_CUT_METADATA_KEY,
     METADATA_FORWARD_VERBATIM,
     METADATA_FORWARD_VERBATIM_SOURCE_ID,
     METADATA_FORWARD_VERBATIM_SOURCE_KEY,
     METADATA_NOT_RUN,
     METADATA_TOOL_BATCH,
-    WINDOW_FILLED_METADATA_KEY,
     AgentAction,
     BaseAgent,
     BaseEvent,
@@ -76,7 +76,7 @@ from domyn.agents.planner_strategy.context_management.agentic import with_usage_
 from domyn.agents.planner_strategy.context_management.compaction import (
     Compactor,
     compaction_key,
-    filled_window,
+    window_from_cut_answer,
 )
 from domyn.agents.planner_strategy.context_management.tool_use import ToolUseContextManager
 from domyn.agents.planner_strategy.utils import (
@@ -784,7 +784,7 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                 state=interaction_context.state,
                 key=record,
             )
-            if compaction_plan.needed and not self.compactor.awaits_rejection(
+            if compaction_plan.needed and not self.compactor.waits_for_rejection(
                 messages, agent, tool_defs, turn_context, compaction_plan.budget
             ):
                 yield self.compactor.start_event(compaction_plan, agent.name)
@@ -1118,8 +1118,8 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                         iteration -= 1
                         continue
                     if may_be_context_overflow(e):
-                        # Maybe too long in words we do not read: under a window the
-                        # model went past, the next turn compacts at the threshold again.
+                        # Maybe too long in words we do not read: an assumed window that
+                        # was a lower bound is a limit again, and compacts.
                         doubt_assumed_window(getattr(agent, "llm_provider", None))
                     logger.error(f"LLM generation failed: {type(e).__name__}")
                     logger.debug(
@@ -1140,7 +1140,7 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
             # An answer cut because the request filled a window nobody reported: the
             # front-end says so, with the window to declare. Read before `observe`
             # raises the assumed window to it.
-            filled = filled_window(getattr(agent, "llm_provider", None), response)
+            cut_at = window_from_cut_answer(getattr(agent, "llm_provider", None), response)
             # What the provider counted for this request: the base the next one is
             # measured from (see `Compactor.observe`).
             counted = self.compactor.observe(
@@ -1179,7 +1179,7 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                 is_partial=False,
                 metadata=token_usage_metadata(token_usage)
                 | measured
-                | ({WINDOW_FILLED_METADATA_KEY: filled} if filled else {}),
+                | ({ANSWER_CUT_METADATA_KEY: cut_at} if cut_at else {}),
             )
 
             if gave_up_on_malformed_json:

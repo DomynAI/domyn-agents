@@ -1021,7 +1021,7 @@ class TestLearningTheWindowFromARejection:
 
     def test_an_assumed_window_is_replaced_even_by_a_larger_one(self) -> None:
         """A guess is no choice: the rejection states the fact."""
-        from domyn.agents.llm.context_window import assume_context_window, window_assumed
+        from domyn.agents.llm.context_window import assume_context_window, has_assumed_window
 
         provider = VLLMProvider(model_name="m", url="http://llm.test/v1/chat/completions")
         assume_context_window(provider, 150_000)
@@ -1030,7 +1030,7 @@ class TestLearningTheWindowFromARejection:
         _active().overflow_plan(_conversation(2), agent, error=error)
 
         assert provider.context_window == 1_048_576
-        assert not window_assumed(provider)
+        assert not has_assumed_window(provider)
 
 
 class TestTheReserveFollowsTheReplyCeiling:
@@ -1231,9 +1231,9 @@ class TestAMessageNoWindowHolds:
 
         assert compactor.oversized_requests(messages, agent) == {}
         assert list(compactor.oversized_requests(messages, agent, window=5_000)) == ["paste"]
-        assert compactor.awaits_rejection(messages, agent, None, None), "compacted for nothing"
-        assert not compactor.awaits_rejection(self._pasted(300), agent, None, None)
-        assert not compactor.awaits_rejection(messages, _Agent(5_000), None, None)
+        assert compactor.waits_for_rejection(messages, agent, None, None), "compacted for nothing"
+        assert not compactor.waits_for_rejection(self._pasted(300), agent, None, None)
+        assert not compactor.waits_for_rejection(messages, _Agent(5_000), None, None)
 
     def test_an_assumed_window_the_model_took_compacts_nothing(self) -> None:
         """Only a size the window is not below: compacted against, a paste the model had
@@ -1245,7 +1245,7 @@ class TestAMessageNoWindowHolds:
         agent = SimpleNamespace(name="Assistant", llm_provider=provider)
         raise_assumed_window(provider, 6_000)
 
-        assert _active().awaits_rejection(self._pasted(300), agent, None, None)
+        assert _active().waits_for_rejection(self._pasted(300), agent, None, None)
         usage = _active().usage_metadata(self._pasted(300), None, agent)[CONTEXT_USAGE_METADATA_KEY]
         assert usage["threshold_tokens"] is None, "a threshold never reached"
         assert usage["strategy"] is not None
@@ -1263,18 +1263,24 @@ class TestAMessageNoWindowHolds:
         capped, uncapped = _active(max_context_tokens=500), _active(max_context_tokens=10_000)
 
         plan = capped.assess(messages, agent)
-        assert plan.needed and not capped.awaits_rejection(messages, agent, None, None, plan.budget)
+        assert plan.needed and not capped.waits_for_rejection(
+            messages, agent, None, None, plan.budget
+        )
         usage = capped.usage_metadata(messages, None, agent)[CONTEXT_USAGE_METADATA_KEY]
         assert usage["threshold_tokens"] == 500
 
         plan = uncapped.assess(messages, agent)
-        assert plan.needed and uncapped.awaits_rejection(messages, agent, None, None, plan.budget)
+        assert plan.needed and uncapped.waits_for_rejection(
+            messages, agent, None, None, plan.budget
+        )
         usage = uncapped.usage_metadata(messages, None, agent)[CONTEXT_USAGE_METADATA_KEY]
         assert usage["threshold_tokens"] == 10_000, "the cap compacts, above the window too"
 
         larger = self._pasted(45_000)
         plan = uncapped.assess(larger, agent)
-        assert plan.needed and not uncapped.awaits_rejection(larger, agent, None, None, plan.budget)
+        assert plan.needed and not uncapped.waits_for_rejection(
+            larger, agent, None, None, plan.budget
+        )
 
     def test_a_rejection_stating_no_window_makes_it_compact_again(self) -> None:
         """Taken, it would wait for the next rejection with every request that grew past
@@ -1289,7 +1295,7 @@ class TestAMessageNoWindowHolds:
         compactor.overflow_plan(self._pasted(300), agent, error=Exception("too long"), key="A")
 
         assert provider.context_window == 6_000
-        assert not compactor.awaits_rejection(self._pasted(300), agent, None, None)
+        assert not compactor.waits_for_rejection(self._pasted(300), agent, None, None)
         usage = compactor.usage_metadata(self._pasted(300), None, agent)[CONTEXT_USAGE_METADATA_KEY]
         assert usage["threshold_tokens"] is not None
 

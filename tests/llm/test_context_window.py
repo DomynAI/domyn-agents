@@ -273,21 +273,21 @@ class TestAnAssumedWindow:
         cw.raise_assumed_window(provider, 190_658)
 
         assert provider.context_window == 190_658
-        assert cw.window_assumed(provider) and cw.window_taken(provider)
+        assert cw.has_assumed_window(provider) and cw.window_is_lower_bound(provider)
 
     def test_a_smaller_one_leaves_it(self) -> None:
         provider = _vllm()
         cw.assume_context_window(provider, 150_000)
         cw.raise_assumed_window(provider, 90_000)
         assert provider.context_window == 150_000
-        assert not cw.window_taken(provider)
+        assert not cw.window_is_lower_bound(provider)
 
     def test_a_declared_window_is_not_raised(self) -> None:
         provider = _vllm(context_window=150_000)
         cw.raise_assumed_window(provider, 190_658)
 
         assert provider.context_window == 150_000
-        assert not cw.window_assumed(provider)
+        assert not cw.has_assumed_window(provider)
 
     def test_a_provider_built_again_keeps_what_was_learned(self) -> None:
         """A config reload or `/model` builds the provider again: back at the guess, the
@@ -299,9 +299,9 @@ class TestAnAssumedWindow:
         again = _vllm()
         cw.assume_context_window(again, 150_000)
         assert again.context_window == 190_658
-        assert cw.window_taken(again)
+        assert cw.window_is_lower_bound(again)
 
-    def test_a_rejection_stating_none_leaves_it_untaken(self) -> None:
+    def test_a_rejection_stating_none_makes_it_a_limit_again(self) -> None:
         first = _vllm()
         cw.assume_context_window(first, 150_000)
         cw.raise_assumed_window(first, 190_658)
@@ -310,15 +310,15 @@ class TestAnAssumedWindow:
         again = _vllm()
         cw.assume_context_window(again, 150_000)
         assert again.context_window == 190_658
-        assert cw.window_assumed(again) and not cw.window_taken(again)
+        assert cw.has_assumed_window(again) and not cw.window_is_lower_bound(again)
 
     def test_a_declared_window_is_not_doubted(self) -> None:
         provider = _vllm(context_window=150_000)
         cw.doubt_assumed_window(provider)
         assert provider.context_window == 150_000
-        assert not cw.window_assumed(provider)
+        assert not cw.has_assumed_window(provider)
 
-    def test_a_larger_guess_than_what_was_taken_is_a_guess(self) -> None:
+    def test_a_larger_guess_than_the_lower_bound_is_a_guess(self) -> None:
         first = _vllm()
         cw.assume_context_window(first, 150_000)
         cw.raise_assumed_window(first, 190_658)
@@ -326,7 +326,7 @@ class TestAnAssumedWindow:
         again = _vllm()
         cw.assume_context_window(again, 300_000)
         assert again.context_window == 300_000
-        assert not cw.window_taken(again)
+        assert not cw.window_is_lower_bound(again)
 
     def test_another_provider_of_the_deployment_declaring_that_size_is_not_assumed(
         self,
@@ -335,8 +335,8 @@ class TestAnAssumedWindow:
         cw.assume_context_window(assumed, 150_000)
         declared = _vllm(context_window=150_000)
 
-        assert cw.window_assumed(assumed)
-        assert not cw.window_assumed(declared)
+        assert cw.has_assumed_window(assumed)
+        assert not cw.has_assumed_window(declared)
 
     def test_a_window_the_endpoint_reports_is_not_assumed(self) -> None:
         provider = _vllm()
@@ -344,7 +344,7 @@ class TestAnAssumedWindow:
         cw.raise_assumed_window(provider, 190_658)
         cw.forget_assumed_window(provider)
 
-        assert not cw.window_assumed(provider) and not cw.window_taken(provider)
+        assert not cw.has_assumed_window(provider) and not cw.window_is_lower_bound(provider)
 
 
 class TestHostedApisThatCannotBeAsked:

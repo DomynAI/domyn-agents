@@ -64,8 +64,8 @@ from typing import TYPE_CHECKING, Any
 from rich.text import Text
 
 from domyn.agents.core import (
+    ANSWER_CUT_METADATA_KEY,
     METADATA_TOOL_BATCH,
-    WINDOW_FILLED_METADATA_KEY,
     BaseEvent,
     ExecutionEventType,
 )
@@ -299,7 +299,7 @@ class EventRenderer:
             # showing the thinking does not mean showing every lifecycle event.
             self._render_thoughts(event)
             self._render_lifecycle(event)
-            self._render_window_filled(event)
+            self._render_answer_cut(event)
         elif kind is ExecutionEventType.TOOL_START:
             self._render_tool_start(event)
         elif kind is ExecutionEventType.TOOL_END:
@@ -434,11 +434,11 @@ class EventRenderer:
                 return "decision_deny"
         return "decision"
 
-    def _render_window_filled(self, event: BaseEvent) -> None:
+    def _render_answer_cut(self, event: BaseEvent) -> None:
         """An answer cut because the request filled a window the provider does not
         report: said under it, with the window to declare so the conversation is
         compacted before that happens again."""
-        window = (event.metadata or {}).get(WINDOW_FILLED_METADATA_KEY)
+        window = (event.metadata or {}).get(ANSWER_CUT_METADATA_KEY)
         if not isinstance(window, int):
             return
         self._work(
