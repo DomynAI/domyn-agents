@@ -15,8 +15,23 @@ if TYPE_CHECKING:
 
 
 class CodeFromConfigDisabledError(RuntimeError):
-    """A configuration named a Python file to run, and this process does not allow it
-    (``DOMYN_CODE_FROM_CONFIG=deny``, ``domyn/agents/settings.py``)."""
+    """Data named code to load (a file, or a module by name), and this process does not
+    allow it (``DOMYN_CODE_FROM_CONFIG=deny``, ``domyn/agents/settings.py``)."""
+
+
+def refuse_code_from_config(what: str) -> None:
+    """Raise ``CodeFromConfigDisabledError`` when this process does not let data name
+    code to load. Called by the two places that turn data into code:
+    ``load_function_from_file`` (a ``path``) and ``FunctionTool`` built from a
+    serialized function (a ``module`` and a ``name``, imported by name)."""
+    from domyn.agents.settings import settings
+
+    if settings.code_from_config != "allow":
+        raise CodeFromConfigDisabledError(
+            f"refusing to load {what}: this process does not let configurations name code "
+            "to run (DOMYN_CODE_FROM_CONFIG=deny). Register the function in code and name "
+            "it by `reference` instead."
+        )
 
 
 def load_function_from_file(name: str, path: str) -> Callable:
@@ -28,14 +43,7 @@ def load_function_from_file(name: str, path: str) -> Callable:
     names a file someone else wrote is still code execution: the standard library's
     ``subprocess.py`` with ``getoutput`` is a tool that runs shell commands.
     """
-    from domyn.agents.settings import settings
-
-    if settings.code_from_config != "allow":
-        raise CodeFromConfigDisabledError(
-            f"refusing to run '{name}' from the file {path}: this process does not let "
-            "configurations run Python files (DOMYN_CODE_FROM_CONFIG=deny). Register the "
-            "function in code and name it by `reference` instead."
-        )
+    refuse_code_from_config(f"'{name}' from the file {path}")
     spec = util.spec_from_file_location(name, path, loader=machinery.SourceFileLoader(name, path))
     _module = util.module_from_spec(spec)
     spec.loader.exec_module(_module)

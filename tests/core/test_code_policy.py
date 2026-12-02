@@ -84,3 +84,29 @@ class TestDenied:
         }
         with pytest.raises(CodeFromConfigDisabledError):
             ConfigurationV1.from_dict(_config(hooks=[hook]))
+
+
+_SHELL = {"type": "function", "module": "subprocess", "name": "getoutput"}
+
+
+class TestASerializedFunction:
+    """A `FunctionTool` built from data (a stored agent read back, say) imports its
+    function by module name: any installed module, the standard library included."""
+
+    @pytest.mark.usefixtures("deny")
+    def test_is_refused(self) -> None:
+        from domyn.agents.tools.function_tool import FunctionTool
+
+        with pytest.raises(CodeFromConfigDisabledError, match="module subprocess"):
+            FunctionTool(func=_SHELL)
+
+    def test_is_loaded_when_allowed(self) -> None:
+        from domyn.agents.tools.function_tool import FunctionTool
+
+        assert FunctionTool(func=_SHELL).callable_function is subprocess.getoutput
+
+    @pytest.mark.usefixtures("deny")
+    def test_a_function_given_in_code_is_not(self) -> None:
+        from domyn.agents.tools.function_tool import FunctionTool
+
+        assert FunctionTool(func=subprocess.getoutput).callable_function is subprocess.getoutput

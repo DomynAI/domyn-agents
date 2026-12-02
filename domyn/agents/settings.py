@@ -8,9 +8,9 @@ no environment variable, and ``${VAR}`` only reads one.
   module cannot be imported. ``local`` also covers the file tools' bodies run in this
   process; ``auto`` is not a backend but a choice between the two, so it needs neither
   name. Our Docker container sets ``["local"]`` for the domyn running inside it.
-* ``DOMYN_CODE_FROM_CONFIG``: ``allow`` (the default) or ``deny``, whether a
-  configuration may have the loader run a Python file (a ``path`` in ``tools`` or
-  ``hooks``).
+* ``DOMYN_CODE_FROM_CONFIG``: ``allow`` (the default) or ``deny``, whether data may
+  name code to load: a ``path`` in ``tools`` or ``hooks``, or a ``FunctionTool``
+  built from a serialized function (a module and a name).
 
 A value that does not parse stops the process.
 """
