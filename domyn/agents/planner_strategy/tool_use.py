@@ -40,6 +40,7 @@ from domyn.agents.core import (
     METADATA_FORWARD_VERBATIM_SOURCE_KEY,
     METADATA_NOT_RUN,
     METADATA_TOOL_BATCH,
+    WINDOW_FILLED_METADATA_KEY,
     AgentAction,
     BaseAgent,
     BaseEvent,
@@ -75,6 +76,7 @@ from domyn.agents.planner_strategy.context_management.agentic import with_usage_
 from domyn.agents.planner_strategy.context_management.compaction import (
     Compactor,
     compaction_key,
+    filled_window,
 )
 from domyn.agents.planner_strategy.context_management.tool_use import ToolUseContextManager
 from domyn.agents.planner_strategy.utils import (
@@ -1135,6 +1137,10 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                     )
                     break
 
+            # An answer cut because the request filled a window nobody reported: the
+            # front-end says so, with the window to declare. Read before `observe`
+            # raises the assumed window to it.
+            filled = filled_window(getattr(agent, "llm_provider", None), response)
             # What the provider counted for this request: the base the next one is
             # measured from (see `Compactor.observe`).
             counted = self.compactor.observe(
@@ -1171,7 +1177,9 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                 author=agent.name,
                 content=[Part(text="LLM response received", thought=final_thought)],
                 is_partial=False,
-                metadata=token_usage_metadata(token_usage) | measured,
+                metadata=token_usage_metadata(token_usage)
+                | measured
+                | ({WINDOW_FILLED_METADATA_KEY: filled} if filled else {}),
             )
 
             if gave_up_on_malformed_json:

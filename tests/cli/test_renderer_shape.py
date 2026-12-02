@@ -14,6 +14,7 @@ from rich.console import Console
 
 from domyn.agents.core import (
     METADATA_TOOL_BATCH,
+    WINDOW_FILLED_METADATA_KEY,
     AgentAction,
     BaseEvent,
     ExecutionEventType,
@@ -178,6 +179,28 @@ class TestReasoningIsVisible:
         renderer, buffer = _renderer()
         renderer.render(_llm_end("first line\nsecond line"))
         assert all(line.startswith("  ") for line in _lines(buffer) if line)
+
+
+class TestAnAnswerCutByTheWindow:
+    def test_it_says_so_with_the_window_to_declare(self) -> None:
+        """Under the answer, without verbose: the person saw half an answer."""
+        renderer, buffer = _renderer(verbose=False)
+        renderer.render(
+            BaseEvent(
+                event_type=ExecutionEventType.LLM_END,
+                author="agent",
+                content=[Part(text="LLM response received")],
+                metadata={WINDOW_FILLED_METADATA_KEY: 262_144},
+            )
+        )
+        text = " ".join(_lines(buffer))
+        assert "answer cut off" in text and "262.1k tokens" in text
+        assert "`context_window: 262144`" in text
+
+    def test_an_llm_end_without_it_says_nothing(self) -> None:
+        renderer, buffer = _renderer(verbose=False)
+        renderer.render(_llm_end(""))
+        assert "cut off" not in buffer.getvalue()
 
 
 class TestReasoningIsNotRepeated:

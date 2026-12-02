@@ -498,6 +498,24 @@ def _deployment(provider: Any) -> list[str] | None:
     return list(key) if key is not None else None
 
 
+def filled_window(provider: Any, response: Any) -> int | None:
+    """The window an answer cut short shows ``provider``'s server has, while the window
+    is only assumed; else `None`.
+
+    From vLLM 0.32 an answer longer than the room the prompt leaves is cut there, with
+    ``finish_reason: length``: the prompt and the answer together are then the window.
+    An answer cut by ``max_tokens`` is as long as ``max_tokens``, and says nothing."""
+    if not getattr(response, "truncated", False) or not window_assumed(provider):
+        return None
+    usage = TokenUsage.from_provider(getattr(response, "usage", None))
+    if usage is None or not usage.input_tokens or not usage.output_tokens:
+        return None
+    ceiling = provider.max_reply_tokens
+    if ceiling is not None and usage.output_tokens >= ceiling:
+        return None
+    return usage.input_tokens + usage.output_tokens
+
+
 class Budget(BaseModel):
     """Everything needed to decide, computed once by the caller."""
 
