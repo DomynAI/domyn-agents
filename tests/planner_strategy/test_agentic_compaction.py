@@ -9,6 +9,7 @@ later rendering puts the summary back whatever the conversation has become.
 # No `from __future__ import annotations`: builds real agents.
 import json
 import re
+from itertools import pairwise
 from typing import Any, ClassVar
 
 import pytest
@@ -31,6 +32,7 @@ from domyn.agents.planner_strategy.context_management.agentic import (
     describe_message,
     offered_compaction_tools,
     select_span,
+    with_message_numbers,
     with_usage_notice,
 )
 from domyn.agents.planner_strategy.context_management.budget import HeuristicEstimator
@@ -948,6 +950,81 @@ class TestTheUsageLine:
         second = provider.requests[1]
         assert sum("[Context usage" in str(m.content) for m in second) == 1
         assert "[Context usage" in str(second[-1].content)
+
+
+# --- the message numbers -------------------------------------------------------
+
+
+class TestTheMessageNumbers:
+    def test_user_messages_and_tool_results_carry_their_number_and_size(self) -> None:
+        estimator = HeuristicEstimator()
+        messages = [
+            LLMMessage(role="system", content="s"),
+            LLMMessage(role="user", content="list a"),
+            _call("c1", "s1", "a"),
+            _result("c1", "e1", "x" * 3_000),
+            _result("c2", "e2", [{"type": "text", "text": "y"}]),  # type: ignore[arg-type]
+            LLMMessage(role="assistant", content="done"),
+            LLMMessage(role="user", content="next"),
+        ]
+        sizes = [estimator.estimate_messages([m]) for m in messages]
+
+        out = with_message_numbers(list(messages), estimator)
+
+        assert out[0].content == "s"
+        assert out[1].content == f"[message 1 · ~{sizes[1]:,} tokens]\nlist a"
+        assert out[2] is messages[2], "the model's own message was changed"
+        assert str(out[3].content).startswith(f"[message 3 · ~{sizes[3]:,} tokens]\nxxx")
+        assert out[4].content[0] == {"type": "text", "text": f"[message 4 · ~{sizes[4]:,} tokens]"}
+        assert out[5] is messages[5]
+        assert str(out[6].content).startswith("[message 6 · ")
+        assert messages[1].content == "list a", "the original was changed"
+
+    @pytest.mark.asyncio
+    async def test_the_numbers_are_the_ones_the_tool_reads_and_never_stored(self) -> None:
+        provider = _Script(
+            replies=[*_first_turn(), _compact_call(1, 5), _answer(SUMMARIZED), _answer("Done.")]
+        )
+        runner, agent = Runner(), _agent(provider)
+        await _turn(runner, agent, "list a and b", "tagged")
+
+        await _turn(runner, agent, "now tidy up", "tagged")
+
+        request = provider.requests[2]
+        assert str(request[1].content).startswith("[message 1 · ")
+        assert "USER INPUT: list a and b" in str(request[1].content)
+        assert str(request[3].content).startswith("[message 3 · ")
+        assert "contents of a.txt" in str(request[3].content)
+        assert str(request[6].content).startswith("[message 6 · ")
+        assert "now tidy up" in str(request[6].content)
+        assert "[message" not in _texts(provider.requests[3]), "the summarizer read the tags"
+        after = provider.requests[4]
+        assert str(after[1].content).startswith("[message 1 · ")
+        assert SUMMARY_MARKER in str(after[1].content)
+        assert str(after[2].content).startswith("[message 2 · ")
+        assert "now tidy up" in str(after[2].content)
+
+    @pytest.mark.asyncio
+    async def test_a_request_starts_as_the_one_before_it(self) -> None:
+        # What a provider caches is the start of a request: the tags of the messages
+        # already sent must not change when more are added.
+        provider = _Script(replies=[*_first_turn(), _answer("Fine.")])
+        runner, agent = Runner(), _agent(provider)
+        await _turn(runner, agent, "list a and b", "cached")
+
+        await _turn(runner, agent, "anything else?", "cached")
+
+        for earlier, later in pairwise(provider.requests):
+            assert [m.model_dump() for m in later[: len(earlier)]] == [
+                m.model_dump() for m in earlier
+            ]
+
+    @pytest.mark.asyncio
+    async def test_not_under_another_strategy(self) -> None:
+        provider = _Script(replies=[*_first_turn()])
+        await _turn(Runner(), _agent(provider, {"strategy": "two_phase"}), "list a and b", "x")
+
+        assert all("[message" not in _texts(request) for request in provider.requests)
 
 
 # --- configuration --------------------------------------------------------------

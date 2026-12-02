@@ -1347,12 +1347,16 @@ class Compactor(BaseModel):
         """The strategy's line on the context's usage, when it offered the model a tool
         to act on it in this request (``tool_defs``): a line pointing to a tool the
         model does not have would only mislead it."""
-        if not self.active:
-            return None
-        offered = {(definition.get("function") or {}).get("name") for definition in tool_defs or []}
-        if not any(tool.name in offered for tool in self.strategy.model_tools()):
+        if not self.offers_model_tools(tool_defs):
             return None
         return self.strategy.request_notice(plan)
+
+    def offers_model_tools(self, tool_defs: list[dict[str, Any]] | None) -> bool:
+        """Whether a tool of the strategy (``model_tools``) is among ``tool_defs``."""
+        if not self.active:
+            return False
+        offered = {(definition.get("function") or {}).get("name") for definition in tool_defs or []}
+        return any(tool.name in offered for tool in self.strategy.model_tools())
 
     async def apply(
         self,

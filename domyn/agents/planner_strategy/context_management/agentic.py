@@ -34,6 +34,7 @@ from domyn.agents.planner_strategy.context_injection import (
 from domyn.agents.planner_strategy.context_management.budget import (
     CONTEXT_USAGE_METADATA_KEY,
     ContextUsage,
+    TokenEstimator,
 )
 from domyn.agents.planner_strategy.context_management.compaction import (
     SUMMARY_SOURCE_PREFIX,
@@ -607,7 +608,7 @@ class ContextCompaction:
             f"Summarized {stretch}, into one{notes}.{warning} About {max(saved, 0):,} "
             f"tokens saved{_share_of(saved, whole)}. From your next step on, the summary "
             "is one message in place of the stretch, and the messages after it are "
-            "numbered again: count them anew before naming another stretch."
+            "numbered again: name another stretch by the numbers you see then."
         )
 
 
@@ -636,6 +637,34 @@ def offered_compaction_tools(agent: BaseAgent) -> list[FunctionTool]:
     return [tool for tool in compactor.strategy.model_tools() if isinstance(tool, FunctionTool)]
 
 
+MESSAGE_TAG = "[message {number} · ~{tokens:,} tokens]"
+"""What starts each user message and tool result the model is shown under `agentic`."""
+
+
+def with_message_numbers(messages: list[LLMMessage], estimator: TokenEstimator) -> list[LLMMessage]:
+    """``messages`` with each user message and tool result starting with its number, as
+    ``compact_context`` reads it (``_Numbering``), and its estimated size
+    (``MESSAGE_TAG``). The model's own messages are counted but not tagged: text put in
+    them would be text the model reads as its own, and imitates. The list is changed in
+    place and returned; a message changed is a copy."""
+    numbering = _Numbering.of(messages, injected=0)
+    for position in range(numbering.offset, len(messages)):
+        message = messages[position]
+        if message.role not in ("user", "tool"):
+            continue
+        tag = MESSAGE_TAG.format(
+            number=numbering.number(position), tokens=estimator.estimate_messages([message])
+        )
+        if isinstance(message.content, str):
+            content: Any = f"{tag}\n{message.content}"
+        elif isinstance(message.content, list):
+            content = [{"type": "text", "text": tag}, *message.content]
+        else:
+            continue
+        messages[position] = message.model_copy(update={"content": content})
+    return messages
+
+
 def with_usage_notice(messages: list[LLMMessage], notice: str) -> list[LLMMessage]:
     """``messages`` ending with ``notice``: in the last message when it is the user's
     text, so that two user messages are never sent in a row, else as a message of its
@@ -661,17 +690,18 @@ async def compact_context(
 ) -> str:
     """Replace a long stretch of this conversation with a summary, to keep context compact.
 
-    Number the messages from 1, starting after the system prompt: each user message,
-    each of your messages (several tool calls in one count once) and each tool result.
-    The numbers always refer to the messages as you see them now. A summary is one
-    message, so the numbers after it change: those in the results of earlier calls
-    may name messages that are no longer there, already summarized. Count again
-    at each step. The calls of one response all count the messages as they are
-    before any of them: to keep something in the middle, summarize the stretch on
-    each side of it, one call each, in the same response.
+    Messages are numbered from 1 after the system prompt. Each user message and tool
+    result starts with a tag, [message N · ~T tokens]: its number and estimated size.
+    Your own messages are numbered too, without a tag (several tool calls in one count
+    once): each takes the number after the message before it. A summary is one
+    message, so the numbers after it change: use the ones you see now, not those in
+    earlier results. The calls of one response all use the numbers of that response:
+    to keep something in the middle, summarize the stretch on each side of it, one
+    call each, in the same response.
 
-    The stretch is widened to whole tool calls with their results, and cut before the
-    user's latest request and this call. The result says what was compacted.
+    The user's latest request cannot be summarized: the stretch is cut before it, and
+    before this call. It is widened to whole tool calls with their results. The result
+    says what was compacted.
 
     By default (llm_summary true) another model summarizes the stretch into one
     message. With llm_summary false no model is called: only the tool outputs in the
@@ -681,10 +711,9 @@ async def compact_context(
     the gist of summarized.
 
     Summarize what you no longer need word for word: long tool outputs, file reads,
-    finished sub-tasks, abandoned attempts. What a stretch saves depends on how much
-    text it holds, not on how many messages it has: a few long tool results can
-    outweigh many short exchanges. A stretch that would save little is not worth a
-    call.
+    finished sub-tasks, abandoned attempts. What a stretch saves is the tokens it
+    holds, which the tags show, not how many messages it has. A stretch that would
+    save little is not worth a call.
 
     Args:
         first: Number of the first message of the stretch.
