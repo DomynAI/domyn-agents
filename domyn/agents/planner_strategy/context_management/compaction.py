@@ -374,12 +374,16 @@ def _is_summary_source(source: str | None) -> bool:
 
 
 def is_summary_message(message: LLMMessage) -> bool:
-    """Whether ``message`` is a summary standing in for earlier messages."""
+    """Whether ``message`` is a summary standing in for earlier messages. One without an
+    id has no source event: a real message starting with the marker is not one."""
     if _is_summary_source(message.source_event_id):
         return True
     content = message.content
     return (
-        message.role == "user" and isinstance(content, str) and content.startswith(SUMMARY_MARKER)
+        message.role == "user"
+        and message.source_event_id is None
+        and isinstance(content, str)
+        and content.startswith(SUMMARY_MARKER)
     )
 
 
@@ -815,7 +819,10 @@ class TokenBudgetSplitter(BaseModel):
         summary is no framing either: in the head, the next summary would leave it out."""
         size = 1 if messages and messages[0].role == "system" else 0
         for message in messages[size : size + policy.protect_first_n]:
-            if _is_summary(message) or estimator.estimate_messages([message]) > keep_recent_tokens:
+            if (
+                is_summary_message(message)
+                or estimator.estimate_messages([message]) > keep_recent_tokens
+            ):
                 break
             size += 1
         return size
@@ -1919,8 +1926,8 @@ class ConversationSummarizer(BaseModel):
         alone would replace what it never read.
         """
         rendered = [(message, self._render(message)) for message in messages]
-        summaries = [text for message, text in rendered if text and _is_summary(message)]
-        others = [text for message, text in rendered if text and not _is_summary(message)]
+        summaries = [text for message, text in rendered if text and is_summary_message(message)]
+        others = [text for message, text in rendered if text and not is_summary_message(message)]
         chars_left = self.max_transcript_chars
         blank_line = "\n\n"
         if tokens_left is not None and estimator is not None:
@@ -2001,7 +2008,7 @@ class ConversationSummarizer(BaseModel):
         if not body:
             return ""
         if len(body) > self.max_chars_per_message and not (
-            _is_request(message) or _is_summary(message)
+            _is_request(message) or is_summary_message(message)
         ):
             body = body[: self.max_chars_per_message] + " …(truncated)"
         who = message.name or message.role
@@ -2483,16 +2490,8 @@ def _last_requests(messages: list[LLMMessage], count: int) -> list[LLMMessage]:
 
 def _is_request(message: LLMMessage) -> bool:
     """A user message that asks something: not a tool result, not a summary."""
-    return message.role == "user" and not _is_tool_result(message) and not _is_summary(message)
-
-
-def _is_summary(message: LLMMessage) -> bool:
-    """The message a summary replaced older history with: ours have no source event, so a
-    real message starting with the marker is not one."""
     return (
-        message.source_event_id is None
-        and isinstance(message.content, str)
-        and message.content.startswith(SUMMARY_MARKER)
+        message.role == "user" and not _is_tool_result(message) and not is_summary_message(message)
     )
 
 
