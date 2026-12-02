@@ -183,7 +183,10 @@ class CompactionPolicy(BaseModel):
             "`None`, the default, leaves it to the window. A model with a window far "
             "larger than the context it works well in, or is cheap to send, compacts "
             "where this says. It applies only when the window is known: without one "
-            "nothing is compacted before a rejection, as before."
+            "nothing is compacted before a rejection, as before. Under a strategy that "
+            "lets the model compact (`agentic`), it is the size the model is asked to "
+            "keep the context under, and the automatic compaction waits for what the "
+            "window holds (`CompactionStrategy.caps_threshold`)."
         ),
     )
     keep_recent_tokens: int = Field(
@@ -545,6 +548,10 @@ class Budget(BaseModel):
     whose threshold is half the request whatever the reserve."""
     max_context_tokens: int | None = None
     """The most the threshold may be (``CompactionPolicy.max_context_tokens``)."""
+    target_tokens: int | None = None
+    """The size the model is asked to keep the request under, when the strategy lets it
+    compact and leaves ``CompactionPolicy.max_context_tokens`` out of the threshold
+    (``CompactionStrategy.caps_threshold``). Read by the usage line only."""
     estimator: Any
 
     @property
@@ -989,6 +996,12 @@ class CompactionStrategy(ABC, BaseModel):
     a compaction that will not happen — and the reader would plan their work
     around an imaginary threshold."""
 
+    caps_threshold: ClassVar[bool] = True
+    """Whether ``CompactionPolicy.max_context_tokens`` lowers the threshold this
+    strategy compacts at. ``AgenticCompaction`` says no: the model is asked to keep the
+    context under the cap and compacts it itself, so the automatic compaction, which
+    chooses nothing, waits until a request would not fit the window."""
+
     @abstractmethod
     async def compact(
         self,
@@ -1205,9 +1218,15 @@ class Compactor(BaseModel):
             threshold_floor_tokens=(
                 _threshold_floor(self.policy, agent, window, reserve) if window is not None else 0
             ),
-            max_context_tokens=self.policy.max_context_tokens,
+            max_context_tokens=self._threshold_cap,
+            target_tokens=None if self.strategy.caps_threshold else self.policy.max_context_tokens,
             estimator=self.estimator,
         )
+
+    @property
+    def _threshold_cap(self) -> int | None:
+        """``CompactionPolicy.max_context_tokens`` when it lowers the threshold."""
+        return self.policy.max_context_tokens if self.strategy.caps_threshold else None
 
     def observe(
         self,
@@ -2593,6 +2612,15 @@ USAGE_NOTICE = (
 )
 """What `AgenticCompaction` adds at the end of a request near the threshold."""
 
+TARGET_USAGE_NOTICE = (
+    "[Context usage, written automatically, not by the user: about {current:,} tokens "
+    "used, {share}% of the {target:,} to keep the context under. Call compact_context "
+    "on a stretch you no longer need word for word to stay under it. Past {threshold:,} "
+    "tokens the conversation is compacted automatically.]"
+)
+"""The same, when ``CompactionPolicy.max_context_tokens`` sets a size below the
+threshold for the model to keep the context under (``Budget.target_tokens``)."""
+
 
 class AgenticCompaction(CompactionStrategy):
     """The model chooses what to summarize, with ``compact_context``; at the threshold,
@@ -2601,7 +2629,10 @@ class AgenticCompaction(CompactionStrategy):
     Offers the tool (``model_tools``) and, once a request reaches
     ``usage_notice_share`` of the threshold, a line saying so at its end
     (``request_notice``), since the model has no other way to know how full its
-    context is. The summary is written by ``summarizer``, as the automatic path
+    context is. ``CompactionPolicy.max_context_tokens`` does not lower the threshold
+    here (``caps_threshold``): it is the size the line asks the model to keep the
+    context under, and ``fallback`` compacts only once a request would not fit the
+    window. The summary is written by ``summarizer``, as the automatic path
     writes it, the reasoning included: the model chooses the stretch but does not
     see the reasoning of the messages in it. The summaries it makes are recorded like
     any other and put back by ``Compactor.replay`` whatever the strategy, so changing
@@ -2660,13 +2691,27 @@ class AgenticCompaction(CompactionStrategy):
 
         return [COMPACT_CONTEXT]
 
+    caps_threshold: ClassVar[bool] = False
+
     def request_notice(self, plan: CompactionPlan) -> str | None:
-        """The usage line, from ``usage_notice_share`` of the threshold. None when a
-        compaction is about to run on this very request: it will say what it did."""
+        """The usage line, from ``usage_notice_share`` of the size to keep the context
+        under: ``Budget.target_tokens`` when it is below the threshold, else the
+        threshold. None when a compaction is about to run on this very request: it will
+        say what it did."""
         if plan.needed or plan.budget is None:
             return None
         threshold = plan.budget.threshold_tokens
+        target = plan.budget.target_tokens
         current = plan.budget.current_tokens
+        if target is not None and 0 < target < threshold:
+            if current < self.usage_notice_share * target:
+                return None
+            return TARGET_USAGE_NOTICE.format(
+                current=current,
+                target=target,
+                threshold=threshold,
+                share=round(100 * current / target),
+            )
         if threshold <= 0 or current < self.usage_notice_share * threshold:
             return None
         return USAGE_NOTICE.format(

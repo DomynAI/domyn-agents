@@ -785,11 +785,14 @@ class TestWhenTheToolIsOffered:
 # --- the usage line -----------------------------------------------------------
 
 
-def _plan(current: int, threshold: int = 10_000, needed: bool = False) -> CompactionPlan:
+def _plan(
+    current: int, threshold: int = 10_000, needed: bool = False, target: int | None = None
+) -> CompactionPlan:
     budget = Budget(
         context_window=threshold + 1_000,
         reserve_tokens=1_000,
         current_tokens=current,
+        target_tokens=target,
         estimator=HeuristicEstimator(),
     )
     return CompactionPlan(needed=needed, budget=budget)
@@ -827,6 +830,32 @@ class TestTheUsageLine:
         compactor = Compactor(strategy=AgenticCompaction())
 
         assert compactor.request_notice(_plan(9_000), []) is None
+
+    def test_with_a_target_it_counts_against_the_target(self) -> None:
+        compactor = Compactor(strategy=AgenticCompaction())
+
+        notice = compactor.request_notice(_plan(4_200, target=5_000), _OFFERED)
+
+        assert notice is not None
+        assert "about 4,200 tokens used, 84% of the 5,000 to keep the context under" in notice
+        assert "Past 10,000 tokens the conversation is compacted automatically" in notice
+        assert compactor.request_notice(_plan(3_900, target=5_000), _OFFERED) is None
+
+    def test_past_the_target_it_keeps_saying_so(self) -> None:
+        compactor = Compactor(strategy=AgenticCompaction())
+
+        notice = compactor.request_notice(_plan(7_000, target=5_000), _OFFERED)
+
+        assert notice is not None
+        assert "140% of the 5,000" in notice
+
+    def test_a_target_above_the_threshold_is_the_threshold(self) -> None:
+        compactor = Compactor(strategy=AgenticCompaction())
+
+        notice = compactor.request_notice(_plan(8_500, target=50_000), _OFFERED)
+
+        assert notice is not None
+        assert "8,500 of 10,000 tokens (85%)" in notice
 
     def test_not_under_another_strategy(self) -> None:
         assert Compactor().request_notice(_plan(9_000), _OFFERED) is None
