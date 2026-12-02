@@ -1,18 +1,27 @@
 """A turn started by a channel's AGENT_START (Telegram, Kafka…), which names no agent.
 
-Resumed after an approval, the model must read the task, its call and the call's result,
-in that order: the start used to be hidden from the history (its author is no agent),
-then read back after the result, and the runner failed on its missing action.
+The adapter gives it to the runner as the USER_INPUT it is. Resumed after an approval,
+the model must read the task, its call and the call's result, in that order: given as an
+AGENT_START, the start was hidden from the history, read back after the result, and the
+runner failed on its missing action.
 """
 
+import asyncio
 from collections.abc import AsyncGenerator
 from typing import Any
 
 import pytest
 
-from domyn.agents import Runner
+from domyn.agents.adapters import DomynAgentAdapter
+from domyn.agents.adapters.domyn_agent import _as_runner_input
 from domyn.agents.agents import Agent
-from domyn.agents.core import ApprovalType, BaseEvent, ExecutionEventType, Part
+from domyn.agents.core import (
+    AgentAction,
+    ApprovalType,
+    BaseEvent,
+    ExecutionEventType,
+    Part,
+)
 from domyn.agents.llm import BaseLLMProvider, LLMResponse
 from domyn.agents.planner_strategy import ToolUseWithThoughtPlannerStrategy
 from domyn.agents.tools import DelegateTool
@@ -51,6 +60,15 @@ class _BlockThenAnswer(BaseLLMProvider):
         yield await self.generate(messages, **kwargs)
 
 
+async def _until(events: list[BaseEvent], event_type: ExecutionEventType) -> BaseEvent:
+    for _ in range(200):
+        found = [e for e in events if e.event_type == event_type]
+        if found:
+            return found[-1]
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"no {event_type.value} emitted")
+
+
 @pytest.mark.asyncio
 async def test_a_resumed_turn_reads_its_task_before_the_result() -> None:
     llm = _BlockThenAnswer()
@@ -70,35 +88,50 @@ async def test_a_resumed_turn_reads_its_task_before_the_result() -> None:
         planner=ToolUseWithThoughtPlannerStrategy(),
         tools=[tool],
     )
-    runner = Runner()
+    adapter = DomynAgentAdapter(root=agent, application_name="t")
+    emitted: list[BaseEvent] = []
+
+    async def emit(event: BaseEvent) -> None:
+        emitted.append(event)
+
     start = BaseEvent(
         event_type=ExecutionEventType.AGENT_START,
         author="fraud.alerts",
         content=[Part(text='{"alert_id": "A-1"}')],
         conversation_id="A-1",
     )
-
-    request = None
-    async for event in runner.run(
-        application_name="t", user_id="u", conversation_id="A-1", root=agent, user_input=start
-    ):
-        if event.event_type == ExecutionEventType.TOOL_NEEDS_FEEDBACK:
-            request = event
-    assert request is not None
+    await adapter.invoke(start, emit, emit)
+    request = await _until(emitted, ExecutionEventType.TOOL_NEEDS_FEEDBACK)
 
     answer = BaseEvent(
         event_type=ExecutionEventType.TOOL_FEEDBACK,
         author="analyst",
+        conversation_id="A-1",
         action=request.action.model_copy(update={"approve": True}),
     )
-    events = [
-        event
-        async for event in runner.run(
-            application_name="t", user_id="u", conversation_id="A-1", root=agent, user_input=answer
-        )
-    ]
+    await adapter.invoke(answer, emit, emit)
+    await _until(emitted, ExecutionEventType.RESPONSE)
+    await adapter.close()
 
-    assert not [e for e in events if e.event_type == ExecutionEventType.ERROR_OCCURRED]
+    assert not [e for e in emitted if e.event_type == ExecutionEventType.ERROR_OCCURRED]
     resumed = [m for m in llm.requests[-1] if m.role != "system"]
     assert [m.role for m in resumed] == ["user", "assistant", "tool"]
     assert "A-1" in resumed[0].content
+
+
+def test_only_a_start_that_names_no_agent_becomes_a_user_input() -> None:
+    from_a_channel = BaseEvent(
+        event_type=ExecutionEventType.AGENT_START, author="user", content=[Part(text="hi")]
+    )
+    as_input = _as_runner_input(from_a_channel)
+    assert as_input.event_type == ExecutionEventType.USER_INPUT
+    assert as_input.event_id == from_a_channel.event_id
+    assert as_input.content == from_a_channel.content
+
+    # The relay's AGENT_START is a DelegateAgent call: it is the turn's start as it is.
+    from_the_relay = BaseEvent(
+        event_type=ExecutionEventType.AGENT_START,
+        author="Caller",
+        action=AgentAction(name="Analyst", parameters={"task": "hi"}, thought=""),
+    )
+    assert _as_runner_input(from_the_relay) is from_the_relay
