@@ -31,7 +31,6 @@ from domyn.agents.llm.context_window import deployment_key, remember_stated_wind
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_management.budget import (
     CONTEXT_USAGE_METADATA_KEY,
-    ContextUsage,
     HeuristicEstimator,
     TokenEstimator,
     measure,
@@ -1797,52 +1796,6 @@ class Compactor(BaseModel):
                 Part(text=f"an earlier message ({sizes} tokens) does not fit the window: left out")
             ],
             metadata={"changed": True, "excluded": dict(excluded)},
-        )
-
-    def refuse_over_window(
-        self,
-        conversation: list[LLMMessage],
-        usage_metadata: dict[str, Any],
-        state: dict[str, Any] | None,
-        key: str,
-        author: str,
-        own_requests: set[str] | None = None,
-    ) -> BaseEvent | None:
-        """The event when the compacted request is still over twice the window, else
-        ``None``. The last message is left out when it is a request and the rest is under
-        that without it: the turn ends when it is the current request (``own_requests``, see
-        ``current_request_id``), or goes on without it."""
-        raw = (usage_metadata or {}).get(CONTEXT_USAGE_METADATA_KEY)
-        if not self.active or not isinstance(raw, dict):
-            return None
-        usage = ContextUsage.model_validate(raw)
-        window = usage.context_window
-        limit = _beyond_estimate_error(window)
-        total = usage.total_tokens
-        if window is None or limit is None or total <= limit:
-            return None
-        last = conversation[-1] if conversation else None
-        if last is not None and last.source_event_id and _is_request(last):
-            tokens = int(self.estimator.estimate_messages([last]))
-            if total - tokens <= limit:
-                excluded = {last.source_event_id: tokens}
-                self.exclude(conversation, excluded, state, key)
-                # A sub-agent's report, say: the request goes without it.
-                if last.source_event_id != current_request_id(conversation, own_requests):
-                    return self.exclusion_event(excluded, author)
-                return self.refusal(
-                    REQUEST_TOO_LONG,
-                    "The request does not fit in what is left of the model's context window: "
-                    f"with it the conversation is about {total:,} tokens of {window:,}. It was "
-                    "not sent, and is left out of this conversation. A shorter one can be "
-                    "sent, or a new conversation started.",
-                    author,
-                )
-        return self.refusal(
-            CONVERSATION_TOO_LONG,
-            f"The conversation no longer fits the model's context window (about {total:,} "
-            f"tokens of {window:,}) and cannot be shortened further. Start a new conversation.",
-            author,
         )
 
 

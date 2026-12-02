@@ -552,7 +552,6 @@ class TestAMessageLargerThanTheWindow:
     def _repl(
         *script: str,
         window: int = 20_000,
-        prune_only: bool = False,
         config: dict[str, Any] | None = None,
     ) -> tuple[Any, io.StringIO, Any, list[Any]]:
         from tests.cli.test_repl_session import ScriptedProvider, _repl
@@ -566,8 +565,6 @@ class TestAMessageLargerThanTheWindow:
 
         repl, buffer = _repl(*script, config=config)
         repl._agent.llm_provider = Recording(name="main", context_window=window, seen=[])
-        if prune_only:
-            repl._agent.planner.compactor = Compactor(strategy=PruneOnlyCompaction())
         usages: list[Any] = []
         record = repl._record_usage
 
@@ -602,18 +599,6 @@ class TestAMessageLargerThanTheWindow:
         assert len(provider.seen) == 1
         assert "not sent" not in buffer.getvalue()
         assert "Hello from the agent." in buffer.getvalue()
-
-    @pytest.mark.asyncio
-    async def test_no_request_over_twice_the_window_goes_out(self) -> None:
-        """Over twice the window no error of the estimate makes it fit."""
-        repl, buffer, provider, usages = self._repl(
-            self.HALF, self.HALF, "ciao", window=12_000, prune_only=True
-        )
-        await repl.run()
-
-        assert len(provider.seen) == 2, "the second paste does not fit what is left"
-        assert "does not fit in what is left" in buffer.getvalue()
-        assert usages and all(u.total_tokens <= 2 * u.context_window for u in usages)
 
     @pytest.mark.asyncio
     async def test_an_older_paste_is_summarized_so_the_next_one_fits(self) -> None:

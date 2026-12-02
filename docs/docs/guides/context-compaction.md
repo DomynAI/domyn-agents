@@ -45,7 +45,7 @@ The conversation itself is never rewritten: every event stays in the history. Wh
 
 No phase shortens a message from the user. One estimated over twice the window on its own, with the system prompt, the tool definitions and the turn's skills and memories, such as a large pasted document, is refused before anything is sent: the turn ends with an `error_occurred` event whose `error_code` is `RequestTooLong`, and the message is left out of the conversation, as a message the provider rejects is (below). Twice the window, because the estimate can count prose at up to about twice its real tokens: a message estimated between the two is sent, and if the provider rejects it, it is left out then.
 
-The same happens when, once compacted, the whole request is still estimated over twice the window: the user's message is left out when the conversation is not without it. Otherwise the turn ends with `ConversationTooLong`, and the conversation has to start again. A message from earlier in the conversation that no longer fits, after the window got smaller, is left out too, and the turn goes on. When the system prompt, tool definitions, skills and memories are over the window by themselves, no message is to blame and none is left out.
+A message from earlier in the conversation over twice the window, after the window got smaller, and a sub-agent's report over it are left out too, and the turn goes on. When the system prompt, tool definitions, skills and memories are over the window by themselves, no message is to blame and none is left out.
 
 All of this needs a known window, declared or reported, and an acting strategy: with `noop` or with compaction disabled, nothing is refused before the provider answers.
 

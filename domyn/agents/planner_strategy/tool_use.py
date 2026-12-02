@@ -800,21 +800,6 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
             usage_metadata = self.compactor.usage_metadata(
                 messages, tool_defs, agent, interaction_context.state, turn_context, key=record
             )
-            refusal = self.compactor.refuse_over_window(
-                conversation,
-                usage_metadata,
-                interaction_context.state,
-                record,
-                agent.name,
-                _own_request_ids(interaction_context, agent.name),
-            )
-            if refusal is not None:
-                yield refusal
-                if refusal.event_type == ExecutionEventType.ERROR_OCCURRED:
-                    break
-                # Without the report: the same step again.
-                iteration -= 1
-                continue
 
             # ── LLM invocation ────────────────────────────────────────────────
             response: LLMResponse | None = None

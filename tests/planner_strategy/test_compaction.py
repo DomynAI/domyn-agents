@@ -1163,8 +1163,6 @@ class TestAMessageNoWindowHolds:
         messages = self._pasted(16_500)
         agent = _Agent(5_000)
         assert compactor.oversized_requests(messages, agent) == {}
-        metadata = compactor.usage_metadata(messages, None, agent, {})
-        assert compactor.refuse_over_window(messages, metadata, {}, "A", "A") is None
 
     def test_against_a_window_a_rejection_stated_the_estimate_is_enough(self) -> None:
         found = _active().oversized_requests(self._pasted(16_500), _Agent(None), window=5_000)
@@ -1305,49 +1303,6 @@ class TestAMessageNoWindowHolds:
         )
 
         assert event.error_code == "ConversationTooLong"
-
-    def test_the_request_that_does_not_fit_what_is_left_is_left_out(self) -> None:
-        compactor = _active()
-        state: dict[str, Any] = {}
-        messages = self._pasted(9_000)
-        window = compactor.tokens_after(messages) // 2 - 100
-        metadata = compactor.usage_metadata(messages, None, _Agent(window), state)
-
-        event = compactor.refuse_over_window(messages, metadata, state, "A", "A")
-
-        assert event is not None and event.error_code == "RequestTooLong"
-        assert "not sent" in str(compactor.replay(messages, state, "A")[-1].content)
-
-    def test_a_conversation_over_the_window_without_its_request_is_refused_whole(self) -> None:
-        compactor = _active()
-        state: dict[str, Any] = {}
-        messages = [*self._pasted(9_000), _msg("assistant", "ok"), _msg("user", "and?")]
-        metadata = compactor.usage_metadata(messages, None, _Agent(1_000), state)
-
-        event = compactor.refuse_over_window(messages, metadata, state, "A", "A")
-
-        assert event is not None and event.error_code == "ConversationTooLong"
-        assert compactor.replay(messages, state, "A") == messages, "nothing is left out"
-
-    def test_a_report_that_does_not_fit_what_is_left_is_left_out_and_the_turn_goes_on(
-        self,
-    ) -> None:
-        compactor = _active()
-        state: dict[str, Any] = {}
-        messages = self._reported(9_000)
-        window = compactor.tokens_after(messages) // 2 - 100
-        metadata = compactor.usage_metadata(messages, None, _Agent(window), state)
-
-        event = compactor.refuse_over_window(messages, metadata, state, "A", "A", {"task"})
-
-        assert event is not None and event.event_type == ExecutionEventType.CONTEXT_COMPACTED
-        assert list(read_record(state, "A").excluded) == ["report"]
-
-    def test_a_request_under_the_window_goes_out(self) -> None:
-        compactor = _active()
-        messages = self._pasted(300)
-        metadata = compactor.usage_metadata(messages, None, _Agent(100_000), {})
-        assert compactor.refuse_over_window(messages, metadata, {}, "A", "A") is None
 
 
 class TestALargeOlderRequestCanBeSummarized:
@@ -1498,7 +1453,7 @@ class TestASubAgentsReportTooLong:
     @pytest.mark.parametrize(
         "window",
         # Unknown, a rejection tells; known, it is left out before sending.
-        [None, 5_000],
+        [None, 3_000],
         ids=["rejected", "before sending"],
     )
     @pytest.mark.parametrize("planner", ["tool_use", "tool_use_thought"])
@@ -1511,8 +1466,7 @@ class TestASubAgentsReportTooLong:
             seen=[],
             context_window=window,
         )
-        # Before sending, with the rest over twice the window but the report alone not.
-        question = "what do the logs say?" + (" x" * 4_500 if window else "")
+        question = "what do the logs say?"
         reader = _scripted("Reader", _Script(replies=["log " * 6_000], seen=[]), planner)
         root = _scripted("Main", main, planner, [reader])
 
@@ -1522,6 +1476,9 @@ class TestASubAgentsReportTooLong:
         answers = [e for e in events if e.event_type == ExecutionEventType.RESPONSE]
         assert answers and answers[-1].author == "Main"
         assert "what do the logs say?" in " ".join(str(m.content) for m in main.seen[-1])
+        if window:
+            # About 8k tokens, over twice the window: never sent.
+            assert len(main.seen) == 2
 
     @pytest.mark.parametrize("planner", ["tool_use", "tool_use_thought"])
     @pytest.mark.asyncio
