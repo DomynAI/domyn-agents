@@ -29,6 +29,7 @@ from domyn.agents.core import METADATA_TOOL_BATCH, BaseEvent, ExecutionEventType
 from domyn.agents.llm.base import (
     LLMMessage,
     TokenUsage,
+    LLMToolCall,
     context_limit_from_error,
     reported_prompt_tokens,
 )
@@ -2186,6 +2187,15 @@ class ConversationSummarizer(BaseModel):
             "history the next summary has to keep."
         ),
     )
+    max_chars_per_call: int = Field(
+        default=500,
+        gt=0,
+        description=(
+            "Cap on the arguments of each tool call fed to the summarizer, so the "
+            "paths, commands and values a call names reach the summary while a "
+            "long one (a file's whole content) does not fill the message's cap."
+        ),
+    )
     max_transcript_chars: int = Field(
         default=120_000,
         gt=0,
@@ -2327,7 +2337,7 @@ class ConversationSummarizer(BaseModel):
         reads = self.reasoning is not SummaryReasoning.IGNORE
         reasoning = (message.reasoning_content or "").strip() if reads else ""
         if message.tool_calls:
-            names = ", ".join(call.function.name for call in message.tool_calls)
+            names = ", ".join(self._render_call(call) for call in message.tool_calls)
             # The short thoughts are never a message's text: they are only in each
             # call's `reasoning` argument, and without them a call reaches the
             # summary with no reason behind it. They are read when the message
@@ -2356,6 +2366,21 @@ class ConversationSummarizer(BaseModel):
             body = body[: self.max_chars_per_message] + " …(truncated)"
         who = message.name or message.role
         return f"{who}: {body}"
+
+    def _render_call(self, call: LLMToolCall) -> str:
+        """``name(arguments)``, the arguments as the model wrote them but for its
+        short thought, which `_render` reads on its own, cut at `max_chars_per_call`."""
+        raw = call.function.arguments or ""
+        try:
+            arguments = json.loads(raw or "{}")
+        except json.JSONDecodeError:
+            arguments = None
+        if isinstance(arguments, dict):
+            arguments.pop("reasoning", None)
+            raw = json.dumps(arguments, ensure_ascii=False) if arguments else ""
+        if len(raw) > self.max_chars_per_call:
+            raw = raw[: self.max_chars_per_call] + " …(truncated)"
+        return f"{call.function.name}({raw})"
 
 
 class TwoPhaseCompaction(CompactionStrategy):

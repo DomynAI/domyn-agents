@@ -10,6 +10,7 @@ message's content: it is already the call's own ``reasoning`` argument.
 
 # No `from __future__ import annotations`: builds real agents.
 import json
+import re
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
@@ -58,6 +59,10 @@ REASONING = "The user wants both files listed; I will look at a and b at once."
 def look(path: str) -> str:
     """Look at a path."""
     return f"contents of {path}"
+
+
+# The two calls of `_calls()` as the summarizer reads them: arguments without the thought.
+LOOKS = 'look({"path": "a"}), look({"path": "b"})'
 
 
 def _call(i: int, path: str, thought: str) -> LLMToolCall:
@@ -474,7 +479,7 @@ class TestTheSummarizer:
         )
 
         transcript = provider.requests[0][-1].content or ""
-        assert "assistant: look at a\nlook at b (calls: look, look)" in transcript
+        assert f"assistant: look at a\nlook at b (calls: {LOOKS})" in transcript
         assert REASONING not in transcript
 
     @pytest.mark.parametrize("sent", [True, False])
@@ -492,7 +497,7 @@ class TestTheSummarizer:
         )
 
         transcript = summarizer.requests[0][-1].content or ""
-        assert transcript.endswith("assistant: look at a\nlook at b (calls: look, look)")
+        assert transcript.endswith(f"assistant: look at a\nlook at b (calls: {LOOKS})")
 
 
 class TestTheSummarizerReadingTheReasoning:
@@ -512,7 +517,7 @@ class TestTheSummarizerReadingTheReasoning:
         )
 
         transcript = provider.requests[0][-1].content or ""
-        assert transcript.endswith(f"assistant: (calls: look, look)\n(reasoning: {REASONING})")
+        assert transcript.endswith(f"assistant: (calls: {LOOKS})\n(reasoning: {REASONING})")
         assert "look at a\nlook at b" not in transcript
 
     @pytest.mark.asyncio
@@ -524,7 +529,44 @@ class TestTheSummarizerReadingTheReasoning:
             [calls], llm_provider=provider
         )
 
-        assert (provider.requests[0][-1].content or "").endswith("look at a (calls: look)")
+        assert (provider.requests[0][-1].content or "").endswith(
+            'look at a (calls: look({"path": "a"}))'
+        )
+
+    @pytest.mark.asyncio
+    async def test_long_arguments_are_cut_and_marked(self) -> None:
+        provider = _Script(replies=[_answer("summary")])
+        write = LLMToolCall(
+            id="w",
+            type="function",
+            function=ToolCallFunction(
+                name="write_file",
+                arguments=json.dumps({"path": "notes.md", "content": "x" * 2_000}),
+            ),
+        )
+
+        await ConversationSummarizer(reasoning=SummaryReasoning.READ).summarize(
+            [LLMMessage(role="assistant", tool_calls=[write])], llm_provider=provider
+        )
+
+        transcript = provider.requests[0][-1].content or ""
+        (arguments,) = re.findall(r"write_file\((.*) …\(truncated\)\)", transcript)
+        assert arguments.startswith('{"path": "notes.md", "content": "xxx')
+        assert len(arguments) == 500
+
+    @pytest.mark.asyncio
+    async def test_arguments_that_are_not_json_are_shown_as_written(self) -> None:
+        provider = _Script(replies=[_answer("summary")])
+        call = LLMToolCall(
+            id="r", type="function", function=ToolCallFunction(name="run", arguments="ls -la")
+        )
+
+        await ConversationSummarizer(reasoning=SummaryReasoning.READ).summarize(
+            [LLMMessage(role="assistant", content="listing", tool_calls=[call])],
+            llm_provider=provider,
+        )
+
+        assert (provider.requests[0][-1].content or "").endswith("listing (calls: run(ls -la))")
 
     @pytest.mark.asyncio
     async def test_a_cut_takes_the_reasoning_before_the_text(self) -> None:
