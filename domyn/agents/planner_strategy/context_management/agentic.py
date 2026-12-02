@@ -596,28 +596,26 @@ async def compact_context(
     focus: str = "",
     context_compaction: ContextCompaction | None = None,
 ) -> str:
-    """Summarize a stretch of this conversation you no longer need word for word, to free context.
+    """Replace a long stretch of this conversation with a summary, to keep context compact.
 
-    Name the stretch by the numbers of its first and its last message, both part of
-    it. Count the messages of this conversation from 1, starting with the first one
-    after the system prompt: every user message, every message of yours (one with
-    several tool calls counts once) and every tool result (one per call), in order.
-    Count them as they are in this request, every time: never reuse a number from an
-    earlier call or its result. The stretch is widened to whole tool calls with their
-    results. A separate model writes the summary, which takes the stretch's place from
-    your next step on as one message: the original messages are no longer shown, and
-    every message after it has a lower number than before. The user's latest request
-    is never summarized: a stretch over it, or past this call, is cut to what can be,
-    and the result says what was left out.
-    Use it on stretches whose details you have already used: long tool outputs, finished sub-tasks, abandoned attempts.
-    Never use it on a short stretch, such as a few short messages: its
-    summary is barely shorter than the text and saves almost nothing. Prefer one call
-    on a long stretch to several on short ones.
+    Number the messages from 1, starting after the system prompt: each user message,
+    each of your messages (several tool calls in one count once) and each tool result.
+    The numbers always refer to the messages as you see them now. A summary is one
+    message, so the numbers after it change: those in the results of earlier calls
+    may name messages that are no longer there, already summarized. Count again
+    every time.
+
+    The stretch is widened to whole tool calls with their results, and cut before the
+    user's latest request and this call. The result says what was summarized.
+
+    Summarize only long stretches, a dozen messages or more, whose details you no
+    longer need: long tool outputs, finished sub-tasks, abandoned attempts. A shorter
+    one saves little. Prefer one long stretch to several short ones.
 
     Args:
         first: Number of the first message of the stretch.
         last: Number of the last message of the stretch.
-        focus: What the summary must keep, if anything in particular: names, paths, values or decisions you will still need.
+        focus: Optional, short: the specific facts the summary must keep, such as results, values or decisions you will still need. Not a to-do list, a plan or next steps.
     """
     if context_compaction is None:
         raise CompactionRefusedError("This agent cannot compact its context.")
