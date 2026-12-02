@@ -52,6 +52,7 @@ from domyn.agents.interfaces.cli import (
     grants,
     memory_view,
     processes_view,
+    update_check,
 )
 from domyn.agents.interfaces.cli.approval import (
     begin_approval,
@@ -108,11 +109,12 @@ from domyn.agents.planner_strategy.context_management.budget import (
 from domyn.agents.runner import PushResult, Runner
 from domyn.agents.skills import LocalDirSkillSource, SkillNotFoundError, SkillsRuntime
 from domyn.agents.skills.integration import attach_skills
-from domyn.agents.tools.builtin.backends.docker import DockerBackend
+from domyn.agents.tools.builtin.backends import is_docker_backend
 from domyn.agents.tools.builtin.session import attachments_dir, default_state_dir, state_base
 
 if TYPE_CHECKING:
     from domyn.agents.conversation_manager import ConversationInfo
+    from domyn.agents.tools.builtin.backends import DockerBackend
 
 _T = TypeVar("_T")
 
@@ -1250,6 +1252,15 @@ class Repl:
             context_view.render(self._console, self._theme, self._state.last_usage)
         elif name == "/model":
             await self._change_model()
+        elif name == "/update-check":
+            choice = argument.strip().lower()
+            if choice in ("on", "off"):
+                update_check.set_enabled(choice == "on")
+            elif choice:
+                self._say("Usage: /update-check [on|off]")
+                return True
+            state = "on" if update_check.is_enabled() else "off"
+            self._say(f"Update check {state}. `/update-check on|off` to change it.")
         elif name == "/skills-autodiscover":
             await self._set_autodiscovery(argument)
         elif name == "/export":
@@ -2077,14 +2088,14 @@ class Repl:
             if browser is not None:
                 browser.on_notice = self._say
             backend = getattr(built, "backend", None)
-            if isinstance(backend, DockerBackend):
+            if is_docker_backend(backend):
                 backend.on_notice = self._say
 
     def _docker(self) -> DockerBackend | None:
         """The command backend, when it is or may become a container (not
         this machine): an ``auto`` one decides when it is first prepared."""
         backend = self._backend()
-        return backend if isinstance(backend, DockerBackend) else None
+        return backend if is_docker_backend(backend) else None
 
     async def _prepare_backend(self) -> None:
         """Get the backend ready before the first prompt, saying what it is doing.

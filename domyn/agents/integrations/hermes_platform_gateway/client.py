@@ -186,7 +186,7 @@ def fetch_approval_mode(settings: PlatformSettings, config_id: str) -> str | Non
 
     A missing flag resolves to ``"manual"``, mirroring the platform's own default, so a
     missing setting can never silently bypass approvals. Returns ``None`` only when the
-    response isn't a usable configuration, so a malformed/empty fetch leaves the pod's
+    response isn't a usable configuration, so a malformed/empty fetch leaves the process's
     current mode untouched instead of clobbering it.
     """
     logger.debug("platform-gateway: fetching configuration %s", config_id)
@@ -197,10 +197,10 @@ def fetch_approval_mode(settings: PlatformSettings, config_id: str) -> str | Non
 
 
 def apply_approval_mode(mode: str) -> None:
-    """Persist ``approvals.mode`` to the pod's config, read live on the next check.
+    """Persist ``approvals.mode`` to the process's config, read live on the next check.
 
     Written via ``load_config``/``save_config`` (not ``set_config_value``, which
-    ``sys.exit``s on a managed key — that would kill the pod). Managed installs
+    ``sys.exit``s on a managed key — that would kill the process). Managed installs
     and admin-pinned keys are guarded explicitly and skipped with a warning.
     """
     if is_managed() or managed_scope.is_key_managed("approvals.mode"):
@@ -221,24 +221,24 @@ def apply_approval_mode(mode: str) -> None:
 
 
 class ConfigSyncer:
-    """Reconciles the pod's approval mode against a platform configuration.
+    """Reconciles the process's approval mode against a platform configuration.
 
-    One instance per pod, shared by the boot sync (at plugin register) and the
+    One instance per process, shared by the boot sync (at plugin register) and the
     per-turn sync (every AGENT_START). Owns the edge-trigger memo so those two
     callers can't double-write ``config.yaml``.
 
     ``config_id`` is resolved per call: the id carried by the turn wins, falling
-    back to the pod's spawn-time ``DOMYN_CONFIGURATION_ID``. That is what lets a
-    freshly-activated configuration (a NEW uid, never seen by this pod) take
+    back to the process's start-time ``DOMYN_CONFIGURATION_ID``. That is what lets a
+    freshly-activated configuration (a NEW uid, never seen by this process) take
     effect without a restart.
 
     Thread-safety: the whole fetch → compare → apply sequence runs under a lock.
     Concurrent AGENT_STARTs (the gateway multiplexes conversations) would
     otherwise race both the memo and the read-modify-write of ``config.yaml``.
 
-    Note: the ``approvals.mode`` write is pod-GLOBAL while ``config_id`` is
-    per-turn. Harmless under one-pod-per-conversation; two conversations in one
-    pod with opposing toggles would flip each other's setting.
+    Note: the ``approvals.mode`` write is process-wide while ``config_id`` is
+    per-turn. Harmless under one process per conversation; two conversations in one
+    process with opposing toggles would flip each other's setting.
     """
 
     def __init__(
@@ -292,7 +292,7 @@ class ConfigSyncer:
 
         Fails open: on timeout or error the caller proceeds with whatever mode is
         currently on disk. A config-endpoint blip must never wedge a turn — and
-        the safe default (flag absent ⇒ ``manual``) means a pod that has never
+        the safe default (flag absent ⇒ ``manual``) means a process that has never
         reached the platform errs toward REQUIRING approvals.
         """
         loop = asyncio.get_running_loop()

@@ -10,6 +10,7 @@ from fastmcp.exceptions import ClientError, ToolError, ValidationError
 from mcp.types import TextContent, Tool
 
 from domyn.agents.core import ApprovalType, VisibilityScope
+from domyn.agents.core.user_agent import user_agent
 from domyn.agents.hooks import HookResult
 from domyn.agents.tools import MCPTool, StreamableToolResult
 from domyn.agents.tools.base import (
@@ -397,14 +398,14 @@ async def test_mcp_tool_initialize_uses_streamable_http_transport():
 
     mock_transport_cls.assert_called_once_with(
         url="https://api.example.com/mcp",
-        headers={"Authorization": "Bearer token"},
+        headers={"Authorization": "Bearer token", "User-Agent": user_agent()},
         auth=None,
     )
 
 
 @pytest.mark.asyncio
 async def test_mcp_tool_initialize_streamable_http_transport_no_headers():
-    """initialize() passes headers=None to StreamableHttpTransport when no headers set."""
+    """initialize() passes only the User-Agent to StreamableHttpTransport when no headers set."""
     tool = MCPTool(
         tool_name="no_headers_tool",
         server_url="https://api.example.com/mcp",
@@ -422,7 +423,7 @@ async def test_mcp_tool_initialize_streamable_http_transport_no_headers():
 
     mock_transport_cls.assert_called_once_with(
         url="https://api.example.com/mcp",
-        headers=None,
+        headers={"User-Agent": user_agent()},
         auth=None,
     )
 

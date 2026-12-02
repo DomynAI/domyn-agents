@@ -16,8 +16,8 @@ from domyn.agents.tools.builtin.backends.docker.cli import (
     retry_once,
 )
 from domyn.agents.tools.builtin.backends.docker.network import EgressNetwork
-from domyn.agents.tools.builtin.backends.docker.options import DockerBackendOptions
 from domyn.agents.tools.builtin.backends.docker.scope import FINGERPRINT_LABEL, BackendScope
+from domyn.agents.tools.builtin.backends.options import DockerBackendOptions
 from domyn.agents.tools.builtin.session import PROJECT_DIR_VAR
 
 CONTAINER_HOME = "/tmp/domyn-home"
@@ -157,9 +157,11 @@ class ContainerLauncher:
                 NPM_CONFIG_PREFIX=NPM_PREFIX,
                 PIP_DISABLE_PIP_VERSION_CHECK="1",
                 PYTHONDONTWRITEBYTECODE="1",
-                # What a skill or the agent reads to know where it is running: not on the
-                # machine a config can be edited on (see ``mounts``).
+                # A label for the agent and the `domyn-cli` skill: they run in our
+                # container, not on the machine a config can be edited on (see ``mounts``).
                 DOMYN_BACKEND="docker",
+                # A `domyn` run in here has only this container's shell: no Docker inside.
+                DOMYN_ALLOWED_BACKENDS='["local"]',
                 **({PROJECT_DIR_VAR: str(self._project_dir)} if self._project_dir else {}),
             ),
             *_as_host_user(),

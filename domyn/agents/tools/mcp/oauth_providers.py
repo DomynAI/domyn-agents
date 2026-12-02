@@ -77,6 +77,7 @@ from mcp.shared.auth import OAuthMetadata, OAuthToken, ProtectedResourceMetadata
 from pydantic import BaseModel, Field
 from pydantic import ValidationError as PydanticValidationError
 
+from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.logger import get_logger
 
 DEFAULT_OAUTH_PROVIDER_NAME = "__default__"
@@ -206,7 +207,7 @@ async def _discover_oauth_metadata(
     try:
         # httpx2, not httpx: the requests below are built by the SDK, which
         # moved to httpx2 with mcp 2.
-        async with httpx2.AsyncClient() as client:
+        async with httpx2.AsyncClient(headers=with_user_agent()) as client:
             for url in build_oauth_authorization_server_metadata_discovery_urls(None, server_url):
                 response = await client.send(create_oauth_metadata_request(url))
                 ok, metadata = await handle_auth_metadata_response(response)

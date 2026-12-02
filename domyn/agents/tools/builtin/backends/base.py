@@ -59,6 +59,35 @@ class BackendUnavailableError(RuntimeError):
         self.fix = fix
 
 
+def _disabled(name: str) -> str | None:
+    """Why the built-in backend ``name`` (``local``, ``docker``) cannot be used here, or
+    ``None``. Imported here, not with this module: the CLI imports the backends before it
+    loads ``.env``, which may set the variable. Looked up on each call, so that a test
+    replacing the settings is seen."""
+    from domyn.agents import settings as host
+
+    backends = host.settings.allowed_backends
+    if name in backends:
+        return None
+    return (
+        f"the '{name}' command backend is not available in this process "
+        f"(DOMYN_ALLOWED_BACKENDS: {sorted(backends)})"
+    )
+
+
+def refuse_if_disabled(name: str) -> None:
+    """Raise ``BackendUnavailableError`` when this process does not have the backend."""
+    if reason := _disabled(name):
+        raise BackendUnavailableError(f"{reason}.")
+
+
+def refuse_import_unless_allowed(name: str) -> None:
+    """Raise ``ImportError`` when this process does not have the backend: called at the
+    top of a backend's module, so its code is never loaded, whoever imports it."""
+    if reason := _disabled(name):
+        raise ImportError(reason)
+
+
 @dataclass(frozen=True)
 class ToolHost:
     """Where and how a tool body runs when it is not in this process."""
@@ -144,6 +173,12 @@ class CommandBackend(ABC):
         ``None``, the default, is right for a backend that runs commands on this machine,
         and for any written outside the package: it needs nothing more than ``run``."""
         return None
+
+    async def explain_failure(self, since: float) -> str:
+        """What the backend knows about why a command run since ``since`` failed, to be
+        appended to its result (the Docker backend names the hosts its proxy refused), or
+        ``""``. Here so the shell tool asks any backend without knowing which it is."""
+        return ""
 
     # Not abstract, and empty on purpose: a backend with nothing to set up —
     # the local one — should not have to write two empty methods to say so.

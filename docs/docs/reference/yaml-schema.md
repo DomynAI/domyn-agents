@@ -95,7 +95,8 @@ An entry whose `type` is unknown, or that cannot be built from its keys, is skip
 |---|---|---|---|
 | `name` | `str` | required | Name agents refer to in `tool_bundles`. |
 | `bundles` | list of `files` \| `shell` \| `browser` | `[files, shell]` | Which tools: `files` (`read_file`, `list_dir`, `glob_files`, `grep`, `write_file`, `append_file`, `edit_file`, and `read_image` for an agent whose provider has `vision: true`), `shell` (`run_command`, `check_command`, `list_commands`, `stop_command`). |
-| `workspace` | `str` | the current directory | The directory the tools can reach. |
+| `workspace` | `str` | the current directory | The directory the tools can reach, where commands run and relative paths start. |
+| `extra_roots` | list of `str` | `[]` | Further directories the file tools can reach. Commands still start in `workspace`. With `backend: docker` (or `auto`) they are mounted read-write, so `/` or a folder above your home folder is refused there. |
 | `backend` | `auto` \| `docker` \| `local` | `auto` | Where the tools (commands, files, browser) run. `auto`: in a Docker container when Docker is running and its image can be pulled, else on this machine with a warning. `docker`: always in a container, and the session does not start without Docker. `local`: on this machine. See [Files, commands and approvals](../cli/tools-and-approvals.md#running-the-tools-in-a-docker-container). |
 | `docker` | mapping | defaults | Options of the Docker backend: `image` (default `auto`: the image of this release from `ghcr.io/domynai/domyn-docker-backend`), `allowed_network` (`public`, `none`, or a list of hosts), `memory`, `cpus`, `pids_limit`, `docker_binary`. Ignored when `backend: local`. |
 | `isolate_environment` | `bool` | `true` | Commands see only a fixed set of environment variables (`PATH`, `HOME`, …), plus `allowed_env`. |

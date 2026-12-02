@@ -34,7 +34,7 @@ should not start doing that because a config entry left its list empty.
 import os
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 from pydantic import Field as PydanticField
@@ -45,10 +45,7 @@ from domyn.agents.tools.builtin.backends import (
     BackendUnavailableError,
     CommandBackend,
     CommandResult,
-    DockerBackend,
     DockerBackendOptions,
-    GitBashBackend,
-    LocalBackend,
     build_backend,
 )
 from domyn.agents.tools.builtin.browser import browser_tools
@@ -57,6 +54,22 @@ from domyn.agents.tools.builtin.files import file_tools
 from domyn.agents.tools.builtin.images import image_tools
 from domyn.agents.tools.builtin.shell import run_command_tool, shell_tools
 from domyn.agents.tools.builtin.workspace import Workspace, WorkspaceError, is_ignored
+
+if TYPE_CHECKING:  # the names in `__all__` below, for linters and type checkers
+    from domyn.agents.tools.builtin.backends import DockerBackend, GitBashBackend, LocalBackend
+
+# Imported on first use, never with this package: a backend the host disables
+# (`DOMYN_ALLOWED_BACKENDS`) cannot be imported, and the tools must still load.
+_LAZY_BACKENDS = ("DockerBackend", "GitBashBackend", "LocalBackend")
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_BACKENDS:
+        from domyn.agents.tools.builtin import backends
+
+        return getattr(backends, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # Bundle name -> what it contains. Kept small and coarse on purpose.
 BUNDLES: tuple[str, ...] = ("files", "shell", "browser")
@@ -230,6 +243,11 @@ class BuiltinBundleConfig(BaseModel):
     name: str
     bundles: list[str] = PydanticField(default_factory=lambda: list(DEFAULT_BUNDLES))
     workspace: str | None = None
+    extra_roots: list[str] = PydanticField(default_factory=list)
+    """Folders the file tools may reach besides ``workspace``, which stays where
+    commands run and relative paths start (`Workspace.extra_roots`). `domyn
+    run-headless` gives ``/`` here: the whole machine within reach, the folder it was
+    started in as the place to start from."""
     backend: str = "auto"
     """Where ``run_command`` runs: ``auto`` (a Docker container when Docker can be
     used, else this machine, with a warning), ``docker`` (a container, or refuse to
@@ -270,7 +288,7 @@ class BuiltinBundleConfig(BaseModel):
         ``llm_provider`` is the provider of the agent the bundle is built for,
         which decides whether ``files`` comes with ``read_image`` (see `bundle`).
         """
-        space = Workspace.at(self.workspace, also=list(extra_roots))
+        space = Workspace.at(self.workspace, also=[*self.extra_roots, *extra_roots])
         backend = build_backend(
             self.backend,
             space,

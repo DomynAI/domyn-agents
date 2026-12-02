@@ -190,6 +190,9 @@ FUNCTION_RESERVED_PARAMS = {
     # The tool results the calling agent sees, as its model is shown them: what
     # `read_tool_result` reads a cut or dropped result back from.
     "tool_results",
+    # What `compact_context` acts on: the calling agent, its turn's context and the
+    # call (`ContextCompaction`).
+    "context_compaction",
 }
 
 

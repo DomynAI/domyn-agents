@@ -1,6 +1,7 @@
 from httpx import AsyncClient
 
 from domyn.agents.core import ExecutionEventType
+from domyn.agents.core.user_agent import http_client
 from domyn.agents.core.utils import load_function_from_file
 from domyn.agents.hooks.base import HookError, HookPhase, HookRestAPIData, HookResult, HookType
 from domyn.agents.hooks.function_hook import FunctionHook
@@ -84,7 +85,7 @@ class HookFactory:
             )
         elif "url" in config:
             if client is None:
-                client = AsyncClient(timeout=config.get("timeout", 300.0))
+                client = http_client(timeout=config.get("timeout", 300.0))
             rest_api_data = HookRestAPIData(
                 headers=config.get("headers"),
                 method=config.get("method", "POST"),

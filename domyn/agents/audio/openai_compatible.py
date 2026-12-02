@@ -17,6 +17,7 @@ from pydantic import Field, SecretStr
 
 from domyn.agents.audio.base import AudioSource, Transcriber
 from domyn.agents.audio.models import Segment, Transcript, TranscriptionError
+from domyn.agents.core.user_agent import http_client
 from domyn.agents.logger import get_logger, url_origin
 
 # The formats the endpoint takes, typed the same on every machine: mimetypes fills
@@ -101,7 +102,7 @@ class OpenAICompatibleTranscriber(Transcriber):
         )
         started = time.monotonic()
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with http_client(timeout=self.timeout) as client:
                 response = await client.post(
                     self.url,
                     headers=self._headers(),

@@ -34,6 +34,7 @@ import yaml
 
 from domyn.agents.agents.agent import MAX_AGENT_NAME_LENGTH
 from domyn.agents.core.links import is_link
+from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.instructions.discovery import AUTODISCOVERY_DIRS, find_instruction_files
 from domyn.agents.integrations.domyn_platform_sdk import (
     SDK_REQUIREMENT,
@@ -345,7 +346,7 @@ def _decision_endpoint_answers(base_url: str, model: str, api_key: str | None = 
     try:
         response = httpx.post(
             f"{base_url.rstrip('/')}/v1/systemone",
-            headers=headers,
+            headers=with_user_agent(headers),
             json={
                 "model": model,
                 "state": "ready?",

@@ -81,6 +81,14 @@ def _clocks(buffer: io.StringIO) -> list[float]:
     return [float(m.group(1)) for f in _frames(buffer) if (m := re.search(r"(\d+\.\d+)s", f))]
 
 
+def _token(text: str):  # type: ignore[no-untyped-def]
+    from domyn.agents import BaseEvent, ExecutionEventType, Part
+
+    return BaseEvent(
+        event_type=ExecutionEventType.RESPONSE_TOKEN, author="a", content=[Part(text=text)]
+    )
+
+
 class TestItDraws:
     @pytest.mark.asyncio
     async def test_it_shows_elapsed_time_and_a_ball(self) -> None:
@@ -146,6 +154,19 @@ class TestItGetsOutOfTheWay:
         await asyncio.sleep(0.2)
         await spinner.stop()
         assert _frames(buffer)
+
+    @pytest.mark.asyncio
+    async def test_the_ball_keeps_moving_across_resumes(self) -> None:
+        """The renderer resumes after every token of an answer: a resume that
+        sent the ball back to the left edge would hold it there."""
+        spinner, buffer = _spinner()
+        await spinner.start()
+        for _ in range(14):
+            spinner.resume()
+            await asyncio.sleep(0.03)
+        await spinner.stop()
+        positions = {frame.index("●") for frame in _frames(buffer)}
+        assert len(positions) > 1
 
     @pytest.mark.asyncio
     async def test_the_cursor_is_restored(self) -> None:
@@ -332,8 +353,8 @@ class TestTheRendererDrivesIt:
 
     @pytest.mark.asyncio
     async def test_it_stays_paused_while_an_answer_streams(self) -> None:
-        """The answer is arriving on that same line; a spinner would fight it
-        for the cursor."""
+        """As plain text the answer is arriving on that same line; a spinner would
+        fight it for the cursor. (As markdown it keeps drawing: see below.)"""
         from domyn.agents import BaseEvent, ExecutionEventType, Part
 
         renderer, spinner, _ = self._renderer()
@@ -370,21 +391,15 @@ class TestTheRendererDrivesIt:
         renderer.render(BaseEvent(event_type=ExecutionEventType[closing], author="a"))
         assert spinner.status()[0].split(" ")[0] == label_after
 
-    def test_streaming_hides_it_until_the_call_ends(self) -> None:
-        """While the answer is being written the text is the sign of life; the
-        editor draws ``status()`` regardless, so it has to come back empty."""
-        from domyn.agents import BaseEvent, ExecutionEventType, Part
+    def test_the_clock_runs_through_the_answer(self) -> None:
+        """The model call is not over while its answer is being written, and the
+        editor draws ``status()`` all the while: it keeps the clock."""
+        from domyn.agents import BaseEvent, ExecutionEventType
 
         renderer, spinner, _ = self._renderer()
         renderer.render(BaseEvent(event_type=ExecutionEventType.LLM_START, author="a"))
-        renderer.render(
-            BaseEvent(
-                event_type=ExecutionEventType.RESPONSE_TOKEN,
-                author="a",
-                content=[Part(text="par")],
-            )
-        )
-        assert spinner.status() == ("", "")
+        renderer.render(_token("par"))
+        assert spinner.status()[0].startswith("thinking")
         renderer.render(BaseEvent(event_type=ExecutionEventType.LLM_END, author="a"))
         clock, track = spinner.status()
         assert clock == "" and "●" in track, "the ball is back between steps"
@@ -397,12 +412,8 @@ class TestTheRendererDrivesIt:
         assert not spinner._drawing
         await spinner.stop()
 
-    @pytest.mark.asyncio
-    async def test_rendered_as_markdown_it_goes_quiet_like_plain_text(self) -> None:
-        """The markdown path is the same `render()`: once the answer streams there
-        is no clock, in the spinner or in what the editor draws, even while a
-        table is still being collected and nothing of it is on screen yet."""
-        from domyn.agents import BaseEvent, ExecutionEventType, Part
+    @staticmethod
+    def _markdown_renderer():  # type: ignore[no-untyped-def]
         from domyn.agents.interfaces.cli.renderer import EventRenderer
 
         buffer = io.StringIO()
@@ -416,24 +427,27 @@ class TestTheRendererDrivesIt:
         spinner = Spinner(console, theme)
         renderer = EventRenderer(console, theme, spinner=spinner)
         renderer.begin_turn()
-
-        def token(text: str) -> BaseEvent:
-            return BaseEvent(
-                event_type=ExecutionEventType.RESPONSE_TOKEN,
-                author="a",
-                content=[Part(text=text)],
-            )
-
         assert renderer._markdown
+        return renderer, spinner, buffer
+
+    @pytest.mark.asyncio
+    async def test_rendered_as_markdown_it_keeps_the_clock(self) -> None:
+        """The answer is printed in whole lines, so the spinner can draw under it:
+        the clock keeps running, even while a table is still being collected and
+        nothing of it is on screen yet, and leaves nothing behind."""
+        from domyn.agents import BaseEvent, ExecutionEventType
+
+        renderer, spinner, buffer = self._markdown_renderer()
         await spinner.start()
         renderer.render(BaseEvent(event_type=ExecutionEventType.LLM_START, author="a"))
         await asyncio.sleep(0.2)
         assert spinner.status()[0].startswith("thinking")
 
-        renderer.render(token("| a | b |\n|---|---|\n| 1 | 2 |\n"))
-        assert spinner.status() == ("", ""), "a clock under an answer being written"
+        renderer.render(_token("| a | b |\n|---|---|\n| 1 | 2 |\n"))
+        assert spinner.status()[0].startswith("thinking")
+        assert spinner._drawing
         await asyncio.sleep(0.2)
-        renderer.render(token("done\n"))
+        renderer.render(_token("done\n"))
         await asyncio.sleep(0.2)
         renderer.finish()
         await spinner.stop()
@@ -443,6 +457,54 @@ class TestTheRendererDrivesIt:
         assert not any("●" in line or "thinking" in line for line in lines), (
             "the spinner left debris behind"
         )
+
+    @pytest.mark.asyncio
+    async def test_a_token_that_prints_nothing_leaves_the_line_alone(self) -> None:
+        """Erased for every token, the line would blink at the rate the model
+        writes. Only a token that prints a row erases it first."""
+        from domyn.agents import BaseEvent, ExecutionEventType
+
+        renderer, spinner, buffer = self._markdown_renderer()
+        await spinner.start()
+        renderer.render(BaseEvent(event_type=ExecutionEventType.LLM_START, author="a"))
+        renderer.render(_token("The answer "))
+        await asyncio.sleep(0.2)
+
+        before = buffer.getvalue()
+        renderer.render(_token("is "))
+        assert buffer.getvalue() == before, "a token that printed nothing touched the line"
+
+        renderer.render(_token("here\n"))
+        written = buffer.getvalue()[len(before) :]
+        assert written.startswith(ERASE), "the row was printed over the spinner"
+        await asyncio.sleep(0.2)
+        renderer.finish()
+        await spinner.stop()
+
+        lines = _screen(buffer)
+        assert lines[-1].endswith("The answer is here")
+        assert not any("●" in line or "thinking" in line for line in lines)
+
+    @pytest.mark.asyncio
+    async def test_it_comes_back_after_text_when_a_tool_call_follows(self) -> None:
+        """A model that writes a line and then a long tool call streams nothing
+        while it writes the call: the screen must not stop moving."""
+        from domyn.agents import BaseEvent, ExecutionEventType
+
+        renderer, spinner, buffer = self._markdown_renderer()
+        await spinner.start()
+        renderer.render(BaseEvent(event_type=ExecutionEventType.LLM_START, author="a"))
+        renderer.render(_token("Let me write it:\n"))
+        after_text = len(buffer.getvalue())
+        await asyncio.sleep(0.6)
+        drawn = [
+            frame
+            for frame in buffer.getvalue()[after_text:].split(ERASE)
+            if "●" in frame and "thinking" in frame
+        ]
+        assert len(drawn) > 1, "nothing moved while the tool call was being written"
+        renderer.finish()
+        await spinner.stop()
 
 
 class TestLoggingDoesNotCollideWithIt:

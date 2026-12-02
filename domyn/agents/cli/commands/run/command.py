@@ -7,7 +7,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import typer
 import yaml
@@ -35,6 +35,7 @@ from domyn.agents.interfaces.cli.config import (
 from domyn.agents.interfaces.cli.prompt import interactive_terminal
 from domyn.agents.interfaces.cli.repl import APPLICATION_NAME, USER_ID, Repl
 from domyn.agents.interfaces.cli.setup import run_setup
+from domyn.agents.interfaces.cli.update_check import update_notice
 from domyn.agents.loader import load_application_from_file
 from domyn.agents.logger import get_logger
 from domyn.agents.skills import (
@@ -49,9 +50,14 @@ from domyn.agents.skills import (
 from domyn.agents.skills.external_files import missing_external_files
 from domyn.agents.skills.integration import attach_skills
 from domyn.agents.skills.layout import listed_path_is_linked
-from domyn.agents.tools.builtin.backends import BackendUnavailableError, CommandBackend
-from domyn.agents.tools.builtin.backends.auto import AutoBackend
-from domyn.agents.tools.builtin.backends.docker import DockerBackend
+from domyn.agents.tools.builtin.backends import (
+    BackendUnavailableError,
+    CommandBackend,
+    is_docker_backend,
+)
+
+if TYPE_CHECKING:
+    from domyn.agents.tools.builtin.backends import DockerBackend
 
 # markup=False for the whole session: nothing here writes rich's square-bracket
 # tags, and everything here prints text from somewhere else — tool arguments, a
@@ -374,8 +380,8 @@ def _command_backends(agent: Any) -> list[CommandBackend]:
     return found
 
 
-def _docker_backends(agent: Any) -> list[DockerBackend]:
-    return [b for b in _command_backends(agent) if isinstance(b, DockerBackend)]
+def _docker_backends(agent: Any) -> "list[DockerBackend]":
+    return [b for b in _command_backends(agent) if is_docker_backend(b)]
 
 
 async def _unusable_backend(agent: Any) -> BackendUnavailableError | None:
@@ -428,12 +434,9 @@ def _tools_status(agent: Any) -> str | None:
 
 def _fallbacks(agent: Any) -> list[BackendUnavailableError]:
     """Why each ``backend: auto`` backend that could not use Docker runs commands on this
-    machine instead."""
-    return [
-        backend.fallback
-        for backend in _command_backends(agent)
-        if isinstance(backend, AutoBackend) and backend.fallback is not None
-    ]
+    machine instead (``AutoBackend.fallback``)."""
+    found = (getattr(backend, "fallback", None) for backend in _command_backends(agent))
+    return [problem for problem in found if isinstance(problem, BackendUnavailableError)]
 
 
 def _fallback_text(problem: BackendUnavailableError, config_file: Path | None) -> str:
@@ -806,6 +809,10 @@ async def load_session_agent(path: Path, options: SessionOptions) -> tuple[Agent
         str(path),
         extra_workspace_roots=[str(d) for d in skill_dirs],
     )
+    # As `start_session` does for the CLI's own configuration: without it a reloaded
+    # agent had neither the default window nor the `max_tokens` assigning it lowers.
+    if path.resolve() == config_path().resolve():
+        await apply_context_window(getattr(agent, "llm_provider", None))
     return configure_session_agent(agent, options), raw
 
 
@@ -894,6 +901,9 @@ def run_command(
             subtitle.append(selected.name, style=theme.style("accent_bold"))
             subtitle.append(f" ({project_location(selected)})", style=theme.style("meta"))
         render_banner(console, theme, subtitle=subtitle, animate=True)
+        notice = update_notice()
+        if notice is not None:
+            console.print(f"  {notice}", style=theme.style("warning"), highlight=False)
 
     # Every read on a terminal goes through the line editor, the setup wizard's
     # first field included, so it has to be there before anything is asked. A pipe

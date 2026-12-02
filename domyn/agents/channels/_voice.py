@@ -18,6 +18,7 @@ import httpx
 
 from domyn.agents.audio import Transcriber, TranscriptionError, resolve_transcriber
 from domyn.agents.core import FileType, Part
+from domyn.agents.core.user_agent import http_client
 from domyn.agents.logger import get_logger
 
 # Larger than any voice note (Telegram caps bot downloads at 20 MB, WhatsApp
@@ -43,7 +44,7 @@ def as_transcriber(value: Transcriber | Mapping[str, Any] | None) -> Transcriber
 async def download(url: str, headers: Mapping[str, str] | None = None) -> bytes:
     """The bytes at ``url``, refusing anything over ``MAX_AUDIO_BYTES``."""
     async with (
-        httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client,
+        http_client(timeout=60.0, follow_redirects=True) as client,
         client.stream("GET", url, headers=dict(headers or {})) as response,
     ):
         response.raise_for_status()
