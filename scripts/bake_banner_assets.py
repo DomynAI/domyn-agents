@@ -695,6 +695,7 @@ def render_compact_px(
     letters: "tuple[list[Template], list[tuple[int, int]]] | None" = None,
     x_shift: float = 0.0,
     glyph_ref: "tuple[float, float, float] | None" = None,
+    round_mark: bool = True,
 ) -> tuple[Image.Image, bool]:
     """One cropped frame at the compact geometry, as pixels, and whether its word
     was redrawn (see ``COMPACT_CAP``).
@@ -734,7 +735,7 @@ def render_compact_px(
     px = padded.resize((width, height), Image.BOX, box=render_box)
     saved, ALPHA_THRESHOLD = ALPHA_THRESHOLD, COMPACT_ALPHA
     try:
-        if width in ROUND_GLYPH:
+        if width in ROUND_GLYPH and round_mark:
             mark = glyph_box(img)
             if mark and mark[2] - mark[0] >= GLYPH_DRAWN and mark[3] - mark[1] >= GLYPH_DRAWN:
                 place_glyph(
@@ -1021,14 +1022,35 @@ def compact_frames(frames: list[Image.Image], crop_top: int, width: int) -> list
         first + t[2] - (c[0] + x_shift) * scale
         for t, c in zip(templates, finished_clusters, strict=True)
     ]
-    refs = hold_glyph(glyph_refs(frames), scale)
+    raw_refs = glyph_refs(frames)
+    refs = hold_glyph(raw_refs, scale)
+    # The mark is rounded only once it has stopped: it spins until the word starts to
+    # appear and then travels to its place, and rounding it on the way gives it an
+    # outline the source does not have (a ring, where the larger cuts show a swirl).
+    final = raw_refs[-1]
+    start = len(frames)
+    if final is not None:
+        start = next(
+            (
+                i
+                for i in range(len(frames))
+                if all(
+                    r is not None
+                    and all(abs(a - b) * scale < 1.0 for a, b in zip(r, final, strict=True))
+                    for r in raw_refs[i:]
+                )
+            ),
+            len(frames),
+        )
     out: list[str] = []
     px = finished
-    for img, ref in zip(frames, refs, strict=True):
+    for i, (img, ref) in enumerate(zip(frames, refs, strict=True)):
         places = letter_places(
             word_clusters(img, crop_top), finished_clusters, templates, offsets, scale, x_shift
         )
-        px, _ = render_compact_px(img, crop_top, width, (templates, places), x_shift, ref)
+        px, _ = render_compact_px(
+            img, crop_top, width, (templates, places), x_shift, ref, round_mark=i >= start
+        )
         out.append(compact_text(px, width))
     ink = px.getchannel("A").point(lambda a: 255 if a >= COMPACT_ALPHA else 0).getbbox()
     left = ink[0] if ink else 0
