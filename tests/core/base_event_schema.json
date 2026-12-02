@@ -930,6 +930,17 @@
       "default": false,
       "type": "boolean"
     },
+    "parent_event_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "reasoning_content": {
       "anyOf": [
         {

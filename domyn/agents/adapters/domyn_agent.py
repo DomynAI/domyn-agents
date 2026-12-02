@@ -188,6 +188,7 @@ class DomynAgentAdapter:
                 author=event.author,
                 timestamp=datetime.now(UTC).replace(tzinfo=None),
                 interaction_id=event.interaction_id,
+                parent_event_id=request_id,
                 error_code="WorkerBusy",
                 error_message="max concurrency reached",
                 metadata={"request_id": request_id},
@@ -209,6 +210,7 @@ class DomynAgentAdapter:
                 conversation_id=conversation_id,
                 turn_id=event.turn_id,
                 interaction_id=event.interaction_id,
+                agent_event_id=request_id,
             ),
             semaphore=self._semaphore,
             conversation_tasks=self._conversation_tasks,
@@ -331,6 +333,7 @@ class DomynAgentAdapter:
                 interaction_id=agent_start.interaction_id,
                 conversation_id=conversation_id,
                 turn_id=agent_start.turn_id,
+                parent_event_id=request_id,
                 metadata={"request_id": request_id},
             )
         except asyncio.CancelledError:
@@ -354,6 +357,7 @@ class DomynAgentAdapter:
                 interaction_id=agent_start.interaction_id,
                 conversation_id=conversation_id,
                 turn_id=agent_start.turn_id,
+                parent_event_id=request_id,
                 error_code=type(exc).__name__,
                 error_message=str(exc),
                 metadata={"request_id": request_id},
@@ -367,7 +371,11 @@ class DomynAgentAdapter:
     # ------------------------------------------------------------------
 
     async def _make_tool_call(
-        self, name: str, kwargs: dict[str, Any], thought: str | None = None
+        self,
+        name: str,
+        kwargs: dict[str, Any],
+        thought: str | None = None,
+        parent_event_id: str | None = None,
     ) -> Any:
         """Send TOOL_START to the relay and suspend until TOOL_END / TOOL_ERROR.
 
@@ -398,6 +406,8 @@ class DomynAgentAdapter:
             conversation_id=ctx.conversation_id,
             interaction_id=ctx.interaction_id,
             turn_id=ctx.turn_id,
+            # The response that asked for it, else the start of the agent running it.
+            parent_event_id=parent_event_id or ctx.agent_event_id,
             action=ToolAction(name=name, parameters=kwargs, call_id=call_id, thought=thought),
         )
 

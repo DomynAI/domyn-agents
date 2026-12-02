@@ -24,6 +24,7 @@ Every event is a `BaseEvent` (`domyn.agents.core`) whose `event_type` is an `Exe
 | `event_id` | `str` | Unique id of the event. |
 | `conversation_id` | `str` | The conversation. |
 | `turn_id`, `interaction_id` | `str` | Identify the turn the event belongs to. A turn resumed after an approval keeps both. |
+| `parent_event_id` | `str \| None` | The `event_id` of the event this one descends from. See [The tree of a turn](#the-tree-of-a-turn). `None` on the first event of an agent run, on inputs, and on events stored before the field existed. |
 | `timestamp` | `datetime` | When the event was created. |
 
 ### Parts
@@ -44,6 +45,30 @@ Every event is a `BaseEvent` (`domyn.agents.core`) whose `event_type` is an `Exe
 | `AuthenticationAction` | `tool_needs_feedback` | as `ToolAction`, for an MCP tool whose OAuth credentials must be renewed before it runs |
 
 Every action also has an optional `message`.
+
+### The tree of a turn
+
+`parent_event_id` turns the stream into a tree, so a consumer can tell which agent called which tool or model, and match each end with its start, without relying on the order events arrive in (agents and tools run at the same time, and two copies of one agent differ only by `interaction_id`).
+
+| Event | Its parent |
+|---|---|
+| `agent_start` of the first agent | none |
+| `agent_start` of a team member | the `agent_call` that started it |
+| `llm_start`, `agent_end` | the `agent_start` of the agent running |
+| `llm_end` | its `llm_start` |
+| `tool_start`, `agent_call`, `response` | the `llm_end` of the model response that produced it |
+| `tool_end`, `tool_error`, `tool_needs_feedback` | its `tool_start`, or its `agent_call` for a team member that did not start |
+| `response_token` | the `llm_start` it answers |
+
+```text
+agent_start
+├─ llm_start ── llm_end ─┬─ tool_start ── tool_end
+│                        ├─ agent_call ── agent_start ── …
+│                        └─ response
+└─ agent_end
+```
+
+A parent usually arrives before its children, but not always: an `on_agent_event` hook runs on an `agent_start` before it is emitted, so the hook's events come first. Build the tree once the turn has ended, or keep a child whose parent has not arrived yet. Every event of an agent hangs, directly or not, from its `agent_start`; the answer to an approval question belongs to the call it answers although it arrives in a run of its own, including after a restart. `call_id` is a different thing: it is the model's id for a call, which goes back to the provider with the result; `parent_event_id` is what says which event caused which. A producer outside the runner (the LangGraph handler, the adapters, the hermes gateway) fills the same field with the same meaning, rooted at the `agent_start` it was asked to serve.
 
 ## Emitted by the runner
 

@@ -345,6 +345,18 @@ class BaseEvent(BaseModel):
     event_id: str | None = Field(
         default_factory=lambda: f"event_{uuid.uuid4()}", description="Unique event ID"
     )
+    # The event this one descends from, which turns a flat stream into a tree:
+    # an end points to its start (LLM_END → LLM_START, TOOL_END → TOOL_START,
+    # AGENT_END → AGENT_START), and what a model response produced (TOOL_START,
+    # AGENT_CALL, RESPONSE) points to that response's LLM_END. An LLM_START points
+    # to the AGENT_START of the agent running it, and a sub-agent's AGENT_START to
+    # the AGENT_CALL that started it. `None` on the root AGENT_START and on the
+    # user's own input, and on an event from a producer that predates the field.
+    # `call_id` pairs a call with its result for the model; this is what says
+    # which event caused which, whoever produced them.
+    parent_event_id: str | None = Field(
+        default=None, description="event_id of the event this one descends from"
+    )
     conversation_id: str | None = Field(default=None, description="Conversation ID")
     interaction_id: str | None = Field(default=None, description="Interaction ID")
     turn_id: str | None = Field(

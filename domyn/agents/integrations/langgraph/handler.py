@@ -287,29 +287,33 @@ def _first_tool_call_id(response: Any) -> str | None:
     the core ``tool_use_thought`` planner, where only the first tool call falls
     back to the response-level thought).
     """
+    return next(iter(_tool_call_ids(response)), None)
+
+
+def _tool_call_ids(response: Any) -> list[str]:
+    """The ids of every tool call in a LangChain LLMResult, in order.
+
+    What links a tool run back to the response that asked for it: the tool's
+    callback carries the id of its call, and this is where the response gave it.
+    """
     generations = (
         response.get("generations")
         if isinstance(response, dict)
         else getattr(response, "generations", None)
     )
-    if not generations:
-        return None
-
-    for batch in generations:
+    ids: list[str] = []
+    for batch in generations or []:
         if not isinstance(batch, list):
             continue
         for gen in batch:
             if isinstance(gen, dict):
                 continue
             message = getattr(gen, "message", None)
-            tool_calls = getattr(message, "tool_calls", None) if message is not None else None
-            if not tool_calls:
-                continue
-            for tc in tool_calls:
+            for tc in (getattr(message, "tool_calls", None) if message is not None else None) or []:
                 tc_id = tc.get("id") if isinstance(tc, dict) else getattr(tc, "id", None)
                 if tc_id:
-                    return str(tc_id)
-    return None
+                    ids.append(str(tc_id))
+    return ids
 
 
 def _extract_llm_text(response: Any) -> str:
@@ -371,6 +375,7 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         session_id: str | None = None,
         conversation_id: str | None = None,
         turn_id: str | None = None,
+        root_event_id: str | None = None,
     ) -> None:
         super().__init__()
         self._project_id = project_id
@@ -383,6 +388,26 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         # emitted event (same rationale as conversation_id) so the platform can
         # correlate the whole trace with the turn.
         self._turn_id = turn_id
+        # The event_id of the AGENT_START this handler serves: what an event hangs
+        # from (`BaseEvent.parent_event_id`) when nothing closer is known.
+        self._root_event_id = root_event_id
+        # The tree of what this handler emits. LangChain's runs are a tree already
+        # (`parent_run_id`), but most runs emit nothing (the chains between a graph's
+        # nodes), so an event hangs from the nearest ancestor that did emit one:
+        #   _parents: run_id -> parent_run_id, for every run, to climb through the
+        #             ones that emitted nothing;
+        #   _started: run_id -> event_id of the START event emitted for that run,
+        #             which its END points to and its descendants hang from;
+        #   _llm_end_of_call: tool_call_id -> event_id of the LLM_END whose response
+        #             asked for that call, which the tool's own start hangs from.
+        # Dropped as each run ends, so a handler serving a long turn holds only
+        # what is in flight.
+        self._parents: dict[UUID, UUID | None] = {}
+        self._started: dict[UUID, str] = {}
+        self._llm_end_of_call: dict[str, str] = {}
+        # The same for a delegate tool, whose TOOL_START the adapter emits: kept by
+        # the tool's run_id until `PlatformTool._arun` takes it (as the thought is).
+        self._delegate_parents: dict[UUID, str] = {}
         self._registry = RunRegistry()
         # Tool run_ids tagged as platform tools. The bound adapter (``LangGraphAdapter``,
         # or the legacy ``Runtime``) owns their wire-level TOOL_START/TOOL_END, so we
@@ -422,6 +447,11 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         """
         return self._delegate_thoughts.pop(run_id, None)
 
+    def take_delegate_parent(self, run_id: UUID) -> str | None:
+        """The event the delegate tool run ``run_id`` descends from, once: the
+        LLM_END of the response that asked for it. Taken like the thought."""
+        return self._delegate_parents.pop(run_id, None)
+
     async def aclose(self) -> None:
         return None
 
@@ -435,10 +465,22 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
             return metadata["session_id"]
         return self._default_session_id
 
+    def _ancestor_event(self, run_id: UUID | None) -> str | None:
+        """The event of the nearest run above ``run_id`` (itself included) that
+        emitted one, else ``None``, which `_new_event` reads as the root."""
+        seen: set[UUID] = set()
+        while run_id is not None and run_id not in seen:
+            if run_id in self._started:
+                return self._started[run_id]
+            seen.add(run_id)
+            run_id = self._parents.get(run_id)
+        return None
+
     def _new_event(
         self,
         *,
         event_type: ExecutionEventType,
+        parent_event_id: str | None = None,
         metadata: dict[str, Any] | None = None,
         event_metadata: dict[str, Any] | None = None,
         content: list[Part] | None = None,
@@ -471,11 +513,14 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
             error_message=error_message,
             conversation_id=self._conversation_id,
             turn_id=self._turn_id,
+            parent_event_id=parent_event_id or self._root_event_id,
             metadata=event_metadata or {},
         )
 
-    async def _maybe_emit_response(self, state: RunState) -> None:
-        """If ``state`` is the trace root, emit a terminal RESPONSE event and clean up the subtree."""
+    async def _maybe_emit_response(self, state: RunState, cause: str | None = None) -> None:
+        """If ``state`` is the trace root, emit a terminal RESPONSE event and clean up the subtree.
+
+        ``cause`` is the LLM_END of the response it carries, when there is one."""
         if state.parent_run_id is not None:
             return
         # Drop the whole subtree from the registry; we no longer surface per-step snapshots.
@@ -485,6 +530,7 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
             await self._emit(
                 self._new_event(
                     event_type=ExecutionEventType.RESPONSE,
+                    parent_event_id=cause,
                     metadata=state.metadata,
                     content=list(state.output),
                 )
@@ -505,6 +551,7 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
             await self._emit(
                 self._new_event(
                     event_type=ExecutionEventType.RESPONSE,
+                    parent_event_id=cause,
                     metadata=state.metadata,
                     content=content,
                 )
@@ -523,6 +570,7 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
+        self._parents[run_id] = parent_run_id
         node_name = (metadata or {}).get("langgraph_node")
         if not node_name:
             return
@@ -547,6 +595,7 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         parent_run_id: UUID | None = None,
         **kwargs: Any,
     ) -> None:
+        self._parents.pop(run_id, None)
         # Trace-root chain whose output is already a list of Parts: surface it as
         # the terminal RESPONSE. The runnable's final output never flows through
         # an LLM/agent-finish callback (the LLM run is nested), so this is the
@@ -580,17 +629,18 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
             if isinstance(outputs, dict) and outputs.get("result")
             else outputs
         )
-        await self._emit(
-            self._new_event(
-                event_type=ExecutionEventType.TOOL_START,
-                metadata=metadata,
-                content=[Part(text=f"Running node: {node_name}")],
-                action=ToolAction(name=node_name, parameters=None, call_id=str(run_id)),
-            )
+        node_start = self._new_event(
+            event_type=ExecutionEventType.TOOL_START,
+            parent_event_id=self._ancestor_event(parent_run_id),
+            metadata=metadata,
+            content=[Part(text=f"Running node: {node_name}")],
+            action=ToolAction(name=node_name, parameters=None, call_id=str(run_id)),
         )
+        await self._emit(node_start)
         await self._emit(
             self._new_event(
                 event_type=ExecutionEventType.TOOL_END,
+                parent_event_id=node_start.event_id,
                 metadata=metadata,
                 action=ToolAction(
                     name=node_name,
@@ -614,6 +664,7 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
+        self._parents[run_id] = parent_run_id
         node_name = (metadata or {}).get("langgraph_node")
         if node_name and node_name in self._node_run_by_name:
             self._node_agent_children.add(self._node_run_by_name[node_name])
@@ -625,13 +676,14 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
             inputs={"prompts": prompts},
             metadata=metadata or {},
         )
-        await self._emit(
-            self._new_event(
-                event_type=ExecutionEventType.LLM_START,
-                metadata=metadata,
-                content=[Part(text="Invoking LLM for next action")],
-            )
+        llm_start = self._new_event(
+            event_type=ExecutionEventType.LLM_START,
+            parent_event_id=self._ancestor_event(parent_run_id),
+            metadata=metadata,
+            content=[Part(text="Invoking LLM for next action")],
         )
+        self._started[run_id] = llm_start.event_id or ""
+        await self._emit(llm_start)
 
     @_safe
     async def on_chat_model_start(
@@ -664,6 +716,8 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         **kwargs: Any,
     ) -> None:
         state, _ = self._registry.end(run_id=run_id, output=response, end_time=time.time())
+        llm_start_id = self._started.pop(run_id, None)
+        self._parents.pop(run_id, None)
         text = _extract_llm_text(response)
         thought = _extract_thought_from_response(response)
         # Stash the reasoning against the first tool call of this turn; on_tool_start
@@ -680,14 +734,18 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
             content.append(Part(text=text))
         elif not thought:
             content.append(Part(text=text or "LLM call completed"))
-        await self._emit(
-            self._new_event(
-                event_type=ExecutionEventType.LLM_END,
-                metadata=state.metadata,
-                content=content,
-            )
+        llm_end = self._new_event(
+            event_type=ExecutionEventType.LLM_END,
+            parent_event_id=llm_start_id,
+            metadata=state.metadata,
+            content=content,
         )
-        await self._maybe_emit_response(state)
+        # What this response asked for hangs from it: the tools' own callbacks find
+        # it by the id of their call.
+        for call_id in _tool_call_ids(response):
+            self._llm_end_of_call[call_id] = llm_end.event_id or ""
+        await self._emit(llm_end)
+        await self._maybe_emit_response(state, cause=llm_end.event_id)
 
     @_safe
     async def on_llm_error(
@@ -699,9 +757,12 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         **kwargs: Any,
     ) -> None:
         state, _ = self._registry.error(run_id=run_id, error=error, end_time=time.time())
+        failed = self._started.pop(run_id, None)
+        self._parents.pop(run_id, None)
         await self._emit(
             self._new_event(
                 event_type=ExecutionEventType.ERROR_OCCURRED,
+                parent_event_id=failed,
                 metadata=state.metadata if state else {},
                 error_code=type(error).__name__,
                 error_message=str(error),
@@ -725,9 +786,11 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         # (on_chain_start early-returns for ls_integration=="langchain_create_agent"),
         # so `state` may legitimately be None - see RunRegistry.error()'s docstring.
         state, _ = self._registry.error(run_id=run_id, error=error, end_time=time.time())
+        self._parents.pop(run_id, None)
         await self._emit(
             self._new_event(
                 event_type=ExecutionEventType.ERROR_OCCURRED,
+                parent_event_id=self._ancestor_event(parent_run_id),
                 metadata=state.metadata if state else {},
                 error_code=type(error).__name__,
                 error_message=str(error),
@@ -749,6 +812,7 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
+        self._parents[run_id] = parent_run_id
         tags = kwargs.get("tags") or []
         node_name = (metadata or {}).get("langgraph_node")
         if PLATFORM_TOOL_TAG in tags:
@@ -761,6 +825,11 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
             )
             if delegate_thought:
                 self._delegate_thoughts[run_id] = delegate_thought
+            # Its TOOL_START is the adapter's too, and hangs from the response that
+            # asked for it: handed over the same way as the thought.
+            asked_by = self._llm_end_of_call.pop(delegate_tc_id, None) if delegate_tc_id else None
+            if asked_by:
+                self._delegate_parents[run_id] = asked_by
             if node_name and node_name in self._node_run_by_name:
                 self._node_agent_children.add(self._node_run_by_name[node_name])
             return
@@ -785,19 +854,23 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         # it is consumed exactly once and never bleeds onto an unrelated tool.
         tc_id = kwargs.get("tool_call_id")
         tool_thought = self._pending_thoughts.pop(tc_id, None) if tc_id else None
-        await self._emit(
-            self._new_event(
-                event_type=ExecutionEventType.TOOL_START,
-                metadata=metadata,
-                content=[Part(text=text)],
-                action=ToolAction(
-                    name=tool_name,
-                    parameters=parameters,
-                    call_id=str(run_id),
-                    thought=tool_thought,
-                ),
-            )
+        # From the response that asked for it; a tool run some other way (a node
+        # calling it directly) from the nearest run above it that emitted an event.
+        asked_by = self._llm_end_of_call.pop(tc_id, None) if tc_id else None
+        tool_start = self._new_event(
+            event_type=ExecutionEventType.TOOL_START,
+            parent_event_id=asked_by or self._ancestor_event(parent_run_id),
+            metadata=metadata,
+            content=[Part(text=text)],
+            action=ToolAction(
+                name=tool_name,
+                parameters=parameters,
+                call_id=str(run_id),
+                thought=tool_thought,
+            ),
         )
+        self._started[run_id] = tool_start.event_id or ""
+        await self._emit(tool_start)
 
     @_safe
     async def on_tool_end(
@@ -808,12 +881,15 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         parent_run_id: UUID | None = None,
         **kwargs: Any,
     ) -> None:
+        self._parents.pop(run_id, None)
         if run_id in self._platform_tool_runs:
             self._platform_tool_runs.discard(run_id)
             self._delegate_thoughts.pop(run_id, None)
+            self._delegate_parents.pop(run_id, None)
             return
         state, _ = self._registry.end(run_id=run_id, output=output, end_time=time.time())
         tool_name = self._tool_names.pop(run_id, "tool")
+        tool_start_id = self._started.pop(run_id, None)
         # Unwrapped once: the parse needs the message, and so does every
         # observation fallback below.
         message = _unwrap_tool_message(output)
@@ -836,6 +912,7 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
             await self._emit(
                 self._new_event(
                     event_type=event_type,
+                    parent_event_id=tool_start_id,
                     metadata=state.metadata,
                     # A tool's own metadata reaches the platform here and nowhere
                     # else — the same contract as a local tool's TOOL_END.
@@ -858,6 +935,7 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
             await self._emit(
                 self._new_event(
                     event_type=ExecutionEventType.TOOL_END,
+                    parent_event_id=tool_start_id,
                     metadata=state.metadata,
                     action=ToolAction(
                         name=tool_name,
@@ -877,15 +955,18 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         parent_run_id: UUID | None = None,
         **kwargs: Any,
     ) -> None:
+        self._parents.pop(run_id, None)
         if run_id in self._platform_tool_runs:
             self._platform_tool_runs.discard(run_id)
             self._delegate_thoughts.pop(run_id, None)
+            self._delegate_parents.pop(run_id, None)
             return
         state, _ = self._registry.error(run_id=run_id, error=error, end_time=time.time())
         tool_name = self._tool_names.pop(run_id, "tool")
         await self._emit(
             self._new_event(
                 event_type=ExecutionEventType.TOOL_ERROR,
+                parent_event_id=self._started.pop(run_id, None),
                 metadata=state.metadata if state else {},
                 action=ToolAction(name=tool_name, parameters=None, call_id=str(run_id)),
                 error_code=type(error).__name__,
@@ -906,6 +987,7 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
+        self._parents[run_id] = parent_run_id
         retriever_name = (serialized or {}).get("name") or "retriever"
         self._tool_names[run_id] = retriever_name
         self._registry.start(
@@ -919,18 +1001,19 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         text = f"Invoking tool: {retriever_name}"
         if query:
             text = f"{text}\nInput: {query}"
-        await self._emit(
-            self._new_event(
-                event_type=ExecutionEventType.TOOL_START,
-                metadata=metadata,
-                content=[Part(text=text)],
-                action=ToolAction(
-                    name=retriever_name,
-                    parameters={"query": query},
-                    call_id=str(run_id),
-                ),
-            )
+        retriever_start = self._new_event(
+            event_type=ExecutionEventType.TOOL_START,
+            parent_event_id=self._ancestor_event(parent_run_id),
+            metadata=metadata,
+            content=[Part(text=text)],
+            action=ToolAction(
+                name=retriever_name,
+                parameters={"query": query},
+                call_id=str(run_id),
+            ),
         )
+        self._started[run_id] = retriever_start.event_id or ""
+        await self._emit(retriever_start)
 
     @_safe
     async def on_retriever_end(
@@ -950,9 +1033,11 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         ]
         state, _ = self._registry.end(run_id=run_id, output=docs_serializable, end_time=time.time())
         retriever_name = self._tool_names.pop(run_id, "retriever")
+        self._parents.pop(run_id, None)
         await self._emit(
             self._new_event(
                 event_type=ExecutionEventType.TOOL_END,
+                parent_event_id=self._started.pop(run_id, None),
                 metadata=state.metadata,
                 action=ToolAction(
                     name=retriever_name,
@@ -974,9 +1059,11 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
     ) -> None:
         state, _ = self._registry.error(run_id=run_id, error=error, end_time=time.time())
         retriever_name = self._tool_names.pop(run_id, "retriever")
+        self._parents.pop(run_id, None)
         await self._emit(
             self._new_event(
                 event_type=ExecutionEventType.TOOL_ERROR,
+                parent_event_id=self._started.pop(run_id, None),
                 metadata=state.metadata if state else {},
                 action=ToolAction(name=retriever_name, parameters=None, call_id=str(run_id)),
                 error_code=type(error).__name__,
@@ -1001,18 +1088,19 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         parameters: dict[str, Any] | None = (
             tool_input if isinstance(tool_input, dict) else {"input": tool_input}
         )
-        await self._emit(
-            self._new_event(
-                event_type=ExecutionEventType.TOOL_START,
-                metadata=metadata,
-                action=ToolAction(
-                    name=getattr(action, "tool", "") or "tool",
-                    parameters=parameters,
-                    call_id=str(run_id),
-                    thought=getattr(action, "log", None) or None,
-                ),
-            )
+        action_start = self._new_event(
+            event_type=ExecutionEventType.TOOL_START,
+            parent_event_id=self._ancestor_event(parent_run_id),
+            metadata=metadata,
+            action=ToolAction(
+                name=getattr(action, "tool", "") or "tool",
+                parameters=parameters,
+                call_id=str(run_id),
+                thought=getattr(action, "log", None) or None,
+            ),
         )
+        self._started.setdefault(run_id, action_start.event_id or "")
+        await self._emit(action_start)
 
     @_safe
     async def on_agent_finish(
@@ -1029,6 +1117,7 @@ class PlatformCallbackHandler(AsyncCallbackHandler):
         await self._emit(
             self._new_event(
                 event_type=ExecutionEventType.TOOL_END,
+                parent_event_id=self._started.pop(run_id, None),
                 metadata=metadata,
                 action=ToolAction(
                     name="agent_finish",

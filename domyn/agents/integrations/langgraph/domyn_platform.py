@@ -19,6 +19,7 @@ from domyn.agents.integrations.domyn_platform_sdk import (
     run_sync,
 )
 from domyn.agents.logger import get_logger
+from domyn.agents.tools.delegate_tool import accepts_keyword
 from domyn.agents.tools.schema import python_type_str_to_python_type
 
 logger = get_logger()
@@ -66,7 +67,9 @@ class PlatformRelay:
     method can be bound here, duck-typed on purpose so this relay works with both
     ``LangGraphAdapter`` and any future adapter with the same contract. ``thought``
     is the model's thought for the call, ``None`` when it gave none, and is always
-    passed.
+    passed. A runtime that also declares ``parent_event_id`` is given the event the
+    call descends from, to hang its TOOL_START from; one that does not is called as
+    it always was.
     """
 
     def __init__(self) -> None:
@@ -80,11 +83,21 @@ class PlatformRelay:
             self._runtime = None
 
     async def call_platform_tool(
-        self, name: str, kwargs: dict[str, Any], thought: str | None = None
+        self,
+        name: str,
+        kwargs: dict[str, Any],
+        thought: str | None = None,
+        parent_event_id: str | None = None,
     ) -> Any:
         if self._runtime is None:
             raise RuntimeError(f"PlatformRelay is not bound to a Runtime; cannot invoke {name!r}")
-        return await self._runtime.call_platform_tool(name, kwargs, thought=thought)
+        extra = (
+            {"parent_event_id": parent_event_id}
+            if parent_event_id
+            and accepts_keyword(self._runtime.call_platform_tool, "parent_event_id")
+            else {}
+        )
+        return await self._runtime.call_platform_tool(name, kwargs, thought=thought, **extra)
 
 
 _default_relay = PlatformRelay()
@@ -122,7 +135,10 @@ class PlatformTool(BaseTool):
         # rejecting `"cloudId": null` with "expected: string, received: null").
         kwargs = {k: v for k, v in kwargs.items() if v is not None}
         return await self._relay.call_platform_tool(
-            self.name, kwargs, thought=_delegate_thought(run_manager)
+            self.name,
+            kwargs,
+            thought=_delegate_thought(run_manager),
+            parent_event_id=_delegate_parent(run_manager),
         )
 
 
@@ -143,6 +159,24 @@ def _delegate_thought(run_manager: AsyncCallbackManagerForToolRun | None) -> str
             thought = take(run_manager.run_id)
             if thought:
                 return str(thought)
+    return None
+
+
+def _delegate_parent(run_manager: AsyncCallbackManagerForToolRun | None) -> str | None:
+    """The event this tool call descends from, from the callback handler that kept it.
+
+    The same hand-over as the thought, for the same reason: the handler does not emit
+    a delegate tool's TOOL_START, the adapter does, and the response that asked for
+    the call (the LLM_END it hangs from) is known only to the handler.
+    """
+    if run_manager is None:
+        return None
+    for handler in [*run_manager.handlers, *run_manager.inheritable_handlers]:
+        take = getattr(handler, "take_delegate_parent", None)
+        if take is not None:
+            parent = take(run_manager.run_id)
+            if parent:
+                return str(parent)
     return None
 
 
