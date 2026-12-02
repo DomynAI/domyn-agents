@@ -1270,7 +1270,11 @@ class TestAMessageNoWindowHolds:
         plan = uncapped.assess(messages, agent)
         assert plan.needed and uncapped.awaits_rejection(messages, agent, None, None, plan.budget)
         usage = uncapped.usage_metadata(messages, None, agent)[CONTEXT_USAGE_METADATA_KEY]
-        assert usage["threshold_tokens"] is None
+        assert usage["threshold_tokens"] == 10_000, "the cap compacts, above the window too"
+
+        larger = self._pasted(45_000)
+        plan = uncapped.assess(larger, agent)
+        assert plan.needed and not uncapped.awaits_rejection(larger, agent, None, None, plan.budget)
 
     def test_a_rejection_stating_no_window_makes_it_compact_again(self) -> None:
         """Taken, it would wait for the next rejection with every request that grew past

@@ -1614,7 +1614,8 @@ class Compactor(BaseModel):
         Threshold and strategy name only when a compaction will actually happen:
         a threshold announced and never reached is misinformation. Against an assumed
         window the model went past only a rejection compacts (`awaits_rejection`), or
-        ``max_context_tokens``: without it, the strategy is named without a threshold.
+        ``max_context_tokens``, which is then the threshold: without it, the strategy is
+        named without a threshold.
         """
         window = _context_window(agent)
         memory = [m for m in (turn_context or []) if getattr(m, "part", None) == "memory"]
@@ -1625,9 +1626,10 @@ class Compactor(BaseModel):
             reserve = _reserve(self.policy, agent)
             floor = _threshold_floor(self.policy, agent, window, reserve)
             threshold = _threshold(window, reserve, floor, cap)
-            # Taken, the window is only a size it is not below: the cap alone compacts.
-            if taken and threshold != cap:
-                threshold = None
+            # Taken, the window is only a size it is not below: the cap alone compacts,
+            # at its own size even when the window less the reserve is smaller.
+            if taken:
+                threshold = cap
         usage = measure(
             messages,
             tool_defs,
