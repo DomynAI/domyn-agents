@@ -2607,15 +2607,17 @@ class TwoPhaseCompaction(CompactionStrategy):
 USAGE_NOTICE = (
     "[Context usage, written automatically, not by the user: about {current:,} of "
     "{threshold:,} tokens ({share}%) used before the conversation is compacted "
-    "automatically. To choose yourself what is summarized, call compact_context on a "
-    "stretch you no longer need word for word.]"
+    "automatically. If earlier work is done and you no longer need it word for word, "
+    "compact_context lets you choose yourself what is summarized. A short stretch that "
+    "would save few tokens is not worth compacting.]"
 )
 """What `AgenticCompaction` adds at the end of a request near the threshold."""
 
 TARGET_USAGE_NOTICE = (
     "[Context usage, written automatically, not by the user: about {current:,} tokens "
-    "used, {share}% of the {target:,} to keep the context under. Call compact_context "
-    "on a stretch you no longer need word for word to stay under it.]"
+    "used, {share}% of the {target:,} to keep the context under. If earlier work is "
+    "done and you no longer need it word for word, compact_context can free room. A "
+    "short stretch that would save few tokens is not worth compacting.]"
 )
 """The same, when ``CompactionPolicy.max_context_tokens`` sets a size below the
 threshold for the model to keep the context under (``Budget.target_tokens``)."""
@@ -2628,7 +2630,7 @@ class AgenticCompaction(CompactionStrategy):
     Offers the tool (``model_tools``) and, once a request reaches
     ``usage_notice_share`` of the threshold, a line saying so at its end
     (``request_notice``), since the model has no other way to know how full its
-    context is. ``CompactionPolicy.max_context_tokens`` does not lower the threshold
+    context is: a suggestion, not an order. ``CompactionPolicy.max_context_tokens`` does not lower the threshold
     here (``caps_threshold``): it is the size the line asks the model to keep the
     context under, and ``fallback`` compacts only once a request would not fit the
     window. The summary is written by ``summarizer``, as the automatic path
@@ -2702,17 +2704,14 @@ class AgenticCompaction(CompactionStrategy):
         threshold = plan.budget.threshold_tokens
         target = plan.budget.target_tokens
         current = plan.budget.current_tokens
-        if target is not None and 0 < target < threshold:
-            if current < self.usage_notice_share * target:
-                return None
-            return TARGET_USAGE_NOTICE.format(
-                current=current, target=target, share=round(100 * current / target)
-            )
-        if threshold <= 0 or current < self.usage_notice_share * threshold:
+        on_target = target is not None and 0 < target < threshold
+        size = target if on_target and target is not None else threshold
+        if size <= 0 or current < self.usage_notice_share * size:
             return None
-        return USAGE_NOTICE.format(
-            current=current, threshold=threshold, share=round(100 * current / threshold)
-        )
+        share = round(100 * current / size)
+        if on_target:
+            return TARGET_USAGE_NOTICE.format(current=current, target=size, share=share)
+        return USAGE_NOTICE.format(current=current, threshold=size, share=share)
 
 
 def absorb_adjacent_summaries(messages: list[LLMMessage], begin: int, end: int) -> tuple[int, int]:

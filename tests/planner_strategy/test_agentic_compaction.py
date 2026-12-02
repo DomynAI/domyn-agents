@@ -8,6 +8,7 @@ later rendering puts the summary back whatever the conversation has become.
 
 # No `from __future__ import annotations`: builds real agents.
 import json
+import re
 from typing import Any, ClassVar
 
 import pytest
@@ -551,6 +552,7 @@ class TestTheToolThroughARunner:
         assert "Summarized messages 1 to 5 (5 messages)" in observation
         assert "from the user's message 'USER INPUT: list a and b'" in observation
         assert "to your message 'Both files are long lists.'" in observation
+        assert re.search(r"About [\d,]+ tokens saved, \d+% of the context\.", observation)
 
     @pytest.mark.asyncio
     async def test_a_stretch_over_the_request_is_cut_and_the_model_told(self) -> None:
@@ -856,6 +858,15 @@ class TestTheUsageLine:
 
         assert notice is not None
         assert "8,500 of 10,000 tokens (85%)" in notice
+
+    def test_it_reads_as_a_suggestion_against_short_stretches(self) -> None:
+        compactor = Compactor(strategy=AgenticCompaction())
+
+        for plan in (_plan(8_500), _plan(4_200, target=5_000)):
+            notice = compactor.request_notice(plan, _OFFERED)
+            assert notice is not None
+            assert "Call compact_context" not in notice
+            assert "would save few tokens is not worth compacting" in notice
 
     def test_not_under_another_strategy(self) -> None:
         assert Compactor().request_notice(_plan(9_000), _OFFERED) is None

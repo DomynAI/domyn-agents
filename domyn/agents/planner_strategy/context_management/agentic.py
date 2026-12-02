@@ -27,7 +27,14 @@ from pydantic import BaseModel, Field
 from domyn.agents.core import BaseAgent, InteractionContext
 from domyn.agents.llm.base import LLMMessage
 from domyn.agents.logger import get_logger
-from domyn.agents.planner_strategy.context_injection import turn_context_messages
+from domyn.agents.planner_strategy.context_injection import (
+    insert_turn_context,
+    turn_context_messages,
+)
+from domyn.agents.planner_strategy.context_management.budget import (
+    CONTEXT_USAGE_METADATA_KEY,
+    ContextUsage,
+)
 from domyn.agents.planner_strategy.context_management.compaction import (
     SUMMARY_SOURCE_PREFIX,
     AgenticCompaction,
@@ -483,7 +490,8 @@ class ContextCompaction:
         # The memory the request carries between the system prompt and the
         # conversation, which the model counts too: recalled once per turn, so this
         # is the block its request had.
-        injected = len(await turn_context_messages(agent, context))
+        turn_context = await turn_context_messages(agent, context)
+        injected = len(turn_context)
         selection = select_span(
             view,
             first,
@@ -499,6 +507,18 @@ class ContextCompaction:
                 "That stretch cannot be cut without separating a tool call from its "
                 "result. Start or end it at another message."
             )
+
+        # The whole request as the usage line counts it, before the summary changes
+        # the record the measured correction belongs to.
+        usage = compactor.usage_metadata(
+            insert_turn_context(list(view), turn_context),
+            manager.get_tool_definitions(agent, context),
+            agent,
+            state,
+            turn_context,
+            key,
+        )
+        whole = ContextUsage.model_validate(usage[CONTEXT_USAGE_METADATA_KEY]).total_tokens
 
         provider = strategy.llm_provider or getattr(agent, "llm_provider", None)
         carry = isinstance(
@@ -550,10 +570,18 @@ class ContextCompaction:
         return (
             f"Summarized {count}, from {describe_message(view[selection.begin])} to "
             f"{describe_message(view[selection.end - 1])}, into one{notes}.{warning} "
-            f"About {max(saved, 0):,} tokens saved. From your next step on, the summary "
+            f"About {max(saved, 0):,} tokens saved{_share_of(saved, whole)}. From your "
+            "next step on, the summary "
             "is one message in place of the stretch, and the messages after it are "
             "numbered again: count them anew before naming another stretch."
         )
+
+
+def _share_of(saved: int, whole: int) -> str:
+    """``saved`` as a share of the context it was taken from, for the result."""
+    if whole <= 0:
+        return ""
+    return f", {round(100 * max(saved, 0) / whole)}% of the context"
 
 
 def context_compaction_for(
@@ -603,14 +631,18 @@ async def compact_context(
     The numbers always refer to the messages as you see them now. A summary is one
     message, so the numbers after it change: those in the results of earlier calls
     may name messages that are no longer there, already summarized. Count again
-    every time.
+    at each step. The calls of one response all count the messages as they are
+    before any of them: to keep something in the middle, summarize the stretch on
+    each side of it, one call each, in the same response.
 
     The stretch is widened to whole tool calls with their results, and cut before the
     user's latest request and this call. The result says what was summarized.
 
-    Summarize only long stretches, a dozen messages or more, whose details you no
-    longer need: long tool outputs, finished sub-tasks, abandoned attempts. A shorter
-    one saves little. Prefer one long stretch to several short ones.
+    Summarize what you no longer need word for word: long tool outputs, file reads,
+    finished sub-tasks, abandoned attempts. What a stretch saves depends on how much
+    text it holds, not on how many messages it has: a few long tool results can
+    outweigh many short exchanges. A stretch that would save little is not worth a
+    call.
 
     Args:
         first: Number of the first message of the stretch.
