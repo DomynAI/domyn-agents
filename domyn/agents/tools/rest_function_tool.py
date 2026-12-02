@@ -6,6 +6,7 @@ from typing import Any, Literal
 import httpx
 from pydantic import Field, PrivateAttr
 
+from domyn.agents.core.user_agent import http_client
 from domyn.agents.core.utils import serialize_callable
 from domyn.agents.hooks import HookPhase
 from domyn.agents.tools.base import FunctionDeclaration, Param
@@ -43,7 +44,7 @@ class RestFunctionTool(FunctionTool):
 
     def model_post_init(self, context: Any, /) -> None:
         if self._httpx_client is None:
-            self._httpx_client = httpx.AsyncClient()
+            self._httpx_client = http_client()
 
         def _wrap_rest_call():
             async def _inner(*args: Any, **kwargs: Any) -> str:

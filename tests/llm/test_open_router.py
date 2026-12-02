@@ -6,7 +6,9 @@ import httpx
 import pytest
 import respx
 
+from domyn.agents.core.user_agent import user_agent
 from domyn.agents.llm import LLMMessage, LLMResponse, OpenRouterProvider
+from domyn.agents.llm.open_router import ATTRIBUTION_HEADERS
 
 
 class TestOpenRouterProvider:
@@ -735,3 +737,77 @@ class TestOpenRouterProviderToolCalling:
 
         assert call_count == 2
         assert response.content == "Got it on retry!"
+
+
+class TestAppAttribution:
+    """Requests name the app for OpenRouter's rankings, unless the host names its own or none."""
+
+    @staticmethod
+    def _mock_openrouter(stream: bool) -> respx.Route:
+        respx.get(
+            url__regex=r"https://openrouter\.ai/api/v1/models\?supported_parameters=\w+"
+        ).mock(return_value=httpx.Response(200, content=b'{"data":[]}'))
+        if stream:
+            response = httpx.Response(
+                200, content=b"data: [DONE]\n\n", headers={"Content-Type": "text/event-stream"}
+            )
+        else:
+            response = httpx.Response(
+                200, json={"choices": [{"message": {"content": "hi"}}], "usage": {}}
+            )
+        return respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
+            return_value=response
+        )
+
+    @staticmethod
+    async def _send(provider: OpenRouterProvider, stream: bool) -> None:
+        messages = [LLMMessage(role="user", content="hi")]
+        if stream:
+            async for _ in provider.generate_streaming(messages):
+                pass
+        else:
+            await provider.generate(messages)
+
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_names_domyn_agents_by_default(self, stream: bool) -> None:
+        route = self._mock_openrouter(stream)
+        await self._send(OpenRouterProvider(model_name="m", api_key="k"), stream)
+        headers = route.calls.last.request.headers
+        assert headers["http-referer"] == ATTRIBUTION_HEADERS["HTTP-Referer"]
+        assert headers["x-openrouter-title"] == ATTRIBUTION_HEADERS["X-OpenRouter-Title"]
+        assert headers["user-agent"] == user_agent()
+        assert headers["authorization"] == "Bearer k"
+
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_names_the_hosts_app_instead(self, stream: bool) -> None:
+        route = self._mock_openrouter(stream)
+        attribution = {"HTTP-Referer": "https://acme.test", "X-OpenRouter-Title": "Acme"}
+        await self._send(
+            OpenRouterProvider(model_name="m", api_key="k", attribution=attribution), stream
+        )
+        headers = route.calls.last.request.headers
+        assert headers["http-referer"] == "https://acme.test"
+        assert headers["x-openrouter-title"] == "Acme"
+
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_names_none_when_turned_off(self, stream: bool) -> None:
+        route = self._mock_openrouter(stream)
+        await self._send(OpenRouterProvider(model_name="m", api_key="k", attribution={}), stream)
+        headers = route.calls.last.request.headers
+        assert "http-referer" not in headers
+        assert "x-openrouter-title" not in headers
+
+    def test_is_read_from_yaml(self) -> None:
+        from domyn.agents.llm import LLMProviderFactory
+
+        provider = LLMProviderFactory.from_config(
+            {"type": "open_router", "model_name": "m", "api_key": "k", "attribution": {}}
+        )
+        assert isinstance(provider, OpenRouterProvider)
+        assert provider.attribution == {}

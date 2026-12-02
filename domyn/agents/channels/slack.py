@@ -54,12 +54,11 @@ import asyncio
 from collections.abc import AsyncGenerator, Mapping
 from typing import TYPE_CHECKING, Any
 
-import httpx
-
 from domyn.agents.audio import Transcriber
 from domyn.agents.channels._parts import extract_file, extract_text
 from domyn.agents.channels._voice import as_transcriber, transcribe_voice
 from domyn.agents.core import BaseEvent, ExecutionEventType, File, FileType, Part
+from domyn.agents.core.user_agent import http_client
 from domyn.agents.logger import get_logger
 
 logger = get_logger()
@@ -223,8 +222,8 @@ class SlackChannel:
         caption: str,
     ) -> None:
         """Download the File.file_id and re-upload it to Slack via files.upload_v2."""
-        async with httpx.AsyncClient() as http_client:
-            resp = await http_client.get(file.file_id)
+        async with http_client() as download:
+            resp = await download.get(file.file_id)
             resp.raise_for_status()
             content = resp.content
 

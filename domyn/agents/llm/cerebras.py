@@ -5,9 +5,9 @@ import time
 from collections.abc import AsyncGenerator
 from typing import Any, ClassVar
 
-import httpx
 from pydantic import Field
 
+from domyn.agents.core.user_agent import http_client
 from domyn.agents.llm.base import (
     BaseLLMProvider,
     LLMMessage,
@@ -132,7 +132,7 @@ class CerebrasProvider(BaseLLMProvider):
         log_inference_request(logger, self.url, payload)
 
         # TODO: reuse a caller-provided httpx.AsyncClient instead of opening one per request.
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with http_client(timeout=60.0) as client:
             count = 0
             while count < self.max_retries:  # fix for cerebras that return invalid json response
                 response = await client.post(self.url, headers=headers, json=payload)
@@ -256,7 +256,7 @@ class CerebrasProvider(BaseLLMProvider):
         usage: dict[str, Any] = {}
 
         async with (
-            httpx.AsyncClient(timeout=60.0) as client,
+            http_client(timeout=60.0) as client,
             client.stream("POST", self.url, headers=headers, json=payload) as response,
         ):
             await raise_for_status(logger, response, "Cerebras")

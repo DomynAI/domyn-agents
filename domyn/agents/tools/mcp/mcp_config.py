@@ -3,12 +3,18 @@
 from typing import Any, Literal
 
 from fastmcp import Client
-from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.client.transports import (
+    ClientTransport,
+    SSETransport,
+    StreamableHttpTransport,
+    infer_transport,
+)
 from mcp import Tool
 from mcp.client.auth import OAuthClientProvider
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.json_schema import SkipJsonSchema
 
+from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.logger import get_logger
 from domyn.agents.tools.mcp.oauth_providers import (
     DEFAULT_OAUTH_PROVIDER_CONFIG,
@@ -83,22 +89,17 @@ class MCPServerStreamableHTTPConfig(BaseModel):
                 await eagerly_discover_oauth_metadata(provider, self.url)
             auth = provider
 
-        # Create client with appropriate config
+        transport: ClientTransport
         if self.headers and not self.use_oauth:
-            # Use config format for headers
-            config = {
-                "mcpServers": {
-                    self.name: {
-                        "transport": "http",
-                        "url": self.url,
-                        "headers": self.headers,
-                    }
-                }
-            }
-            return Client(config, auth=auth, timeout=self.timeout, mode=self.protocol_mode)  # type: ignore
+            # Configured headers: always the streamable HTTP transport.
+            transport = StreamableHttpTransport(self.url, headers=with_user_agent(self.headers))
         else:
-            # Simple URL-based connection (with optional OAuth)
-            return Client(self.url, auth=auth, timeout=self.timeout, mode=self.protocol_mode)  # type: ignore
+            # The transport fastmcp picks for the URL (an ``/sse`` path is SSE), as
+            # ``Client(url)`` would, with our User-Agent the only header.
+            transport = infer_transport(self.url)
+            if isinstance(transport, StreamableHttpTransport | SSETransport):
+                transport.headers = with_user_agent(transport.headers)
+        return Client(transport, auth=auth, timeout=self.timeout, mode=self.protocol_mode)  # type: ignore
 
     async def discover_tools(self) -> list[Tool]:
         """Discover all available tools from this MCP server.

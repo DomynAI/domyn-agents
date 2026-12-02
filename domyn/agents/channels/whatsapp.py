@@ -63,12 +63,11 @@ from asyncio import StreamReader, StreamWriter
 from collections.abc import AsyncGenerator, Mapping
 from typing import Any
 
-import httpx
-
 from domyn.agents.audio import Transcriber
 from domyn.agents.channels._parts import extract_file, extract_text
 from domyn.agents.channels._voice import as_transcriber, transcribe_voice
 from domyn.agents.core import BaseEvent, ExecutionEventType, File, FileType, Part
+from domyn.agents.core.user_agent import http_client
 from domyn.agents.logger import get_logger
 
 logger = get_logger()
@@ -289,7 +288,7 @@ class WhatsAppChannel:
         url = f"{_GRAPH_API}/{media_id}"
         headers = {"Authorization": f"Bearer {self._token}"}
         try:
-            async with httpx.AsyncClient() as client:
+            async with http_client() as client:
                 resp = await client.get(url, headers=headers)
                 resp.raise_for_status()
                 result = resp.json().get("url")
@@ -324,7 +323,7 @@ class WhatsAppChannel:
         }
         payload = _build_send_payload(conversation_id, text, file_part)
         try:
-            async with httpx.AsyncClient() as client:
+            async with http_client() as client:
                 resp = await client.post(url, headers=headers, content=json.dumps(payload))
                 if resp.status_code not in (200, 201):
                     logger.warning("WhatsAppChannel: send failed status=%d", resp.status_code)

@@ -46,6 +46,7 @@ import websockets
 import websockets.asyncio.client as ws_client
 
 from domyn.agents.core import BaseEvent, ExecutionEventType, InteractionContext, Part
+from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.logger import get_logger, url_origin
 from domyn.agents.runner.transport import RunnerTransport
 
@@ -200,7 +201,10 @@ class WebSocketTransport(RunnerTransport):
 
             try:
                 async with ws_client.connect(
-                    self._ws_url, additional_headers=headers, **connect_kwargs
+                    self._ws_url,
+                    additional_headers=with_user_agent(headers),
+                    user_agent_header=None,
+                    **connect_kwargs,
                 ) as ws:  # type: ignore[arg-type]
                     if outbound is not None:
                         get_logger().debug(
@@ -351,7 +355,10 @@ class WebSocketTransport(RunnerTransport):
         headers = {**self._headers, "conversation-id": conversation_id}
         try:
             async with ws_client.connect(
-                self._ws_url, additional_headers=headers, open_timeout=min(self._timeout, 5.0)
+                self._ws_url,
+                additional_headers=with_user_agent(headers),
+                user_agent_header=None,
+                open_timeout=min(self._timeout, 5.0),
             ) as ws:
                 await ws.send(cancel_event.model_dump_json())
         except Exception as exc:

@@ -44,8 +44,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import httpx
-
+from domyn.agents.core.user_agent import http_client
 from domyn.agents.logger import get_logger
 
 if TYPE_CHECKING:
@@ -120,7 +119,7 @@ def window_from_model_entry(entry: Mapping[str, Any]) -> int | None:
 
 async def get_json(url: str, headers: Mapping[str, str]) -> Any:
     """One GET, no retries: this runs before a turn, and a slow answer is no answer."""
-    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
+    async with http_client(timeout=REQUEST_TIMEOUT_SECONDS) as client:
         response = await client.get(url, headers=dict(headers))
     response.raise_for_status()
     return response.json()

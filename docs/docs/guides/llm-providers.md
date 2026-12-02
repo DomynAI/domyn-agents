@@ -110,10 +110,15 @@ Default `generation_params`:
 | `cerebras`, `open_router` | `max_retries` | `int` | `3` | Attempts when the API answers with an empty body. |
 | `vllm`, `custom`, `domyn`, `cerebras`, `open_router` | `send_reasoning` | `bool` | `True` | Sends the model's reasoning back to it with its assistant messages (see [Planner strategies](planner-strategies.md)). Set it to `false` for a model that ignores it, such as one whose vLLM chat template does not read `reasoning_content`: it then sees only the short thought in each call's `reasoning` argument. |
 | `open_router` | `reasoning_supported` | `bool` | `False` | Sends `reasoning: {effort: medium}`. Set it only for models that accept the parameter: others reject the request. |
+| `open_router` | `attribution` | `dict` | Domyn Agents | Headers naming the app making the requests, for OpenRouter's [rankings and analytics](https://openrouter.ai/docs/app-attribution): `HTTP-Referer: https://github.com/domynai/domyn-agents` and `X-OpenRouter-Title: Domyn Agents` by default. Give your own to have your traffic counted as your app, or `{}` to send none. |
 
 A call that is not streamed sends nothing until the reply is whole, so any limit on it is a limit on how long the model may think: by default there is none. Connecting fails after 10 seconds, so an address nobody answers is reported at once, and TCP keepalive probes every connection, so a host that went away or a broken link fails the call in about two minutes. Keepalive reaches the first hop only: behind a gateway that still answers, a model server that died is left to the gateway's own timeouts, and a gateway that cuts silent connections (often after 60 seconds to a few minutes) cuts a long reply that is not streamed.
 
 A call that fails in a way the same request may not fail again is made again, up to three times, after 2, 8 and 30 seconds: a timeout, a dropped or refused connection, a stream the server or a proxy broke off midway, or a status of 408, 425, 429, 500, 502, 503, 504 or 529. Only then does the turn end with the error. A request the provider rejects (400, 401, 413, a prompt too long for the window) is not sent again as it is: a prompt too long is compacted and retried once (see [Context compaction](context-compaction.md)), anything else ends the turn at once. A streamed answer broken off midway is started again from the beginning, so the part already shown is followed by the whole answer. This applies to the `tool_use` and `tool_use_thought` planners (the default and the CLI's), not to `react`.
+
+### The `User-Agent`
+
+Every request an agent makes, to a provider and to anything else (MCP servers, hooks, REST tools, channels), sends `User-Agent: DomynAgents/<version>`, so a gateway or a provider can tell its traffic apart. The `DOMYN_USER_AGENT` environment variable replaces it for the whole process (printable ASCII; any other value stops the process). A `User-Agent` in a request's own headers, such as an MCP server's `headers`, is sent instead.
 
 ### `domyn`
 
