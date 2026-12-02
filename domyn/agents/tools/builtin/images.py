@@ -37,6 +37,7 @@ from domyn.agents.tools.builtin.files import (
     TOOL_BODY_SECONDS,
     answer_of,
     host_path,
+    refuse_local_unless_allowed,
     request_text,
 )
 
@@ -144,6 +145,8 @@ def image_tools(
             await backend.start()
         where = backend.tool_host if backend is not None else None
         if (backend is None) or (where is None):  # Local execution
+            # This machine's disk, which the host must allow.
+            refuse_local_unless_allowed()
             # The images the user attached to this conversation are in its state
             # folder, which is no root of the workspace: they are added for this call
             # alone, and only this conversation's. Never through a link, which would

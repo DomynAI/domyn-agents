@@ -259,9 +259,13 @@ class TestInsideTheContainer:
     def test_a_domyn_started_in_our_container_runs_its_tools_there_quietly(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("DOMYN_BACKEND", "docker")
-        for name in ("auto", "docker"):
-            assert isinstance(build_backend(name, Workspace.at(tmp_path)), LocalBackend)
+        """Our container gives it `DOMYN_ALLOWED_BACKENDS=["local"]`: `auto` is this machine."""
+        from domyn.agents import settings as host
+
+        monkeypatch.setattr(
+            host, "settings", host.HostSettings(allowed_backends=frozenset({"local"}))
+        )
+        assert isinstance(build_backend("auto", Workspace.at(tmp_path)), LocalBackend)
 
 
 class TestOnWindows:

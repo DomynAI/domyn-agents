@@ -291,6 +291,142 @@ class TestPhaseTwoWhenItIsNeeded:
         assert "SECRET_NEEDLE" not in prompt
 
 
+async def _pruned_share() -> float:
+    """The share of the threshold `_tool_heavy` comes to once pruned: under 1, so
+    pruning alone is enough at the default target."""
+    provider = _Provider()
+    compactor = _compactor()
+    messages = _tool_heavy()
+    plan = compactor.assess(messages, _agent(provider))
+    _, done = await compactor.run(messages, plan, {}, AGENT)
+    assert provider.seen == []
+    share = done.metadata["tokens_after"] / done.metadata["threshold_tokens"]
+    assert 0.1 < share < 0.95, share
+    return float(share)
+
+
+def _targeted(prune_target: float) -> Compactor:
+    return Compactor(
+        strategy=TwoPhaseCompaction(prune_target=prune_target),
+        policy=CompactionPolicy(reserve_tokens=2_000, keep_recent_tokens=1_500),
+    )
+
+
+class TestThePruneTarget:
+    """`prune_target`: pruning has to bring the request under that share of the
+    threshold for the compaction to stop there, or the middle is summarized too."""
+
+    def test_the_default_is_the_threshold_itself(self) -> None:
+        assert TwoPhaseCompaction().prune_target == 1.0
+
+    @pytest.mark.asyncio
+    async def test_a_pruning_above_the_target_goes_on_to_the_summary(self) -> None:
+        provider = _Provider()
+        state: dict[str, Any] = {}
+        compactor = _targeted(await _pruned_share() - 0.05)
+        messages = _tool_heavy()
+
+        plan = compactor.assess(messages, _agent(provider))
+        _, done = await compactor.run(messages, plan, state, AGENT)
+
+        assert len(provider.seen) == 1, "pruning fit the threshold, not the target"
+        assert read_record(state, AGENT).summary == SUMMARY
+        assert done.metadata["sufficient"] is True
+        assert "summarized" in str(done.content[0].text)
+
+    @pytest.mark.asyncio
+    async def test_a_pruning_under_the_target_stops_there(self) -> None:
+        provider = _Provider()
+        compactor = _targeted(await _pruned_share() + 0.05)
+        messages = _tool_heavy()
+
+        plan = compactor.assess(messages, _agent(provider))
+        _, done = await compactor.run(messages, plan, {}, AGENT)
+
+        assert provider.seen == []
+        assert "tool outputs dropped" in str(done.content[0].text)
+
+    @pytest.mark.asyncio
+    async def test_zero_always_summarizes(self) -> None:
+        provider = _Provider()
+        compactor = _targeted(0)
+        messages = _tool_heavy()
+
+        plan = compactor.assess(messages, _agent(provider))
+        await compactor.run(messages, plan, {}, AGENT)
+
+        assert len(provider.seen) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_failed_summary_keeps_a_pruning_that_fit_the_threshold(self) -> None:
+        """Short of the target but under the threshold: the pruning is a compaction
+        that worked, and a failed summary leaves it so."""
+        compactor = _targeted(await _pruned_share() - 0.05)
+        messages = _tool_heavy()
+
+        plan = compactor.assess(messages, _agent(_Provider(fail=True)))
+        _, done = await compactor.run(messages, plan, {}, AGENT)
+
+        assert done.metadata["changed"] is True
+        assert done.metadata["sufficient"] is True
+        assert "summary failed" in str(done.content[0].text)
+
+    @pytest.mark.asyncio
+    async def test_with_no_provider_a_pruning_under_the_threshold_is_not_called_too_little(
+        self,
+    ) -> None:
+        from domyn.agents.planner_strategy import HeuristicEstimator
+        from domyn.agents.planner_strategy.context_management.compaction import (
+            Budget,
+            CompactionPlan,
+        )
+
+        compactor = _targeted(0)
+        messages = _tool_heavy()
+        estimator = HeuristicEstimator()
+        plan = CompactionPlan(
+            needed=True,
+            budget=Budget(
+                context_window=8_000,
+                reserve_tokens=2_000,
+                current_tokens=estimator.estimate_messages(messages),
+                estimator=estimator,
+            ),
+            llm_provider=None,
+        )
+        outcome = await compactor.apply(messages, plan, {})
+
+        assert outcome.summary is None
+        assert outcome.changed is True
+        assert "tool outputs dropped" in str(outcome.note)
+
+    @pytest.mark.parametrize("value", [-0.1, 1.5])
+    def test_a_share_outside_0_to_1_is_refused(self, value: float) -> None:
+        from pydantic import ValidationError
+
+        from domyn.agents.planner_strategy.context_management.compaction import (
+            CompactionConfig,
+        )
+
+        with pytest.raises(ValidationError):
+            TwoPhaseCompaction(prune_target=value)
+        with pytest.raises(ValidationError):
+            CompactionConfig(prune_target=value)
+
+    def test_the_config_sets_it_on_two_phase(self) -> None:
+        from domyn.agents.planner_strategy.context_management.compaction import (
+            CompactionConfig,
+            build_compactor,
+        )
+
+        compactor = build_compactor(CompactionConfig(prune_target=0.8))
+        assert isinstance(compactor.strategy, TwoPhaseCompaction)
+        assert compactor.strategy.prune_target == 0.8
+        unset = build_compactor(CompactionConfig())
+        assert isinstance(unset.strategy, TwoPhaseCompaction)
+        assert unset.strategy.prune_target == 1.0
+
+
 class TestWhenTheSummaryCannotBeHad:
     @pytest.mark.asyncio
     async def test_a_failing_summarizer_keeps_the_pruning(self) -> None:
@@ -519,13 +655,21 @@ class TestTheSummarizerItself:
 
     @pytest.mark.asyncio
     async def test_the_prompt_asks_for_what_matters(self) -> None:
-        """Failures and open points are the two things a summary usually loses,
-        and both cost real work when they go: the agent repeats a failed attempt
-        or forgets what it was doing."""
+        """Failures are what a summary usually loses, and losing them costs real
+        work: the agent repeats a failed attempt."""
         prompt = ConversationSummarizer().system_prompt.lower()
         assert "failed" in prompt
-        assert "open" in prompt
         assert "invent" in prompt, "a summarizer told nothing about invention will invent"
+
+    @pytest.mark.asyncio
+    async def test_the_prompt_asks_for_what_was_done_only(self) -> None:
+        """Open points written into a summary outlive the steps after it that
+        settle them, and the model goes back to work already done; the task is in
+        the messages kept around the summary, so restating it only costs tokens."""
+        prompt = ConversationSummarizer().system_prompt.lower()
+        assert "do not list open points" in prompt
+        assert "do not restate the task" in prompt
+        assert "still open" not in prompt
 
     @pytest.mark.asyncio
     async def test_an_empty_answer_raises_rather_than_returning_nothing(self) -> None:

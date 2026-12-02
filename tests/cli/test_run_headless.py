@@ -4,17 +4,32 @@ import os
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+import respx
 import yaml
 from typer.testing import CliRunner
 
+from domyn.agents import BaseEvent, ExecutionEventType, Part, Runner
 from domyn.agents.cli.cli import app
 from domyn.agents.cli.commands.run_headless import command as run_headless
-from domyn.agents.cli.commands.run_headless.command import DEFAULT_INSTRUCTIONS, run_headless_config
+from domyn.agents.cli.commands.run_headless.command import (
+    DEFAULT_COMPACTION_MAX_TOKENS,
+    DEFAULT_COMPACTION_PRUNE_TARGET,
+    DEFAULT_INSTRUCTIONS,
+    run_headless_config,
+)
 from domyn.agents.instructions import load_declared
 from domyn.agents.interfaces.cli import config as cli_config
 from domyn.agents.interfaces.cli.state import CliState
 from domyn.agents.loader import load_application_from_file
+from domyn.agents.planner_strategy.context_management.budget import CONTEXT_USAGE_METADATA_KEY
+from domyn.agents.planner_strategy.context_management.compaction import (
+    DEFAULT_RESERVE_TOKENS,
+    AgenticCompaction,
+    TwoPhaseCompaction,
+)
+from domyn.agents.tools.builtin import BuiltinBundleConfig
 from tests.cli.test_repl_session import _repl
 
 ENDPOINT = "http://127.0.0.1:8787/v1"
@@ -37,13 +52,41 @@ def _config(**given: Any) -> dict[str, Any]:
 
 
 class TestTheConfiguration:
+    def test_the_agent_does_not_stream(self) -> None:
+        """A reply that is not streamed has no read timeout, so a long generation is not cut."""
+        assert _config()["agents"][0]["stream"] is False
+
     def test_what_is_not_given_is_left_to_the_endpoint(self) -> None:
         provider = _config()["llm_providers"][0]
         assert provider["url"] == f"{ENDPOINT}/chat/completions"
         assert "context_window" not in provider
         assert "api_key" not in provider
         assert provider["generation_params"] == {"max_tokens": None, "temperature": None}
-        assert _config()["planner_strategies"][0]["compactor"] == {"strategy": "two_phase"}
+        assert _config()["planner_strategies"][0]["compactor"] == {
+            "strategy": "agentic",
+            "max_context_tokens": DEFAULT_COMPACTION_MAX_TOKENS,
+            "prune_target": DEFAULT_COMPACTION_PRUNE_TARGET,
+        }
+
+    def test_compaction_starts_at_128k_unless_told_otherwise(self) -> None:
+        compactor = _config()["planner_strategies"][0]["compactor"]
+        assert compactor["max_context_tokens"] == DEFAULT_COMPACTION_MAX_TOKENS == 128_000
+        lowered = _config(compaction_max_tokens=64_000)["planner_strategies"][0]["compactor"]
+        assert lowered["max_context_tokens"] == 64_000
+        assert (
+            "max_context_tokens"
+            not in (_config(compaction_max_tokens=None)["planner_strategies"][0]["compactor"])
+        )
+
+    def test_pruning_is_enough_only_under_80_percent_unless_told_otherwise(self) -> None:
+        compactor = _config()["planner_strategies"][0]["compactor"]
+        assert compactor["prune_target"] == DEFAULT_COMPACTION_PRUNE_TARGET == 0.8
+        raised = _config(compaction_prune_target=0.5)["planner_strategies"][0]["compactor"]
+        assert raised["prune_target"] == 0.5
+        assert (
+            "prune_target"
+            not in (_config(compaction_prune_target=None)["planner_strategies"][0]["compactor"])
+        )
 
     def test_the_model_limits_and_effort_are_passed_in(self) -> None:
         config = _config(
@@ -58,8 +101,8 @@ class TestTheConfiguration:
         assert provider["generation_params"]["reasoning_effort"] == "high"
         # The variable's name, never the key itself.
         assert provider["api_key"] == "${OPENAI_API_KEY}"
-        # Room for one whole reply under the window.
-        assert config["planner_strategies"][0]["compactor"]["reserve_tokens"] == 393_216
+        # The reserve is left to the provider's reply ceiling, after the share.
+        assert "reserve_tokens" not in config["planner_strategies"][0]["compactor"]
 
     def test_the_tools_reach_the_machine_it_runs_on(self) -> None:
         bundle = _config()["tool_bundles"][0]
@@ -86,10 +129,110 @@ class TestTheConfiguration:
         # Passed explicitly as None, so the provider's 0.7 is not merged in: sent as null.
         assert agent.llm_provider.generation_params["temperature"] is None
         assert agent.planner.max_iterations == 1000  # type: ignore[attr-defined]
+        assert agent.planner.forward_verbatim_enabled is False  # type: ignore[attr-defined]
+        manager = agent.planner.context_manager  # type: ignore[attr-defined]
+        assert "FORWARD_VERBATIM" not in manager._build_system_prompt(agent, None, "task")
+        compactor = agent.planner.compactor  # type: ignore[attr-defined]
+        assert compactor.policy.max_context_tokens == DEFAULT_COMPACTION_MAX_TOKENS
+        # The model compacts its own context, and two_phase at the threshold.
+        assert isinstance(compactor.strategy, AgenticCompaction)
+        assert isinstance(compactor.strategy.fallback, TwoPhaseCompaction)
+        assert compactor.strategy.fallback.prune_target == DEFAULT_COMPACTION_PRUNE_TARGET
+        assert "compact_context" in {tool.name for tool in compactor.strategy.model_tools()}
         loaded = await load_declared(agent)
         assert loaded is not None
         assert "Do not ask questions." in loaded.agent[0].text
         assert loaded.agent[0].path is None
+
+
+class TestCompactionFollowsTheEffectiveMaxTokens:
+    """The reserve is the reply ceiling after `max_tokens_share`, as everywhere in the
+    CLI: a `--max-tokens` as large as the window compacts at half of it. Written into
+    the config as a `reserve_tokens`, it reserved the whole window and every request
+    over the tenth floor (4,000 here) was compacted.
+
+    Through the runner, against the endpoint the config names, so what is checked is
+    whether a turn of the loaded agent compacts, not only the threshold it computes.
+    The sizes leave room for what every request carries besides the message (tool
+    definitions, instructions: about 6,000 tokens).
+    """
+
+    WINDOW = 40_000
+
+    async def _turn(self, tmp_path: Path, text: str, **given: Any) -> list[BaseEvent]:
+        path = tmp_path / "config.yaml"
+        path.write_text(yaml.safe_dump(_config(context_window=self.WINDOW, **given)))
+        agent = await load_application_from_file(str(path))
+        answer = {
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "done"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"completion_tokens": 1},
+        }
+        user_input = BaseEvent(
+            event_type=ExecutionEventType.USER_INPUT, author="user", content=[Part(text=text)]
+        )
+        with respx.mock:
+            respx.post(f"{ENDPOINT}/chat/completions").mock(
+                return_value=httpx.Response(200, json=answer)
+            )
+            return [
+                event
+                async for event in Runner().run(
+                    application_name="test",
+                    user_id="u",
+                    user_input=user_input,
+                    root=agent,
+                    conversation_id="c1",
+                )
+            ]
+
+    @staticmethod
+    def _compacted(events: list[BaseEvent]) -> bool:
+        return any(e.event_type == ExecutionEventType.CONTEXT_COMPACTION_START for e in events)
+
+    @staticmethod
+    def _threshold(events: list[BaseEvent]) -> int:
+        start = next(e for e in events if e.event_type == ExecutionEventType.LLM_START)
+        return int(start.metadata[CONTEXT_USAGE_METADATA_KEY]["threshold_tokens"])
+
+    def test_no_reserve_is_written_into_the_config(self) -> None:
+        compactor = _config(context_window=self.WINDOW, max_tokens=self.WINDOW)[
+            "planner_strategies"
+        ][0]["compactor"]
+        assert "reserve_tokens" not in compactor
+
+    @pytest.mark.asyncio
+    async def test_under_half_the_window_it_does_not_compact(self, tmp_path: Path) -> None:
+        # ~8,000 tokens of request: over the tenth floor, under half the window.
+        events = await self._turn(tmp_path, "x" * 24_000, max_tokens=self.WINDOW)
+        assert self._threshold(events) == self.WINDOW // 2
+        assert not self._compacted(events)
+
+    @pytest.mark.asyncio
+    async def test_past_half_the_window_it_compacts(self, tmp_path: Path) -> None:
+        # ~22,000 tokens of request: past half the window, under the window.
+        events = await self._turn(tmp_path, "x" * 66_000, max_tokens=self.WINDOW)
+        assert self._threshold(events) == self.WINDOW // 2
+        assert self._compacted(events)
+
+    @pytest.mark.asyncio
+    async def test_a_smaller_max_tokens_is_reserved_as_it_is(self, tmp_path: Path) -> None:
+        events = await self._turn(tmp_path, "x" * 24_000, max_tokens=4_000)
+        assert self._threshold(events) == self.WINDOW - 4_000
+        assert not self._compacted(events)
+
+    @pytest.mark.asyncio
+    async def test_without_max_tokens_the_default_reserve_applies(self, tmp_path: Path) -> None:
+        under = await self._turn(tmp_path, "x" * 45_000)
+        assert self._threshold(under) == self.WINDOW - DEFAULT_RESERVE_TOKENS
+        assert not self._compacted(under)
+        # ~25,000 tokens: past the window less the default reserve.
+        assert self._compacted(await self._turn(tmp_path, "x" * 75_000))
 
 
 @pytest.fixture
@@ -128,6 +271,45 @@ class TestTheCommand:
         written = yaml.safe_load((state / "config.yaml").read_text())
         assert written["llm_providers"][0]["api_key"] == "${RUN_HEADLESS_TEST_KEY}"
         assert written["llm_providers"][0]["url"] == f"{ENDPOINT}/chat/completions"
+
+    @pytest.mark.parametrize(
+        ("given", "cap"), [([], 128_000), (["--compaction-max-tokens", "50000"], 50_000)]
+    )
+    def test_the_compaction_cap_is_written(
+        self, tmp_path: Path, started: dict[str, Any], given: list[str], cap: int
+    ) -> None:
+        state = tmp_path / "state"
+        result = _invoke("--model_name", "m", "--state-dir", str(state), *given, "x")
+        assert result.exit_code == 0, result.output
+        written = yaml.safe_load((state / "config.yaml").read_text())
+        assert written["planner_strategies"][0]["compactor"]["max_context_tokens"] == cap
+
+    @pytest.mark.parametrize(
+        ("given", "target"), [([], 0.8), (["--compaction-prune-target", "1"], 1.0)]
+    )
+    def test_the_prune_target_is_written(
+        self, tmp_path: Path, started: dict[str, Any], given: list[str], target: float
+    ) -> None:
+        state = tmp_path / "state"
+        result = _invoke("--model_name", "m", "--state-dir", str(state), *given, "x")
+        assert result.exit_code == 0, result.output
+        written = yaml.safe_load((state / "config.yaml").read_text())
+        assert written["planner_strategies"][0]["compactor"]["prune_target"] == target
+
+    def test_a_prune_target_outside_0_to_1_is_refused(
+        self, tmp_path: Path, started: dict[str, Any]
+    ) -> None:
+        result = _invoke(
+            "--model_name",
+            "m",
+            "--state-dir",
+            str(tmp_path / "s"),
+            "--compaction-prune-target",
+            "1.5",
+            "x",
+        )
+        assert result.exit_code == 2
+        assert not started
 
     def test_no_reasoning_effort_is_sent_unless_given(
         self, tmp_path: Path, started: dict[str, Any]
@@ -267,6 +449,8 @@ class TestAConfigFile:
             ["--model_name", "m"],
             ["--model_url", ENDPOINT],
             ["--workspace", "/tmp"],
+            ["--compaction-max-tokens", "64000"],
+            ["--compaction-prune-target", "0.5"],
             # An option's default given explicitly is still an option given.
             ["--reasoning-effort", "default"],
         ],
@@ -307,6 +491,39 @@ class TestAConfigFile:
         )
         assert result.exit_code == 0, result.output
         assert os.environ["SETUP_ONLY_KEY"] == "from-credentials"
+
+    def test_commands_start_where_it_was_started_and_the_files_reach_everything(
+        self, tmp_path: Path, started: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app_dir = tmp_path / "app"
+        app_dir.mkdir()
+        monkeypatch.chdir(app_dir)
+        result = _invoke("--model_name", "m", "--state-dir", str(tmp_path / "s"), "x")
+        assert result.exit_code == 0, result.output
+        written = yaml.safe_load((tmp_path / "s" / "config.yaml").read_text())
+        bundle = written["tool_bundles"][0]
+        assert bundle["workspace"] == str(app_dir)
+        assert bundle["extra_roots"] == ["/"]
+        tools = BuiltinBundleConfig(**bundle).build()
+        # A relative path is the task's folder, and anything else is still in reach.
+        assert tools.workspace.resolve("extract.js") == app_dir.resolve() / "extract.js"
+        assert tools.workspace.contains(Path("/tmp").resolve())
+        standing = written["agents"][0]["standing_instructions"]["source"]["agent"]
+        assert standing.startswith(DEFAULT_INSTRUCTIONS)
+        assert f"You start in `{app_dir}`" in standing
+
+    def test_a_workspace_given_is_the_only_folder(
+        self, tmp_path: Path, started: dict[str, Any]
+    ) -> None:
+        result = _invoke(
+            "--model_name", "m", "--state-dir", str(tmp_path / "s"), "--workspace", "/srv", "x"
+        )
+        assert result.exit_code == 0, result.output
+        written = yaml.safe_load((tmp_path / "s" / "config.yaml").read_text())
+        assert written["tool_bundles"][0]["workspace"] == "/srv"
+        assert written["tool_bundles"][0]["extra_roots"] == []
+        standing = written["agents"][0]["standing_instructions"]["source"]["agent"]
+        assert standing == DEFAULT_INSTRUCTIONS
 
     def test_without_it_the_endpoint_and_model_are_needed(
         self, tmp_path: Path, started: dict[str, Any]

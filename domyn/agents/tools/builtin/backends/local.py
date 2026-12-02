@@ -1,6 +1,17 @@
-"""Commands run on this machine, in the workspace directory."""
+"""Commands run on this machine, in the workspace directory.
+
+Importable only where the process has ``local`` (``DOMYN_ALLOWED_BACKENDS``,
+``domyn/agents/settings.py``): elsewhere importing it raises ``ImportError``.
+"""
 
 from __future__ import annotations
+
+from domyn.agents.tools.builtin.backends.base import refuse_import_unless_allowed
+
+refuse_import_unless_allowed("local")
+
+# The guard above must run before anything else of this module is defined.
+# ruff: noqa: E402
 
 import asyncio
 import contextlib

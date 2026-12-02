@@ -87,6 +87,7 @@ The settings you are most likely to change:
 | Setting | What it does |
 |---|---|
 | `context_window` | The model's context window, in tokens. Left out (`auto` in the wizard), the session asks the provider at start and assumes 150,000 when it cannot answer; `/context` shows the window it got. Set it when the provider reports none, or a wrong one: the session compacts the conversation based on it. |
+| `max_tokens_share` | On the provider, `0.5` unless written: the largest share of the context window `max_tokens` may claim. Above it, the provider sends and reserves that share instead, so the prompt keeps the rest; needed for a model whose longest reply is its whole window, declared with `max_tokens` equal to it, which a server checking prompt plus reply would otherwise refuse on every request. The file keeps the `max_tokens` written; `/config` shows the share. Kept when `domyn setup` or `/model` rewrites the file. |
 | `send_reasoning` | On the provider, `true` unless written. `false` stops the model's reasoning being sent back to it, for a model that ignores it (a vLLM chat template that does not read `reasoning_content`): it then sees only the short thought in each call's `reasoning` argument. Kept when `domyn setup` or `/model` rewrites the file. |
 | `vision` | On the provider, `true` when the model reads images, which gives the agent `read_image` with the `files` tools. Written by `domyn setup` and `/model` from the image they send the model, and replaced by that check every time they run: set it by hand only for a model you changed by hand, and expect the next `domyn setup` or `/model` to decide it again. |
 | `stream` | `true` prints the answer as it is generated, `false` when it is complete. |
@@ -97,7 +98,7 @@ The settings you are most likely to change:
 | `backend` | Where the tools run. `auto` (default) uses a [Docker container](tools-and-approvals.md) when Docker is running, and your machine, with a warning, when it is not. `docker` always uses the container and refuses to start without Docker. `local` runs everything on your machine. **A container is not your machine**: the config is read-only there, and only mounted files exist; see [the differences](tools-and-approvals.md#running-the-tools-in-a-docker-container). The container's options go in a `docker` block: `image`, `allowed_network` (`public`, `none` or a list of hosts; see [what commands can reach](tools-and-approvals.md#what-commands-can-reach-on-the-network)), `memory`, `cpus` and `docker_binary`. |
 | `isolate_environment` | `false` lets commands use the environment you run `domyn` from instead of a virtual environment per conversation. |
 | `allowed_env` | Names of environment variables that commands may see. |
-| `compactor.strategy` | How the conversation is shortened: `two_phase` (default), `prune_only` (never calls the model) or `noop` (never shortens). |
+| `compactor.strategy` | How the conversation is shortened: `two_phase` (default), `prune_only` (never calls the model), `noop` (never shortens) or `agentic` (the agent chooses what to summarize, with `two_phase` at the threshold; see [Context compaction](../guides/context-compaction.md#letting-the-model-choose)). |
 
 ### The browser
 

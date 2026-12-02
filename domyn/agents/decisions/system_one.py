@@ -20,6 +20,7 @@ from typing import Any, ClassVar
 
 import httpx
 
+from domyn.agents.core.user_agent import http_client
 from domyn.agents.decisions.base import DecisionProvider
 from domyn.agents.decisions.models import Answer, Decision, Provenance, Question
 from domyn.agents.logger import get_logger
@@ -61,7 +62,7 @@ class SystemOneProvider(DecisionProvider):
             # Slightly over the decision timeout: `asyncio.wait_for` in the base
             # class is the real deadline, and a transport that gives up first
             # would report a transport error instead of a timeout.
-            self._client = httpx.AsyncClient(timeout=self.timeout_s + 1.0)
+            self._client = http_client(timeout=self.timeout_s + 1.0)
         return self._client
 
     async def aclose(self) -> None:

@@ -27,6 +27,7 @@ from typing import Any
 
 import httpx
 
+from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.logger import get_logger
 
 CHROME_VERSIONS_URL = (
@@ -202,7 +203,9 @@ def _extract(archive: Path, dest: Path) -> None:
 
 
 def _latest_stable(key: str) -> tuple[str, str]:
-    response = httpx.get(CHROME_VERSIONS_URL, timeout=30.0, follow_redirects=True)
+    response = httpx.get(
+        CHROME_VERSIONS_URL, headers=with_user_agent(), timeout=30.0, follow_redirects=True
+    )
     response.raise_for_status()
     stable: dict[str, Any] = response.json()["channels"]["Stable"]
     for entry in stable["downloads"]["chrome"]:
@@ -243,7 +246,11 @@ def download_chrome(
             archive = Path(scratch) / "chrome.zip"
             with (
                 httpx.stream(
-                    "GET", url, timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True
+                    "GET",
+                    url,
+                    headers=with_user_agent(),
+                    timeout=httpx.Timeout(30.0, read=120.0),
+                    follow_redirects=True,
                 ) as response,
                 open(archive, "wb") as out,
             ):

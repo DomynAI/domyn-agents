@@ -209,7 +209,7 @@ def test_send_fails_when_turn_already_gone():
 
 
 def test_timeout_clears_both_call_maps():
-    """A stale _session_by_call entry would hold the turn open for the pod's
+    """A stale _session_by_call entry would hold the turn open for the process's
     lifetime, since send() now reads it."""
 
     async def scenario():
@@ -247,7 +247,7 @@ def test_future_error_clears_both_call_maps():
 
 def test_cancellation_during_tool_start_clears_both_call_maps():
     """A user stop cancels call_tool mid-send: CancelledError must not skip cleanup,
-    or the maps would hold the turn open for the pod's lifetime."""
+    or the maps would hold the turn open for the process's lifetime."""
 
     async def scenario():
         adapter, mock_client = _make_adapter()

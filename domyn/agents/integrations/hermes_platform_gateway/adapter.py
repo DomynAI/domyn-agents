@@ -164,9 +164,9 @@ class DomynPlatformAdapter(BasePlatformAdapter):
     ) -> None:
         super().__init__(config=config, platform=Platform("domyn"))
         self._channel_id = channel_id
-        # Reconciles pod settings (currently the command-approval mode) against
+        # Reconciles process settings (currently the command-approval mode) against
         # the platform configuration. Driven per turn from _handle_agent_start so
-        # a configuration activated after this pod spawned still takes effect.
+        # a configuration activated after this process started still takes effect.
         # None disables the per-turn sync entirely (tests, missing config URL).
         self._config_syncer = config_syncer
         # Per-conversation state — keyed by adapter-internal session_key.
@@ -1035,11 +1035,11 @@ class DomynPlatformAdapter(BasePlatformAdapter):
             timestamp=datetime.now(),
         )
 
-        # Reconcile pod settings against this turn's configuration before the
+        # Reconcile process settings against this turn's configuration before the
         # agent runs. Approval mode is only ever consulted DURING a turn, so
         # syncing here means the turn always executes under the configuration the
         # platform just pointed us at — including a configuration activated after
-        # this pod spawned (new uid, carried on the turn). Awaited, not
+        # this process started (new uid, carried on the turn). Awaited, not
         # fire-and-forget: the dangerous direction is a re-ENABLED approval
         # requirement landing after the turn already ran unguarded. Bounded and
         # fail-open inside sync(), so a slow/broken config endpoint delays the

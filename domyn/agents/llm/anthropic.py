@@ -6,9 +6,9 @@ import time
 from collections.abc import AsyncGenerator
 from typing import Any, ClassVar
 
-import httpx
 from pydantic import Field
 
+from domyn.agents.core.user_agent import http_client
 from domyn.agents.llm.base import (
     BaseLLMProvider,
     LLMMessage,
@@ -284,7 +284,7 @@ class AnthropicProvider(BaseLLMProvider):
 
         log_inference_request(logger, self.url, payload)
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with http_client(timeout=60.0) as client:
             response = await client.post(self.url, headers=headers, json=payload)
             await raise_for_status(logger, response, "Anthropic")
             data = response.json()
@@ -399,7 +399,7 @@ class AnthropicProvider(BaseLLMProvider):
 
         log_inference_request(logger, self.url, payload, stream=True)
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with http_client(timeout=60.0) as client:
             response = await client.post(self.url, headers=headers, json=payload)
             await raise_for_status(logger, response, "Anthropic")
 

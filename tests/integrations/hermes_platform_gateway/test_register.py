@@ -283,7 +283,7 @@ def test_register_connects_without_the_configuration_id(monkeypatch, relay):
 
 
 def test_register_runs_boot_config_sync(monkeypatch, boot_config_sync):
-    """The pod must converge before serving its first turn."""
+    """The process must converge before serving its first turn."""
     _set_env(monkeypatch)
 
     with (

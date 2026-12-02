@@ -125,16 +125,15 @@ _HYPERLINK = re.compile(r"\x1b\]8;[^\x1b\x07]*(?:\x1b\\|\x07)")
 def _track_step(spinner: Spinner, kind: ExecutionEventType) -> None:
     """Tell the spinner when a model call or a tool starts and stops, for its clock.
 
-    Once the answer streams it goes quiet altogether until the call ends.
+    Tokens change nothing: the model call is still running while its answer, or
+    a tool call that streams nothing, is being written.
 
     Errors end a step too: a provider failure yields no LLM_END, and a clock left
     running through the error would be a lie. So does an approval: the human is
     the slow part then, and the session restarts the tool's clock once the
     answer is in (no second TOOL_START follows it).
     """
-    if kind is ExecutionEventType.RESPONSE_TOKEN:
-        spinner.streaming()
-    elif kind is ExecutionEventType.LLM_START:
+    if kind is ExecutionEventType.LLM_START:
         spinner.thinking()
     elif kind is ExecutionEventType.TOOL_START:
         spinner.executing()
@@ -241,16 +240,28 @@ class EventRenderer:
         # The activity line is erased before anything is written and redrawn
         # after, so it never ends up interleaved with the transcript. Doing it
         # here, once, is why no individual print has to remember.
+        #
+        # Except a token rendered as markdown: most of them print nothing (the
+        # line is not finished yet), and erasing the line for each would make the
+        # spinner blink at the rate the model writes. Those are paused where
+        # something is actually written (`_pause_spinner`).
         if self._spinner is not None:
-            self._spinner.pause()
+            if not (event.event_type is ExecutionEventType.RESPONSE_TOKEN and self._markdown):
+                self._spinner.pause()
             _track_step(self._spinner, event.event_type)
         try:
             self._render(event)
         finally:
-            # Not while a token stream is open: the answer is arriving on that
-            # same line, and a spinner would fight it for the cursor.
-            if self._spinner is not None and not self._streaming:
+            # As markdown the answer is printed in whole lines, so the cursor is
+            # always at the start of one and the spinner can draw there. As plain
+            # text it may be left in the middle of the answer's line, and a
+            # spinner would fight the stream for the cursor.
+            if self._spinner is not None and (self._markdown or not self._streaming):
                 self._spinner.resume()
+
+    def _pause_spinner(self) -> None:
+        if self._spinner is not None:
+            self._spinner.pause()
 
     def _render(self, event: BaseEvent) -> None:
         kind = event.event_type
@@ -595,10 +606,13 @@ class EventRenderer:
             # stream first: a thought belongs to the trace, not inside a
             # half-printed answer.
             if part.thought:
+                self._pause_spinner()
                 self._close_stream()
                 self._show_thought(part.thought)
             if part.text:
                 if not self._streaming:
+                    # It may print a blank line, outside `_print_rows`.
+                    self._pause_spinner()
                     self._begin_answer()
                 self._streaming = True
                 self._streamed += part.text
@@ -665,6 +679,10 @@ class EventRenderer:
         return [row for _, row in self._in_flight]
 
     def _print_rows(self, rows: list[Text]) -> None:
+        if rows:
+            # A token rendered as markdown does not pause the spinner up front
+            # (see `render`): this is where it turns out to print something.
+            self._pause_spinner()
         for row in rows:
             # soft_wrap: the stream has already fitted every row to the width, and
             # a code line wider than the window is left for the terminal to fold —

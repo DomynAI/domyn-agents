@@ -103,7 +103,7 @@ app.command(
     "run-headless",
     help="Carry out one task on your own: no questions, no follow-up, then exit (no setup needed)",
     epilog=(
-        "The endpoint is --base-url, the model --model, and the key the environment variable "
+        "The endpoint is --model_url, the model --model_name, and the key the environment variable "
         "--api-key-env names. Every tool call is approved automatically. "
         "Nothing in ~/.domyn is read: the session keeps its configuration and history in "
         "--state-dir."

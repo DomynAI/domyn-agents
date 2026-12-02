@@ -10,6 +10,7 @@ import random
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.integrations.utils import SeenWindow, resume_headers
 from domyn.agents.logger import get_logger
 
@@ -123,7 +124,7 @@ class DomynRelayClient:
                 # tag its logs.
                 #
                 # ``run_config`` carries the turn's ``config_id``, which the
-                # adapter needs to reconcile pod settings against the (possibly
+                # adapter needs to reconcile process settings against the (possibly
                 # newly activated) configuration. Only that one field is lifted
                 # out and passed on: ``run_config`` as a whole is PII, so it must
                 # not travel further into the plugin than this boundary.
@@ -166,7 +167,11 @@ class DomynRelayClient:
                 # Resume from the last processed event so the relay replays only the
                 # events missed while disconnected (built per attempt).
                 headers = resume_headers(self._headers, cursor["last"])
-                async with websockets.connect(self._ws_url, additional_headers=headers) as ws:
+                async with websockets.connect(
+                    self._ws_url,
+                    additional_headers=with_user_agent(headers),
+                    user_agent_header=None,
+                ) as ws:
                     self._ws = ws
                     attempt = 0
                     await self._consume(ws, cursor)

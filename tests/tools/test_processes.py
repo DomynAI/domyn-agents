@@ -519,7 +519,7 @@ class TestWaitingForIt:
     A poll loop costs a turn per look and re-reads the conversation each time;
     two minutes of watching would be dozens of turns. Waiting happens in the
     shell, on the machine the process is on, which is also why it works
-    unchanged against a pod behind a one-shot endpoint.
+    unchanged against a remote backend behind a one-shot endpoint.
     """
 
     @pytest.mark.asyncio
@@ -748,7 +748,7 @@ class TestNoCallBlocksForever:
     def test_the_initial_yield_is_capped_too(self) -> None:
         """Without this, `run_command(..., timeout=7200)` blocks for two hours
         and walks straight past the waiting budget, which only ever saw
-        `check_command`. The pod's own ceiling would catch it there; nothing
+        `check_command`. The remote backend's own ceiling would catch it there; nothing
         would catch it locally."""
         assert processes.block_seconds(7200, 120) == processes.MAX_BLOCK_S
 
@@ -977,11 +977,32 @@ class TestTheFilesystemIsTheTruth:
     store trimmed, a front-end keeping its own — used to orphan it permanently.
     """
 
+    def test_an_exit_code_ends_it_while_the_wrapper_tidies_up(self) -> None:
+        """The wrapper lives on after the command, to compact the log once more:
+        its pid alive with an exit code written is a command that has finished."""
+        found = processes.parse_discover(
+            "\n".join(
+                [
+                    "P abcd1234 1 0 0 1700000000 1700000001",
+                    "C abcd1234 echo done",
+                    "P 0123abcd 1 - 0 1700000000 1700000001",
+                    "C 0123abcd sleep 30",
+                ]
+            )
+        )
+        assert {h: (v["running"], v["exit_code"]) for h, v in found.items()} == {
+            "abcd1234": (False, 0),
+            "0123abcd": (True, None),
+        }
+
     @pytest.mark.asyncio
     async def test_processes_are_found_with_no_state_at_all(self, backend: LocalBackend) -> None:
-        for command in ("sleep 30", "echo done"):
+        # `echo` is waited for until it has ended, which the wait returns on at
+        # once: given 0.15 s like the sleep, on a busy machine it could still be
+        # starting when the listing looked.
+        for command, yield_s in (("sleep 30", 0.15), ("echo done", 30)):
             record = processes.new_record(command, "conv-x")
-            await backend.run(processes.build_launch(record, yield_s=0.15), timeout=60)
+            await backend.run(processes.build_launch(record, yield_s=yield_s), timeout=60)
 
         found = processes.parse_discover(
             (await backend.run(processes.build_discover("conv-x"), timeout=60)).stdout

@@ -19,7 +19,7 @@ from domyn.agents.logger import get_logger
 from domyn.agents.tools.base import ToolResult
 
 # NOTE: ``.client`` is imported lazily inside the functions that need it (not at
-# module top level) because it imports ``hermes_cli`` — a pod-runtime-only
+# module top level) because it imports ``hermes_cli`` — a gateway-runtime-only
 # package that isn't a pyproject dependency. Importing it here would make the
 # whole plugin package un-importable in a bare environment (CI, the
 # no-circular-imports check). Same reason ``.adapter`` (which needs ``gateway.*``)
@@ -277,10 +277,10 @@ def _build_config_syncer(**kwargs: Any) -> Any:
 def _sync_config_at_boot(syncer: Any) -> None:
     """Reconcile approval mode once at register, before any turn is served.
 
-    Unconditional (not gated on the tool-refresh interval): without it the pod
+    Unconditional (not gated on the tool-refresh interval): without it the process
     would serve its first turn under whatever mode is on disk, and the per-turn
     sync in ``_handle_agent_start`` would only correct it from then on. Uses the
-    pod's spawn-time configuration id — later turns pass their own.
+    process's start-time configuration id — later turns pass their own.
     """
     syncer.sync_blocking()
 
@@ -364,7 +364,7 @@ def register(ctx: Any) -> None:
     adapter_slot: list[Any] = [None]
 
     try:
-        # This pod's relay connection has never carried the configuration id.
+        # This process's relay connection has never carried the configuration id.
         ws_url, headers = relay_connection(replace(settings, configuration_id=None))
     except Exception as exc:
         logger.warning(
@@ -373,7 +373,7 @@ def register(ctx: Any) -> None:
         logger.debug("platform-gateway: relay connection detail: %s", exc)
         return
 
-    # One syncer per pod, shared by the boot sync below and the per-turn sync in
+    # One syncer per process, shared by the boot sync below and the per-turn sync in
     # the adapter, so both share the edge-trigger memo and can't double-write
     # config.yaml. ``default_config_id`` is the spawn-time id, used when a turn
     # carries none.

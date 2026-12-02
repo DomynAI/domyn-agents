@@ -25,6 +25,11 @@ is no clock at all — only the ball. The renderer reports the edges
 (:meth:`Spinner.thinking`, :meth:`Spinner.executing`, :meth:`Spinner.idle`). A
 clock spanning both kinds would answer neither "is the model slow" nor "is the
 command stuck". The turn's total is printed once, when it ends, by the session.
+
+``thinking`` runs through a streamed answer too, until ``LLM_END``. It used to
+go quiet at the first token, on the grounds that the text was the sign of life;
+but a model that writes a line and then a long tool call streams nothing while
+it writes the call, and a screen that stops moving looks like a hang.
 """
 
 from __future__ import annotations
@@ -68,8 +73,6 @@ class Spinner:
         self._drawing = False
         # The step in flight and when it began; None between steps.
         self._phase: tuple[str, float] | None = None
-        # The answer is arriving: nothing to wait for, so nothing is drawn.
-        self._quiet = False
         self._frame = 0
         self._dirty = False
 
@@ -91,27 +94,14 @@ class Spinner:
         needs the clock.
         """
         self._phase = (_THINKING, time.monotonic())
-        self._quiet = False
 
     def executing(self) -> None:
         """A tool began running: show the clock, labelled and timed from now."""
         self._phase = (_EXECUTING, time.monotonic())
-        self._quiet = False
 
     def idle(self) -> None:
         """The step is over: no clock until the next one starts."""
         self._phase = None
-        self._quiet = False
-
-    def streaming(self) -> None:
-        """The model's answer has started arriving: neither ball nor clock.
-
-        The text itself is the sign of life, and a "thinking" clock under an
-        answer being written says the opposite of what is happening. Lasts
-        until the next step boundary (LLM_END, TOOL_START, ...).
-        """
-        self._phase = None
-        self._quiet = True
 
     def _clock(self) -> str:
         if self._phase is None:
@@ -141,8 +131,6 @@ class Spinner:
         the spinner's own line — it is the same indicator, drawn elsewhere. The
         clock is empty between steps.
         """
-        if self._quiet:
-            return "", ""
         clock = self._clock()
         if not self._enabled:
             # No animation: the clock alone still answers the question.
@@ -180,17 +168,19 @@ class Spinner:
         self._erase()
 
     def resume(self) -> None:
-        """Draw again. The clock is left alone: it times the model call, not the gap."""
+        """Draw again. The clock is left alone: it times the model call, not the gap.
+
+        So is the ball: the renderer resumes after every token of an answer, and
+        sending it back to the left edge each time would hold it there.
+        """
         if not self._enabled or self._task is None:
             return
-        self._frame = 0
         self._drawing = True
 
     async def stop(self) -> None:
         """Stop for good and leave the line clean."""
         # A turn interrupted mid-step never sees the step's end.
         self._phase = None
-        self._quiet = False
         task, self._task = self._task, None
         self._drawing = False
         if task is not None:
@@ -229,8 +219,6 @@ class Spinner:
             self._drawing = False
 
     def _draw(self) -> None:
-        if self._quiet:
-            return
         clock = self._clock()
         position = self._frame % _TRACK
         self._frame += 1

@@ -241,6 +241,7 @@ class PlannerStrategyFactory:
 
 
 __all__ = [
+    "AgenticCompaction",
     "CompactionPolicy",
     "Compactor",
     "ContextManagerFactory",
@@ -262,6 +263,7 @@ _LAZY_EXPORTS = {
     "ReactPlannerStrategy": "domyn.agents.planner_strategy.react",
     "ToolUsePlannerStrategy": "domyn.agents.planner_strategy.tool_use",
     "ToolUseWithThoughtPlannerStrategy": "domyn.agents.planner_strategy.tool_use_thought",
+    "AgenticCompaction": "domyn.agents.planner_strategy.context_management.compaction",
     "Compactor": "domyn.agents.planner_strategy.context_management.compaction",
     "CompactionPolicy": "domyn.agents.planner_strategy.context_management.compaction",
     "PruneOnlyCompaction": "domyn.agents.planner_strategy.context_management.compaction",
@@ -274,6 +276,9 @@ _LAZY_EXPORTS = {
 if TYPE_CHECKING:
     from domyn.agents.planner_strategy.context_management.budget import (
         HeuristicEstimator as HeuristicEstimator,
+    )
+    from domyn.agents.planner_strategy.context_management.compaction import (
+        AgenticCompaction as AgenticCompaction,
     )
     from domyn.agents.planner_strategy.context_management.compaction import (
         CompactionPolicy as CompactionPolicy,
