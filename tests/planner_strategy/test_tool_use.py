@@ -2486,12 +2486,21 @@ class TestToolUseWithThoughtPlannerStrategy:
         assert any(e.event_type == ExecutionEventType.ERROR_OCCURRED for e in events)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("status", "doubted"), [(400, True), (413, True), (401, False)])
+    @pytest.mark.parametrize(
+        ("status", "body", "doubted"),
+        [
+            (400, "request exceeds the upstream limit", True),
+            (413, "request refused upstream", True),
+            (400, "invalid tool_choice", False),
+            (401, "request exceeds the upstream limit", False),
+        ],
+    )
     async def test_a_rejection_in_unknown_words_makes_a_taken_window_compact_again(
-        self, monkeypatch, status, doubted
+        self, monkeypatch, status, body, doubted
     ):
         """Taken, the window compacts nothing before a rejection read as too long: one
-        worded otherwise would leave every later turn sending the same request."""
+        worded otherwise would leave every later turn sending the same request. A 400
+        about something else leaves the window taken."""
         import httpx
 
         from domyn.agents.llm import VLLMProvider
@@ -2505,7 +2514,7 @@ class TestToolUseWithThoughtPlannerStrategy:
         assume_context_window(provider, 5_000)
         raise_assumed_window(provider, 6_000)
         request = httpx.Request("POST", provider.url)
-        response = httpx.Response(status, request=request, text="request refused upstream")
+        response = httpx.Response(status, request=request, text=body)
         monkeypatch.setattr(
             VLLMProvider,
             "generate",

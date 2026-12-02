@@ -442,13 +442,14 @@ class EventRenderer:
         if not isinstance(window, int):
             return
         self._work(
-            f"answer cut off: the conversation filled the model's context window "
+            f"answer cut off: the conversation probably filled the model's context window "
             f"({_thousands(window)} tokens), which its provider does not report",
             "warning",
         )
         self._work(
             f"set `context_window: {window}` on the provider in the configuration "
-            "(/config shows the file) to compact before that happens",
+            "(/config shows the file) to compact before that happens, unless a limit on "
+            "the answer's length cut it",
             "warning",
             detail=True,
         )

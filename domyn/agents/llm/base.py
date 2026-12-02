@@ -331,10 +331,20 @@ def is_context_overflow(error: BaseException) -> bool:
     return body is not None and bool(_CONTEXT_OVERFLOW.search(body))
 
 
-def is_rejected_request(error: BaseException) -> bool:
-    """Whether the provider refused the request itself, with a 400 or a 413."""
+_SIZE_WORDS = re.compile(
+    r"token|length|context|exceed|too long|too large|limit|size", re.IGNORECASE
+)
+"""Words a "too long" in any wording uses, and an invalid argument does not."""
+
+
+def may_be_context_overflow(error: BaseException) -> bool:
+    """Whether a rejection may be a prompt too long in words `is_context_overflow` does
+    not read: a 413, or a 400 whose body speaks of size."""
     response = getattr(error, "response", None)
-    return getattr(response, "status_code", None) in (400, 413)
+    if getattr(response, "status_code", None) == 413:
+        return True
+    body = _rejection_body(error)
+    return body is not None and bool(_SIZE_WORDS.search(body))
 
 
 _CONTEXT_LIMIT = (

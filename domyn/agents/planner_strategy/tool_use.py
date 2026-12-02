@@ -60,8 +60,8 @@ from domyn.agents.llm.base import (
     add_token_usage,
     context_limit_from_error,
     is_context_overflow,
-    is_rejected_request,
     is_transient,
+    may_be_context_overflow,
     token_usage_metadata,
 )
 from domyn.agents.llm.context_window import doubt_assumed_window
@@ -1117,7 +1117,7 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                             break
                         iteration -= 1
                         continue
-                    if is_rejected_request(e):
+                    if may_be_context_overflow(e):
                         # Maybe too long in words we do not read: under a window the
                         # model went past, the next turn compacts at the threshold again.
                         doubt_assumed_window(getattr(agent, "llm_provider", None))
