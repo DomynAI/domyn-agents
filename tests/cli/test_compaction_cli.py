@@ -507,7 +507,7 @@ class TestWhenTheProviderRejectsTheRequestAsTooLong:
 
     @pytest.mark.parametrize("planner_name", ["tool_use", "tool_use_thought"])
     @pytest.mark.asyncio
-    async def test_a_paste_no_stated_window_holds_is_refused_before_compacting(
+    async def test_a_paste_over_twice_the_window_a_rejection_states_is_not_compacted_for(
         self, planner_name: str
     ) -> None:
         """No window known until the rejection states one, which the paste is far over:
@@ -541,7 +541,7 @@ class TestWhenTheProviderRejectsTheRequestAsTooLong:
 
 
 class TestAMessageLargerThanTheWindow:
-    """A pasted text the window cannot hold is refused before anything is sent, and
+    """A pasted text estimated over twice the window is refused before anything is sent, and
     left out: it used to go out anyway, be rejected, and be sent again with every
     later message of the conversation."""
 
@@ -659,15 +659,15 @@ class TestAMessageLargerThanTheWindow:
                 error_code="RequestTooLong",
             )
         )
-        assert repl._window_refused == "Helper"
-        assert "20,000 tokens" in str(repl._window_hint(repl._window_refused))
+        assert repl._refused_agent == "Helper"
+        assert "20,000 tokens" in str(repl._declared_window_hint(repl._refused_agent))
 
     def test_an_author_outside_the_tree_gets_no_window_hint(self) -> None:
         """The root's window is not the one that refused: no hint rather than a wrong one."""
         config = {"llm_providers": [{"name": "main", "context_window": 100_000}]}
         repl, _, _, _ = self._repl(config=config, window=100_000)
         repl._agent.llm_provider.name = "main"
-        assert repl._window_hint("Elsewhere") is None
+        assert repl._declared_window_hint("Elsewhere") is None
 
     def test_a_refusal_after_a_rejection_gives_no_window_hint(self) -> None:
         """The model has just rejected a request under the window in use: "if the model
@@ -681,7 +681,7 @@ class TestAMessageLargerThanTheWindow:
                 metadata={"rejected": True},
             )
         )
-        assert repl._window_refused is None
+        assert repl._refused_agent is None
 
 
 class TestSayingWhenPruningIsNoLongerEnough:
