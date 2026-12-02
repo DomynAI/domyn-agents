@@ -50,6 +50,7 @@ from typing import Any
 
 from domyn.agents.channels.cursor_store import InMemoryCursorStore
 from domyn.agents.core import BaseEvent, ExecutionEventType, RelayMessage
+from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.integrations.utils import SeenWindow, resume_headers
 from domyn.agents.interfaces import CursorStore
 from domyn.agents.logger import get_logger, url_origin
@@ -195,7 +196,8 @@ class DomynRelayChannel:
                 headers = resume_headers(self._headers, cursor)
                 async with websockets.connect(
                     self._ws_url,
-                    additional_headers=headers,
+                    additional_headers=with_user_agent(headers),
+                    user_agent_header=None,
                 ) as ws:
                     logger.info("DomynRelayChannel: connected to %s", url_origin(self._ws_url))
                     attempt = 0

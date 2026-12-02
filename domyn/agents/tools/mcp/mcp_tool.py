@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from pydantic.json_schema import SkipJsonSchema
 
 from domyn.agents.core import ApprovalType, VisibilityScope
+from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.hooks import HookPhase
 from domyn.agents.logger import get_logger, url_origin
 from domyn.agents.tools.base import (
@@ -205,7 +206,7 @@ class MCPTool(FunctionTool):
 
         transport = StreamableHttpTransport(
             url=self.server_url,
-            headers=cast(dict[str, str], self.headers),
+            headers=with_user_agent(cast(dict[str, str] | None, self.headers)),
             auth=auth,
         )
 

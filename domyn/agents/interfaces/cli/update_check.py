@@ -21,6 +21,7 @@ import httpx
 from packaging.version import InvalidVersion, Version
 
 import domyn.agents
+from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.interfaces.cli import config as cli_config
 from domyn.agents.logger import get_logger
 
@@ -73,7 +74,7 @@ def set_enabled(enabled: bool) -> None:
 def latest_version() -> str | None:
     """The latest stable release on PyPI, or None when it cannot be known."""
     try:
-        response = httpx.get(PYPI_URL, timeout=TIMEOUT_SECONDS)
+        response = httpx.get(PYPI_URL, headers=with_user_agent(), timeout=TIMEOUT_SECONDS)
         response.raise_for_status()
         latest = response.json()["info"]["version"]
     except Exception as exc:

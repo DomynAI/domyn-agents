@@ -10,6 +10,7 @@ import random
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.integrations.utils import SeenWindow, resume_headers
 from domyn.agents.logger import get_logger
 
@@ -166,7 +167,11 @@ class DomynRelayClient:
                 # Resume from the last processed event so the relay replays only the
                 # events missed while disconnected (built per attempt).
                 headers = resume_headers(self._headers, cursor["last"])
-                async with websockets.connect(self._ws_url, additional_headers=headers) as ws:
+                async with websockets.connect(
+                    self._ws_url,
+                    additional_headers=with_user_agent(headers),
+                    user_agent_header=None,
+                ) as ws:
                     self._ws = ws
                     attempt = 0
                     await self._consume(ws, cursor)

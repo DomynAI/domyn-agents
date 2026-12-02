@@ -1,9 +1,8 @@
 import datetime
 from typing import Any
 
-import httpx
-
 from domyn.agents.core import BaseAgent
+from domyn.agents.core.user_agent import http_client
 from domyn.agents.memory.managers.base import BaseMemoryManager, Memory
 from domyn.agents.tracing import add_trace_headers
 
@@ -32,7 +31,7 @@ class RemoteMemoryManager(BaseMemoryManager):
             agent_name=agent.name,
         )
 
-        async with httpx.AsyncClient() as client:
+        async with http_client() as client:
             response = await client.post(
                 self.write_url,
                 json=memory.model_dump(),

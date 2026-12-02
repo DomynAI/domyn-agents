@@ -963,11 +963,13 @@ Built-in provider types (registered in `LLMProviderFactory`, `domyn/agents/llm/_
 - `OpenAIProvider` - OpenAI API
 - `AnthropicProvider` - Anthropic API. The text that follows the results of one tool-use turn (a sub-agent's outcome, a message that arrived meanwhile) goes into the user message holding them, after them (`_convert_messages`): Anthropic wants the results first in the user message right after the turn, and does not promise to merge two user messages in a row.
 - `CerebrasProvider` - Cerebras API
-- `OpenRouterProvider` - OpenRouter API
+- `OpenRouterProvider` - OpenRouter API. Every request names the app for OpenRouter's rankings ([app attribution](https://openrouter.ai/docs/app-attribution)): `HTTP-Referer` (the repository's URL, which is what creates the app page) and `X-OpenRouter-Title` (`Domyn Agents`), from `ATTRIBUTION_HEADERS`; the provider's `attribution` field (a key in YAML too) replaces them, and `{}` sends none, for a host whose traffic should count as its own app.
 - `CustomLLMProvider` - generic OpenAI-compatible endpoint
 - `DelegateLLMProvider` - marker for runner-to-runner delegation (not called directly)
 
 All providers talk raw HTTP via `httpx` — no vendor SDKs are declared as dependencies.
+
+**Every request domyn makes sends `User-Agent: DomynAgents/<version>`** (`domyn/agents/core/user_agent.py`), models, MCP servers, hooks, REST tools, channels, relays and the CLI's own calls alike; `DOMYN_USER_AGENT` (`HostSettings.user_agent`, printable ASCII, refused otherwise) replaces it for the process. It is read when a request is built, never at import, so the CLI's `.env` counts (`TestTheCli`). A client is `http_client(...)` (httpx's own arguments); a request without one names `headers=with_user_agent(...)`; a WebSocket gets it in `additional_headers` with `user_agent_header=None`, or the library adds its own beside it. A `User-Agent` the caller sets (a provider's or an MCP server's `headers`) wins, and a client handed in (a hook's `httpx_client` instance) is left alone. Not ours to set: the platform SDK's requests, and the browser, which has to look like Chrome. `tests/core/test_user_agent.py` fails on a client, request or connection built another way.
 
 **`vllm`, `custom` and `openai` send through `llm_client(read_timeout)`** (`llm/http_client.py`): connect 10 s, write and pool 60 s, and a `read` that depends on the call — the provider's `timeout` on a streamed call, where it is the gap between two chunks, and `non_stream_read_timeout` (default `None`, no limit) on one that is not, where `read` would cap the whole generation (300 s cut 27 of 596 trials of one eval run while the server was still generating; the longest streamed reply measured took 1,078 s). A dead peer is then found by TCP keepalive (`keepalive_socket_options`: idle 60 s, every 15 s, 4 probes, only the constants the platform defines; about two minutes), which also keeps idle-dropping load balancers off a long reply. A client given its own transport ignores the proxy variables, so `llm_client` mounts the ones httpx reads from the environment with the same socket options. `domyn run-headless` builds its agent with `stream: False`.
 
@@ -999,7 +1001,7 @@ The distribution is `domyn` (`pip install domyn`; the repository stays `domyn-ag
 ```
 domyn/agents/
 ├── agents/              # Agent, WrappedAgent, DelegateAgent
-├── core/                # Types, events, decorators, context, ApprovalType; documents.py reads any file as text
+├── core/                # Types, events, decorators, context, ApprovalType; documents.py reads any file as text; user_agent.py the User-Agent of every request
 ├── settings.py          # What the process allows, from DOMYN_* variables read once (HostSettings)
 ├── scripts/             # Programs the package runs in a process of their own (the PDF reader)
 ├── runner/              # Execution loop and event emission

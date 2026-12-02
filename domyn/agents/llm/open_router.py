@@ -5,10 +5,10 @@ import time
 from collections.abc import AsyncGenerator
 from typing import Any, ClassVar
 
-import httpx
 from httpx import AsyncClient
 from pydantic import Field
 
+from domyn.agents.core.user_agent import http_client
 from domyn.agents.llm.base import (
     BaseLLMProvider,
     LLMMessage,
@@ -23,6 +23,14 @@ from domyn.agents.llm.base import (
 )
 from domyn.agents.logger import get_logger
 from domyn.agents.tools.base import sanitize_tool_names
+
+# OpenRouter's app attribution (https://openrouter.ai/docs/app-attribution): the URL is
+# what creates the app's page and its place in the rankings, the title the name shown
+# there. `X-OpenRouter-Title` replaced `X-Title`, which OpenRouter still reads.
+ATTRIBUTION_HEADERS: dict[str, str] = {
+    "HTTP-Referer": "https://github.com/domynai/domyn-agents",
+    "X-OpenRouter-Title": "Domyn Agents",
+}
 
 
 class OpenRouterProvider(BaseLLMProvider):
@@ -66,6 +74,15 @@ class OpenRouterProvider(BaseLLMProvider):
         ),
     )
 
+    attribution: dict[str, str] = Field(
+        default_factory=lambda: dict(ATTRIBUTION_HEADERS),
+        description=(
+            "Headers naming the app that makes the requests, for OpenRouter's rankings "
+            "and analytics: Domyn Agents by default; a host's own `HTTP-Referer` and "
+            "`X-OpenRouter-Title` in its place, `{}` for none."
+        ),
+    )
+
     _verified_structured_output_support: bool = False
 
     def model_post_init(self, context: Any, /) -> None:
@@ -73,6 +90,10 @@ class OpenRouterProvider(BaseLLMProvider):
             self.name = self.model_name
         if not self.api_key:
             raise ValueError(f"API key must be provided for OpenRouterProvider: {self.model_name}")
+
+    def _headers(self) -> dict[str, str]:
+        """The headers of every request, before the key: the content type and the attribution."""
+        return {"Content-Type": "application/json", **self.attribution}
 
     async def verify_structured_outputs_support(self, client: AsyncClient) -> None:
         # TODO: probe once before the first request: the planner reads supported_structured_outputs
@@ -133,15 +154,13 @@ class OpenRouterProvider(BaseLLMProvider):
         """Call OpenRouter API"""
         logger = get_logger()
 
-        headers = {
-            "Content-Type": "application/json",
-        }
+        headers = self._headers()
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
         start = time.time()
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with http_client(timeout=60.0) as client:
             structured_outputs_params = await self.preprocess_structured_outputs(
                 client=client, structured_outputs=structured_outputs
             )
@@ -238,11 +257,9 @@ class OpenRouterProvider(BaseLLMProvider):
         logger = get_logger()
 
         start = time.time()
-        headers = {
-            "Content-Type": "application/json",
-        }
+        headers = self._headers()
         headers["Authorization"] = f"Bearer {self.api_key}"
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with http_client(timeout=60.0) as client:
             structured_outputs_params = await self.preprocess_structured_outputs(
                 client=client, structured_outputs=structured_outputs
             )

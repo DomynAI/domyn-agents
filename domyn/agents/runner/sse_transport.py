@@ -48,6 +48,7 @@ import httpx
 from httpx_sse import aconnect_sse
 
 from domyn.agents.core import BaseEvent, ExecutionEventType, InteractionContext, Part, RelayMessage
+from domyn.agents.core.user_agent import http_client
 from domyn.agents.logger import get_logger, url_origin
 from domyn.agents.runner.transport import RunnerTransport
 from domyn.agents.tracing import inject_trace_headers
@@ -194,7 +195,7 @@ class SSETransport(RunnerTransport):
                 seen.add(self._pending_send.event_id)
             # Fresh client per connection so pause_receiving() can close THIS
             # connection without breaking a subsequent reopen.
-            client = httpx.AsyncClient(headers=self._meta, timeout=sse_timeout)
+            client = http_client(headers=self._meta, timeout=sse_timeout)
             self._active_client = client
             try:
                 async with client:
@@ -351,7 +352,7 @@ class SSETransport(RunnerTransport):
         }
         try:
             async with (
-                httpx.AsyncClient(
+                http_client(
                     headers=self._meta,
                     timeout=httpx.Timeout(connect=5.0, write=5.0, read=None, pool=5.0),
                 ) as client,

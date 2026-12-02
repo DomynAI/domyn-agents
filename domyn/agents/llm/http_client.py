@@ -26,6 +26,8 @@ from typing import Final
 
 import httpx
 
+from domyn.agents.core.user_agent import http_client
+
 CONNECT_TIMEOUT_S: Final = 10.0
 WRITE_TIMEOUT_S: Final = 60.0
 POOL_TIMEOUT_S: Final = 60.0
@@ -92,7 +94,7 @@ def llm_client(read_timeout: float | None) -> httpx.AsyncClient:
     timeout = request_timeout(read_timeout)
     proxies = _environment_proxies()
     if proxies is None:  # pragma: no cover - depends on the installed httpx
-        return httpx.AsyncClient(timeout=timeout)
+        return http_client(timeout=timeout)
     options = keepalive_socket_options()
     mounts: dict[str, httpx.AsyncBaseTransport | None] = {
         pattern: None
@@ -100,7 +102,7 @@ def llm_client(read_timeout: float | None) -> httpx.AsyncClient:
         else httpx.AsyncHTTPTransport(proxy=proxy, socket_options=options)
         for pattern, proxy in proxies.items()
     }
-    return httpx.AsyncClient(
+    return http_client(
         timeout=timeout,
         transport=httpx.AsyncHTTPTransport(socket_options=options),
         mounts=mounts,

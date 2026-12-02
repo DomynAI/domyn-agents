@@ -11,6 +11,7 @@ from pydantic import ConfigDict, Field, PrivateAttr, field_validator, model_vali
 from domyn.agents.approvals import ApprovalVerdict
 from domyn.agents.core import ExecutionEventType, GuardrailResult, InteractionContext, Part
 from domyn.agents.core.exceptions import RestHookError
+from domyn.agents.core.user_agent import http_client
 from domyn.agents.core.utils import (
     SerializedCallable,
     serialize_callable,
@@ -130,9 +131,9 @@ class FunctionHook(Hook):
     def model_post_init(self, context: Any, /) -> None:
         if self.rest_api is not None:
             if self.httpx_client is None:
-                self.httpx_client = httpx.AsyncClient()
+                self.httpx_client = http_client()
             elif isinstance(self.httpx_client, dict):
-                self.httpx_client = httpx.AsyncClient(**self.httpx_client)
+                self.httpx_client = http_client(**self.httpx_client)
             if self.rest_api.headers is None:
                 self.rest_api.headers = {}
             self.fun = self._make_rest_call_wrapper(
