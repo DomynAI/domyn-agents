@@ -285,23 +285,45 @@ class TestFindingTheStretch:
         with pytest.raises(CompactionRefusedError, match="comes after"):
             _select(_view(), 4, 1)
 
-    def test_the_system_prompt_is_not_counted(self) -> None:
+    def test_a_start_before_the_first_message_starts_there(self) -> None:
+        selection = select_span(_view(), 0, 4, limit=10)
+
+        assert (selection.begin, selection.end) == (1, 5)
+        assert selection.first_number == 1
+        (warning,) = selection.warnings
+        assert "no message 0" in warning
+
+    def test_a_stretch_wholly_before_the_first_message_is_refused(self) -> None:
         with pytest.raises(CompactionRefusedError, match="no message 0"):
-            _select(_view(), 0, 4)
+            _select(_view(), 0, 0)
 
     def test_without_a_system_prompt_the_first_message_is_1(self) -> None:
         assert _select(_view()[1:], 1, 4) == (0, 4)
 
-    def test_nothing_from_the_call_on_is_counted(self) -> None:
+    def test_an_end_past_the_call_ends_before_it(self) -> None:
+        selection = select_span(_view(), 1, 7, limit=6)
+
+        assert (selection.begin, selection.end) == (1, 6)
+        assert (selection.first_number, selection.last_number) == (1, 5)
+        (warning,) = selection.warnings
+        assert "message 7 is not before this call" in warning
+        assert "message 5 (the user's message 'second request" in warning
+
+    def test_a_stretch_wholly_after_the_call_is_refused(self) -> None:
         with pytest.raises(CompactionRefusedError, match="message 5") as refused:
-            _select(_view(), 1, 6, limit=6)
+            _select(_view(), 6, 7, limit=6)
 
         assert "second request" in str(refused.value)
 
     def test_the_recalled_memory_is_counted_but_never_summarized(self) -> None:
         assert _select(_view(), 2, 5, injected=1) == (1, 5)
-        with pytest.raises(CompactionRefusedError, match="recalled memory"):
-            _select(_view(), 1, 5, injected=1)
+        selection = select_span(_view(), 1, 5, limit=10, injected=1)
+
+        assert (selection.begin, selection.end) == (1, 5)
+        assert "recalled memory" in selection.warnings[0]
+
+    def test_a_stretch_within_the_limits_has_no_warning(self) -> None:
+        assert select_span(_view(), 1, 4, limit=10).warnings == []
 
     def test_a_message_is_described_in_a_few_words(self) -> None:
         view = _view()
@@ -324,13 +346,39 @@ class TestWideningToWholeCalls:
         assert (selection.first_number, selection.last_number) == (5, 7)
         assert any("whole tool calls" in note for note in selection.notes)
 
-    def test_the_latest_request_is_refused(self) -> None:
+    def test_an_end_on_the_latest_request_ends_before_it(self) -> None:
+        selection = select_span(_view(), 5, 9, limit=10)
+
+        assert (selection.begin, selection.end) == (5, 9)
+        (warning,) = selection.warnings
+        assert "message 9 (the user's message 'third request" in warning
+        assert "only the part before it" in warning
+
+    def test_the_latest_request_alone_is_refused(self) -> None:
         with pytest.raises(CompactionRefusedError, match=r"Message 9 .* latest request"):
-            _select(_view(), 5, 9)
+            _select(_view(), 9, 9)
+
+    def test_over_the_latest_request_the_longer_side_is_taken(self) -> None:
+        view = [
+            *_view(),
+            _call("c3", "s3", "tests.py"),
+            _result("c3", "e3", "def test(): pass"),
+            _assistant("Looked at the tests.", "a3"),
+        ]
+
+        selection = select_span(view, 7, 12, limit=13)
+
+        # 7..8 before the request, 10..12 after it: the after side is longer.
+        assert (selection.begin, selection.end) == (10, 13)
+        (warning,) = selection.warnings
+        assert "only the part after it" in warning
+        assert "the rest stays as it was" in warning
 
     def test_more_requests_can_be_kept(self) -> None:
-        with pytest.raises(CompactionRefusedError, match="latest request"):
-            _select(_view(), 5, 8, keep_last_user_messages=2)
+        selection = select_span(_view(), 5, 8, limit=10, keep_last_user_messages=2)
+
+        assert (selection.begin, selection.end) == (6, 9)
+        assert "message 5 (the user's message 'second request" in selection.warnings[0]
 
 
 class TestSummariesInTheStretch:
@@ -503,6 +551,32 @@ class TestTheToolThroughARunner:
         assert "Summarized messages 1 to 5 (5 messages)" in observation
         assert "from the user's message 'USER INPUT: list a and b'" in observation
         assert "to your message 'Both files are long lists.'" in observation
+
+    @pytest.mark.asyncio
+    async def test_a_stretch_over_the_request_is_cut_and_the_model_told(self) -> None:
+        # Message 6 is "now tidy up", the latest request; 7 carries the call itself.
+        provider = _Script(
+            replies=[
+                *_first_turn(),
+                _compact_call(1, 9),
+                _answer(SUMMARIZED),
+                _answer("Done."),
+            ]
+        )
+        runner, agent = Runner(), _agent(provider)
+        await _turn(runner, agent, "list a and b", "clamped")
+
+        events = await _turn(runner, agent, "now tidy up", "clamped")
+
+        assert not [e for e in events if e.event_type == ExecutionEventType.TOOL_ERROR]
+        assert "now tidy up" in _texts(provider.requests[4])
+        (end,) = [e for e in events if e.event_type == ExecutionEventType.TOOL_END]
+        observation = str(end.action.observation)
+        assert "Summarized messages 1 to 5 (5 messages)" in observation
+        assert "Not the stretch you named (messages 1 to 9)" in observation
+        assert "message 9 is not before this call" in observation
+        assert "message 6 (the user's message 'USER INPUT: now tidy up')" in observation
+        assert "only the part before it was summarized" in observation
 
     @pytest.mark.asyncio
     async def test_later_turns_get_the_summary_back(self) -> None:

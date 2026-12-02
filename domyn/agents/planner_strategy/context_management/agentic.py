@@ -19,6 +19,7 @@ through the reserved ``context_compaction`` argument.
 """
 
 # No `from __future__ import annotations`: FunctionTool reads the annotations.
+from itertools import pairwise
 from typing import Any, Self
 
 from pydantic import BaseModel, Field
@@ -74,7 +75,11 @@ class SpanSelection(BaseModel):
     """The sources of the messages replaced: event ids, and an earlier summary's own
     (``SUMMARY_SOURCE_PREFIX``) for one absorbed."""
     notes: list[str] = Field(default_factory=list)
-    """How the stretch differs from the one asked for, for the tool's answer."""
+    """How the stretch was widened from the one asked for, for the tool's answer."""
+    warnings: list[str] = Field(default_factory=list)
+    """What was asked for and left out, and why: the stretch named messages it cannot
+    include (past the call, before the conversation, the latest request) and was cut
+    to the part that can be summarized rather than refused."""
 
 
 def _quoted(text: str) -> str:
@@ -141,6 +146,53 @@ def _translated(
     return starts[0], ends[-1] + 1
 
 
+class _Numbering(BaseModel):
+    """How positions in a conversation map to the numbers the model counts them by:
+    from 1, after the system prompt, the ``injected`` messages of the recalled memory
+    first."""
+
+    offset: int
+    """1 when the conversation starts with the system prompt, which is not counted."""
+    injected: int = 0
+    numbered: bool = True
+    """``False`` for a conversation the model has not seen as it is now: its messages
+    are named without a number, which would not be the one the model counted."""
+
+    @classmethod
+    def of(cls, messages: list[LLMMessage], injected: int, numbered: bool = True) -> Self:
+        offset = 1 if messages and messages[0].role == "system" else 0
+        return cls(offset=offset, injected=injected, numbered=numbered)
+
+    @property
+    def lowest(self) -> int:
+        """The number of the first message a stretch can include."""
+        return self.injected + 1
+
+    def number(self, position: int) -> int:
+        return position - self.offset + 1 + self.injected
+
+    def position(self, number: int) -> int:
+        return number - self.injected - 1 + self.offset
+
+    def named(self, view: list[LLMMessage], position: int) -> str:
+        """The message at ``position``, for a sentence of its own."""
+        what = describe_message(view[position])
+        if self.numbered:
+            return f"Message {self.number(position)} ({what})"
+        return what[0].upper() + what[1:]
+
+    def starts_at(self) -> str:
+        """Where the messages a stretch can include start, and why."""
+        if self.injected:
+            plural = self.injected > 1
+            return (
+                f"starts at message {self.lowest}, as the message{'s' if plural else ''} "
+                f"before {'are' if plural else 'is'} the recalled memory, which is "
+                "not summarized"
+            )
+        return "starts at message 1, the first message after the system prompt"
+
+
 def select_span(
     view: list[LLMMessage],
     first: int,
@@ -161,23 +213,67 @@ def select_span(
     response has summarized part of it since: then the numbers count the messages of
     ``shown``, and the stretch is the same events in ``view``. ``limit`` is the
     position in ``view`` of the message carrying the call, before which the stretch
-    must end (the call cannot summarize itself, nor what came after it). Raises
-    ``CompactionRefusedError`` with a message for the model.
+    must end (the call cannot summarize itself, nor what came after it).
+
+    A stretch reaching past what can be summarized is cut rather than refused, with a
+    warning for the model in ``SpanSelection.warnings``: an end after the call ends
+    before it, a start before the conversation starts with it, and over the latest
+    request (``keep_last_user_messages``) the longest part on one side of it is taken.
+    Raises ``CompactionRefusedError``, with a message for the model, only when nothing
+    is left to summarize or the numbers cannot be read as a stretch.
 
     Both ends are then widened to clean boundaries — a call with its results, the
     results with their call — and over a summary right before or after, which is
     absorbed.
     """
     counted = shown.messages if shown is not None else view
-    offset = 1 if counted and counted[0].role == "system" else 0
+    numbering = _Numbering.of(counted, injected)
     # Where the call is in what the model counted: the conversation after it is the
     # same in both.
     call = len(counted) - (len(view) - limit)
+    first, last, warnings = _clamped(first, last, counted, call, numbering)
+    begin, stop = numbering.position(first), numbering.position(last) + 1
+    if shown is not None:
+        begin, stop = _translated(view, shown, begin, stop)
+        # Positions from here on are the conversation's now, which the model has not
+        # seen: no number is given.
+        numbering = _Numbering.of(view, injected, numbered=False)
 
-    def number(position: int) -> int:
-        return position - offset + 1 + injected
+    kept = {id(message) for message in _last_requests(view, keep_last_user_messages)}
+    begin, stop = _around_kept(view, begin, stop, kept, numbering, warnings)
+    begin, stop, notes = _widened(view, begin, stop, limit=limit, offset=numbering.offset)
 
-    lowest, highest = injected + 1, number(call - 1)
+    if stop - begin == 1 and is_summary_message(view[begin]):
+        raise CompactionRefusedError(f"{numbering.named(view, begin)} is already a summary.")
+    # Widening never crosses a request: this only holds what `_around_kept` settled.
+    for position in range(begin, stop):
+        if id(view[position]) in kept:
+            raise CompactionRefusedError(
+                f"{numbering.named(view, position)} is the user's latest request, which "
+                "is kept as it is. End the stretch before it."
+            )
+
+    event_ids = _exclusive_event_ids(view[begin:stop], keep=[*view[:begin], *view[stop:]])
+    if not event_ids:
+        raise CompactionRefusedError("Nothing in that stretch can be summarized.")
+    return SpanSelection(
+        begin=begin,
+        end=stop,
+        first_number=numbering.number(begin) if numbering.numbered else None,
+        last_number=numbering.number(stop - 1) if numbering.numbered else None,
+        event_ids=event_ids,
+        notes=notes,
+        warnings=warnings,
+    )
+
+
+def _clamped(
+    first: int, last: int, counted: list[LLMMessage], call: int, numbering: _Numbering
+) -> tuple[int, int, list[str]]:
+    """``first`` and ``last`` within the messages a stretch can include, those before
+    the call at position ``call`` of ``counted``, with a warning for each end moved.
+    Raises ``CompactionRefusedError`` when no message of the stretch is among them."""
+    lowest, highest = numbering.lowest, numbering.number(call - 1)
     if first > last:
         raise CompactionRefusedError(
             f"first={first} comes after last={last}; give the first message of the "
@@ -185,36 +281,37 @@ def select_span(
         )
     if highest < lowest:
         raise CompactionRefusedError("There is no message before this call to summarize.")
+    if last < lowest:
+        raise CompactionRefusedError(
+            f"There is no message {last} in the conversation: it {numbering.starts_at()}."
+        )
+    last_one = f"message {highest} ({describe_message(counted[call - 1])})"
+    if first > highest:
+        raise CompactionRefusedError(
+            f"The stretch must end before this call: {last_one} is the last one it can "
+            f"include, and message {first} comes after it."
+        )
+    warnings: list[str] = []
     if first < lowest:
-        raise CompactionRefusedError(
-            f"There is no message {first} in the conversation: it "
-            + (
-                f"starts at message {lowest}, as the message{'s' if injected > 1 else ''} "
-                f"before {'are' if injected > 1 else 'is'} the recalled memory, which is "
-                "not summarized."
-                if injected
-                else "starts at message 1, the first message after the system prompt."
-            )
+        warnings.append(
+            f"there is no message {first}: the conversation {numbering.starts_at()}, so "
+            "the stretch starts there"
         )
+        first = lowest
     if last > highest:
-        raise CompactionRefusedError(
-            f"The stretch must end before this call: message {highest} ("
-            f"{describe_message(counted[call - 1])}) is the last one it can include."
+        warnings.append(
+            f"message {last} is not before this call, so the stretch ends at {last_one}"
         )
-    begin, stop = first - injected - 1 + offset, last - injected + offset
-    if shown is not None:
-        begin, stop = _translated(view, shown, begin, stop)
-        offset = 1 if view and view[0].role == "system" else 0
-        # Numbers in what follows are the conversation's now, which the model has
-        # not seen: none is given.
-        numbered = False
-    else:
-        numbered = True
+        last = highest
+    return first, last, warnings
 
-    def named(position: int) -> str:
-        what = describe_message(view[position])
-        return f"Message {number(position)} ({what})" if numbered else what[0].upper() + what[1:]
 
+def _widened(
+    view: list[LLMMessage], begin: int, stop: int, *, limit: int, offset: int
+) -> tuple[int, int, list[str]]:
+    """``begin`` and ``stop`` widened to clean boundaries and over a summary beside
+    them, never to the system prompt (before ``offset``) nor past the call (``limit``),
+    with a note for each widening."""
     notes: list[str] = []
     asked = (begin, stop)
     while begin > offset and not _clean_boundary(view, begin):
@@ -237,29 +334,48 @@ def select_span(
     stop = min(stop, limit)
     if (begin, stop) != before:
         notes.append("widened to take in the summary next to it, folded into the new one")
+    return begin, stop, notes
 
-    if stop - begin == 1 and is_summary_message(view[begin]):
-        raise CompactionRefusedError(f"{named(begin)} is already a summary.")
 
-    kept = {id(message) for message in _last_requests(view, keep_last_user_messages)}
-    for position in range(begin, stop):
-        if id(view[position]) in kept:
-            raise CompactionRefusedError(
-                f"{named(position)} is the user's latest request, which is kept as it "
-                "is. End the stretch before it."
-            )
-
-    event_ids = _exclusive_event_ids(view[begin:stop], keep=[*view[:begin], *view[stop:]])
-    if not event_ids:
-        raise CompactionRefusedError("Nothing in that stretch can be summarized.")
-    return SpanSelection(
-        begin=begin,
-        end=stop,
-        first_number=number(begin) if numbered else None,
-        last_number=number(stop - 1) if numbered else None,
-        event_ids=event_ids,
-        notes=notes,
+def _around_kept(
+    view: list[LLMMessage],
+    begin: int,
+    stop: int,
+    kept: set[int],
+    numbering: _Numbering,
+    warnings: list[str],
+) -> tuple[int, int]:
+    """``begin`` and ``stop`` cut to the longest part of the stretch on one side of the
+    requests kept as they are (``kept``, by ``id``), with a warning saying so. Raises
+    ``CompactionRefusedError`` when the stretch is nothing but kept requests."""
+    inside = [position for position in range(begin, stop) if id(view[position]) in kept]
+    if not inside:
+        return begin, stop
+    edges = [begin - 1, *inside, stop]
+    parts = [(a + 1, b) for a, b in pairwise(edges) if b > a + 1]
+    if len(inside) == 1:
+        what = f"{numbering.named(view, inside[0])} is the user's latest request"
+    else:
+        what = f"the stretch holds {len(inside)} of the user's latest requests"
+    if not parts:
+        raise CompactionRefusedError(
+            f"{what}, which {'is' if len(inside) == 1 else 'are'} kept as "
+            f"{'it is' if len(inside) == 1 else 'they are'}. Name a stretch before or "
+            "after it."
+        )
+    part = max(parts, key=lambda span: span[1] - span[0])
+    if part[1] <= inside[0]:
+        side = "the part before it"
+    elif part[0] > inside[-1]:
+        side = "the part after it"
+    else:
+        side = "the part between two of them"
+    others = "; the rest stays as it was" if len(parts) > 1 else ""
+    warnings.append(
+        f"{what[0].lower() + what[1:]}, which is kept as it is, so only {side} was "
+        f"summarized{others}"
     )
+    return part
 
 
 def _unanswered(messages: list[LLMMessage]) -> set[str]:
@@ -424,11 +540,19 @@ class ContextCompaction:
         count = f"{selection.end - selection.begin} messages"
         if selection.first_number is not None:
             count = f"messages {selection.first_number} to {selection.last_number} ({count})"
+        warning = ""
+        if selection.warnings:
+            warning = (
+                f" Not the stretch you named (messages {first} to {last}): "
+                + "; ".join(selection.warnings)
+                + "."
+            )
         return (
             f"Summarized {count}, from {describe_message(view[selection.begin])} to "
-            f"{describe_message(view[selection.end - 1])}, into one{notes}. "
-            f"About {max(saved, 0):,} tokens saved. The summary is in place of the "
-            "stretch from your next step on."
+            f"{describe_message(view[selection.end - 1])}, into one{notes}.{warning} "
+            f"About {max(saved, 0):,} tokens saved. From your next step on, the summary "
+            "is one message in place of the stretch, and the messages after it are "
+            "numbered again: count them anew before naming another stretch."
         )
 
 
@@ -478,16 +602,15 @@ async def compact_context(
     it. Count the messages of this conversation from 1, starting with the first one
     after the system prompt: every user message, every message of yours (one with
     several tool calls counts once) and every tool result (one per call), in order.
-    The stretch is widened to whole tool calls with their results. A
-    separate model writes the summary, which takes the stretch's place from your next
-    step on: the original messages are no longer shown. The user's latest request is
-    never summarized. Use it on stretches whose details you have already used: long
-    tool outputs, finished sub-tasks, abandoned attempts.
-
-    Do not overuse it: every call costs a model request, loses detail you may need
-    later, and makes everything after the stretch be processed again. Call it when
-    the context is filling up or a long stretch is clearly no longer needed, not as
-    routine. Never use it on a short stretch, such as a few short messages: its
+    Count them as they are in this request, every time: never reuse a number from an
+    earlier call or its result. The stretch is widened to whole tool calls with their
+    results. A separate model writes the summary, which takes the stretch's place from
+    your next step on as one message: the original messages are no longer shown, and
+    every message after it has a lower number than before. The user's latest request
+    is never summarized: a stretch over it, or past this call, is cut to what can be,
+    and the result says what was left out.
+    Use it on stretches whose details you have already used: long tool outputs, finished sub-tasks, abandoned attempts.
+    Never use it on a short stretch, such as a few short messages: its
     summary is barely shorter than the text and saves almost nothing. Prefer one call
     on a long stretch to several on short ones.
 
