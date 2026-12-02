@@ -34,7 +34,7 @@ class RemoteMemoryManager(BaseMemoryManager):
         async with http_client() as client:
             response = await client.post(
                 self.write_url,
-                json=memory.model_dump(),
+                json=memory.model_dump(mode="json"),
                 headers=add_trace_headers({}),
             )
             response.raise_for_status()
