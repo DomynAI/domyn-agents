@@ -185,8 +185,8 @@ class CompactionPolicy(BaseModel):
         ge=0,
         description=(
             "Head messages protected beyond the system prompt: without the first "
-            "exchange the conversation loses its framing. One larger than the tail, "
-            "or a summary, is not protected."
+            "exchange the conversation loses its framing. One larger than the tail "
+            "is not protected."
         ),
     )
     keep_last_user_messages: int = Field(
@@ -815,14 +815,10 @@ class TokenBudgetSplitter(BaseModel):
         keep_recent_tokens: int,
     ) -> int:
         """The system prompt plus the first ``protect_first_n``, up to one larger than the
-        tail: a first message that size is no framing, and is left to the summary. A
-        summary is no framing either: in the head, the next summary would leave it out."""
+        tail: a first message that size is no framing, and is left to the summary."""
         size = 1 if messages and messages[0].role == "system" else 0
         for message in messages[size : size + policy.protect_first_n]:
-            if (
-                is_summary_message(message)
-                or estimator.estimate_messages([message]) > keep_recent_tokens
-            ):
+            if estimator.estimate_messages([message]) > keep_recent_tokens:
                 break
             size += 1
         return size

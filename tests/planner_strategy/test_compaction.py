@@ -1168,22 +1168,6 @@ class TestALargeOlderRequestCanBeSummarized:
         )
         assert split.head == messages[:1]
 
-    def test_a_summary_after_the_system_prompt_is_not_protected(self) -> None:
-        """Protected as the head, the summary of a first paste was left out of the next
-        summary, which replaced it."""
-        messages = [
-            _msg("system", "sys"),
-            _msg("user", f"{SUMMARY_MARKER}\nthe paste"),
-            _msg("assistant", "ok"),
-            _msg("user", "and?"),
-        ]
-        split = TokenBudgetSplitter().split(
-            messages,
-            policy=CompactionPolicy(keep_recent_tokens=1_000, protect_first_n=1),
-            estimator=HeuristicEstimator(),
-        )
-        assert split.head == messages[:1]
-
 
 class TestTheSizeOfTheCurrentRequest:
     def test_is_counted_as_the_threshold_is(self) -> None:
