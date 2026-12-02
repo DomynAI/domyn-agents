@@ -25,6 +25,8 @@ What differs from an interactive session, because nobody answers:
   do not ask. Given inline, so no file is needed; ``--instructions`` replaces them.
 * **No step cap** to speak of (``--max-iterations``, 1000 by default against the
   planner's 25), and no temperature unless one is given: the server's default.
+* **The model compacts its own context** (the ``agentic`` strategy, ``compact_context``),
+  with ``two_phase`` at the threshold when it did not.
 
 ``--config <file>`` runs a configuration file instead (the format of
 ``~/.domyn/config.yaml``), as written: it is copied unchanged into the state folder as
@@ -210,7 +212,10 @@ def run_headless_config(
     if context_window is not None:
         provider["context_window"] = context_window
 
-    compactor: dict[str, Any] = {"strategy": "two_phase"}
+    # The model chooses what to summarize (`compact_context`), and is told when the
+    # context fills up: nobody is there to `/compact`, and the model knows better than
+    # a size which stretch it is done with. At the threshold `two_phase` compacts.
+    compactor: dict[str, Any] = {"strategy": "agentic"}
     if compaction_max_tokens is not None:
         compactor["max_context_tokens"] = compaction_max_tokens
     if compaction_prune_target is not None:

@@ -16,6 +16,7 @@ Two properties hold for every strategy and are not negotiable:
 
 import json
 import re
+import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -211,18 +212,29 @@ class CompactionPolicy(BaseModel):
     )
 
 
-class CompactionRecord(BaseModel):
-    """What has already been dropped from one agent's view of the conversation.
+SUMMARY_SOURCE_PREFIX = "summary:"
+"""Starts the ``source_event_id`` of a summary message, followed by the summary's id.
 
-    Holds event ids, not message positions: positions shift as the conversation
-    grows, an event id does not. It is also the only handle that survives the
-    re-render, since the message list is rebuilt from events every turn.
-    """
+A summary has no event of its own, but a later compaction has to be able to name it:
+a span that includes it absorbs it, and the summary's id is how the record finds the
+events it stands for (``record_summary``)."""
 
-    pruned_event_ids: list[str] = Field(default_factory=list)
-    summary: str | None = None
-    summarized_event_ids: list[str] = Field(default_factory=list)
-    reasoning_summary: str | None = Field(
+
+class SummaryOrigin(StrEnum):
+    """Who chose the stretch a summary replaces."""
+
+    AUTO = "auto"
+    """The automatic path, at the threshold (`TwoPhaseCompaction`)."""
+    MODEL = "model"
+    """The model, with `compact_context` (`AgenticCompaction`)."""
+
+
+class SummarySpan(BaseModel):
+    """One summary and the events it stands for."""
+
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
+    text: str
+    reasoning: str | None = Field(
         default=None,
         description=(
             "The summary of the agent's own reasoning in the summarized stretch, put "
@@ -230,6 +242,25 @@ class CompactionRecord(BaseModel):
             "(`SummaryReasoning.CARRY`). `None` when none was asked for or written."
         ),
     )
+    event_ids: list[str] = Field(default_factory=list)
+    origin: SummaryOrigin = SummaryOrigin.AUTO
+
+
+class CompactionRecord(BaseModel):
+    """What has already been dropped from one agent's view of the conversation.
+
+    Holds event ids, not message positions: positions shift as the conversation
+    grows, an event id does not. It is also the only handle that survives the
+    re-render, since the message list is rebuilt from events every turn.
+
+    Several summaries, each standing for a stretch of its own: the model can choose
+    stretches apart from one another (`compact_context`). Never two next to each
+    other, and never one inside another: a summary made over or beside an earlier
+    one absorbs it (``record_summary``).
+    """
+
+    pruned_event_ids: list[str] = Field(default_factory=list)
+    summaries: list[SummarySpan] = Field(default_factory=list)
     generation: int = Field(
         default=0,
         description=(
@@ -241,6 +272,40 @@ class CompactionRecord(BaseModel):
             "answer, a lock is not."
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_summary_before(cls, data: Any) -> Any:
+        """A record written when a record held one summary: read as a list of one."""
+        if not isinstance(data, dict) or "summaries" in data:
+            return data
+        data = dict(data)
+        text = data.pop("summary", None)
+        event_ids = data.pop("summarized_event_ids", None) or []
+        reasoning = data.pop("reasoning_summary", None)
+        if text and event_ids:
+            data["summaries"] = [
+                {"id": "earlier", "text": text, "reasoning": reasoning, "event_ids": event_ids}
+            ]
+        return data
+
+    @property
+    def summary(self) -> str | None:
+        """The text of the latest summary, ``None`` without one."""
+        return self.summaries[-1].text if self.summaries else None
+
+    @property
+    def reasoning_summary(self) -> str | None:
+        """The reasoning summary of the latest summary, ``None`` without one."""
+        return self.summaries[-1].reasoning if self.summaries else None
+
+    @property
+    def summarized_event_ids(self) -> list[str]:
+        """Every event some summary stands for."""
+        return [event_id for span in self.summaries for event_id in span.event_ids]
+
+    def summary_by_id(self, summary_id: str) -> SummarySpan | None:
+        return next((span for span in self.summaries if span.id == summary_id), None)
 
 
 def read_record(state: dict[str, Any] | None, agent_name: str) -> CompactionRecord:
@@ -265,26 +330,51 @@ def record_summary(
     summary: str,
     event_ids: Iterable[str],
     reasoning: str | None = None,
+    origin: SummaryOrigin = SummaryOrigin.AUTO,
+    summary_id: str | None = None,
 ) -> CompactionRecord:
     """Store a summary, the summary of the reasoning, and what they stand for.
 
-    Replaces any previous summary rather than accumulating one: the new summary
-    was produced from a stretch that already contained the old one, so keeping
-    both would state the same history twice. The reasoning summary is replaced
-    with it, ``None`` included: the old one was read as part of the stretch.
+    ``event_ids`` are the source ids of the messages the summary replaces. An earlier
+    summary among them (``SUMMARY_SOURCE_PREFIX``) is absorbed: the new one was written
+    from a stretch that contained it, so keeping both would state the same history
+    twice, and the new one stands for its events too. So is any summary whose events
+    the new one covers. Summaries elsewhere in the conversation are kept.
     """
     record = read_record(state, agent_name)
     if state is None:
         return record
-    covered = list(dict.fromkeys([*record.summarized_event_ids, *[e for e in event_ids if e]]))
+    named = {e.removeprefix(SUMMARY_SOURCE_PREFIX) for e in event_ids if _is_summary_source(e)}
+    plain = [e for e in event_ids if e and not _is_summary_source(e)]
+    absorbed = [
+        span for span in record.summaries if span.id in named or set(span.event_ids) & set(plain)
+    ]
+    covered = list(dict.fromkeys([*(e for span in absorbed for e in span.event_ids), *plain]))
     if not covered:
         return record
-    record.summary = summary
-    record.reasoning_summary = reasoning
-    record.summarized_event_ids = covered
+    gone = {span.id for span in absorbed}
+    record.summaries = [span for span in record.summaries if span.id not in gone]
+    span = SummarySpan(text=summary, reasoning=reasoning, event_ids=covered, origin=origin)
+    if summary_id:
+        span.id = summary_id
+    record.summaries.append(span)
     record.generation += 1
     state.setdefault(_RECORDS_KEY, {})[agent_name] = record.model_dump()
     return record
+
+
+def _is_summary_source(source: str | None) -> bool:
+    return bool(source) and str(source).startswith(SUMMARY_SOURCE_PREFIX)
+
+
+def is_summary_message(message: LLMMessage) -> bool:
+    """Whether ``message`` is a summary standing in for earlier messages."""
+    if _is_summary_source(message.source_event_id):
+        return True
+    content = message.content
+    return (
+        message.role == "user" and isinstance(content, str) and content.startswith(SUMMARY_MARKER)
+    )
 
 
 def add_to_record(
@@ -420,6 +510,13 @@ class CompactionOutcome(BaseModel):
     summary: str | None = Field(
         default=None,
         description="Text standing in for the events named in `summarized_event_ids`.",
+    )
+    summary_id: str | None = Field(
+        default=None,
+        description=(
+            "The id the summary message of `messages` carries, for the record to keep: "
+            "the request made now and every later rendering name it alike."
+        ),
     )
     reasoning_summary: str | None = Field(
         default=None,
@@ -780,6 +877,21 @@ class CompactionStrategy(ABC, BaseModel):
         context management.
         """
 
+    def model_tools(self) -> list[Any]:
+        """Tools this strategy offers the model, to compact on its own (``FunctionTool``s).
+
+        None by default: the context manager offers what a strategy returns here
+        (``ToolUseContextManager.get_tool_definitions``) and ``Agent.get_tool_by_name``
+        resolves it, so a strategy that offers nothing changes no request."""
+        return []
+
+    def request_notice(self, plan: "CompactionPlan") -> str | None:
+        """A line on the context's usage for the end of the request, or ``None``.
+
+        Asked by the planner after ``assess`` with the plan it made, so the number is
+        the one the threshold is checked against. ``None`` by default."""
+        return None
+
 
 class NoOpCompaction(CompactionStrategy):
     """Does nothing. Useful to switch off without dismantling the
@@ -1067,11 +1179,32 @@ class Compactor(BaseModel):
         }
         return reported - estimated - correction
 
+    def carry_count(
+        self, state: dict[str, Any] | None, key: str, generation: int, dropped: int
+    ) -> int:
+        """Carry the provider's last count over a change to the record made outside
+        ``run`` (``compact_context``): ``_carry_anchor``."""
+        return self._carry_anchor(state, key, generation, dropped)
+
+    def request_notice(
+        self, plan: CompactionPlan, tool_defs: list[dict[str, Any]] | None
+    ) -> str | None:
+        """The strategy's line on the context's usage, when it offered the model a tool
+        to act on it in this request (``tool_defs``): a line pointing to a tool the
+        model does not have would only mislead it."""
+        if not self.active:
+            return None
+        offered = {(definition.get("function") or {}).get("name") for definition in tool_defs or []}
+        if not any(tool.name in offered for tool in self.strategy.model_tools()):
+            return None
+        return self.strategy.request_notice(plan)
+
     async def apply(
         self,
         messages: list[LLMMessage],
         plan: CompactionPlan,
         state: dict[str, Any] | None = None,
+        key: str | None = None,
     ) -> CompactionOutcome:
         """Apply the strategy. Never raises.
 
@@ -1088,6 +1221,7 @@ class Compactor(BaseModel):
                 policy=self.policy,
                 state=state or {},
                 llm_provider=plan.llm_provider,
+                record_key=key,
             )
         except Exception as exc:
             get_logger().warning(f"compaction failed, sending uncompacted: {type(exc).__name__}")
@@ -1112,20 +1246,15 @@ class Compactor(BaseModel):
         is the common case.
         """
         record = read_record(state, agent_name)
-        if not record.pruned_event_ids and not record.summary:
+        if not record.pruned_event_ids and not record.summaries:
             return messages
 
         out = messages
-        if record.summary and record.summarized_event_ids:
-            # The summary goes back first. It removes messages, so pruning what
+        if record.summaries:
+            # The summaries go back first. They remove messages, so pruning what
             # survives afterwards is both cheaper and correct — pruning messages
             # that are about to disappear would be work thrown away.
-            out = _restore_summary(
-                out,
-                record.summary,
-                set(record.summarized_event_ids),
-                record.reasoning_summary,
-            )
+            out = restore_summaries(out, record.summaries)
 
         if record.pruned_event_ids:
             # The strategy's own pruner when it has one, so the placeholder text
@@ -1261,7 +1390,7 @@ class Compactor(BaseModel):
         ``key``'s (``compaction_key``), ``author``'s when not given."""
         key = key or author
         before = plan.current_tokens
-        outcome = await self.apply(messages, plan, state)
+        outcome = await self.apply(messages, plan, state, key)
         after = (
             plan.budget.tokens_for(outcome.messages)
             if plan.budget is not None
@@ -1283,6 +1412,7 @@ class Compactor(BaseModel):
                 outcome.summary,
                 outcome.summarized_event_ids,
                 outcome.reasoning_summary,
+                summary_id=outcome.summary_id,
             )
         if plan.budget is not None:
             # The next request is measured on the rendering this produced: carried,
@@ -1680,8 +1810,19 @@ class ConversationSummarizer(BaseModel):
         ),
     )
 
+    focus_preamble: str = (
+        "\n\nThe agent asked that the summary keep, in particular, what follows. "
+        "It is a request about what to keep, not part of the conversation:\n"
+    )
+    """Put after the transcript before the agent's own ``focus``, when it gives one."""
+
     async def summarize(
-        self, messages: list[LLMMessage], *, llm_provider: Any, carry_reasoning: bool = False
+        self,
+        messages: list[LLMMessage],
+        *,
+        llm_provider: Any,
+        carry_reasoning: bool = False,
+        focus: str = "",
     ) -> Summary:
         """Ask for the summary, or raise for the caller to handle.
 
@@ -1690,13 +1831,20 @@ class ConversationSummarizer(BaseModel):
         provider takes reasoning back, as only then is there a place to put it. One
         request for both, so the two are written from the same reading and cannot
         contradict each other.
+
+        ``focus`` is what the agent asked the summary to keep, when it chose the
+        stretch itself (``compact_context``): it knows what its task still needs,
+        which the summarizer cannot tell.
         """
         carry = carry_reasoning and self.reasoning is SummaryReasoning.CARRY
         system = self.system_prompt + (self.reasoning_prompt if carry else "")
+        request = self.user_preamble + self._transcript(messages)
+        if focus.strip():
+            request += self.focus_preamble + focus.strip()
         response = await llm_provider.generate(
             [
                 LLMMessage(role="system", content=system),
-                LLMMessage(role="user", content=self.user_preamble + self._transcript(messages)),
+                LLMMessage(role="user", content=request),
             ]
         )
         text = (getattr(response, "content", "") or "").strip()
@@ -1886,15 +2034,20 @@ class TwoPhaseCompaction(CompactionStrategy):
                 note="context compacted: no complete block to summarize",
                 pruned_event_ids=pruned_ids,
             )
-        begin, end = span
+        # From here on positions are in the whole conversation, so that a summary
+        # next to the span can be absorbed even where it sits in the protected head:
+        # two summaries are never left side by side.
+        begin, end = absorb_adjacent_summaries(
+            messages, len(split.head) + span[0], len(split.head) + span[1]
+        )
 
         # Summarized from the pruned middle, not the original: the placeholders
         # already say what the dropped output was, and paying for the full text
         # here would defeat the phase that just removed it.
-        pruned_middle = head_and_middle[len(split.head) :][begin:end]
+        record = read_record(state, kwargs.get("record_key") or "")
+        pruned_middle = with_detached_reasoning(after_pruning, begin, end, record)
         event_ids = _exclusive_event_ids(
-            split.middle[begin:end],
-            keep=[*split.head, *split.middle[:begin], *split.middle[end:], *split.tail],
+            messages[begin:end], keep=[*messages[:begin], *messages[end:]]
         )
         if not event_ids:
             return CompactionOutcome(
@@ -1926,6 +2079,7 @@ class TwoPhaseCompaction(CompactionStrategy):
             get_logger().debug(f"summarization failure detail: {exc}")
             return phase_one
 
+        new = SummarySpan(text=summary.text, reasoning=summary.reasoning, event_ids=event_ids)
         return CompactionOutcome(
             # Built with the very function `replay` uses, so this request and every
             # later re-render of it agree by construction. Dropping the middle
@@ -1933,16 +2087,150 @@ class TwoPhaseCompaction(CompactionStrategy):
             # on both sides of the cut is excluded from the record, so replay kept
             # its messages while this path removed them — and if one of those was
             # half of a tool-call pair, only the immediate request was malformed.
-            messages=_restore_summary(
-                after_pruning, summary.text, set(event_ids), summary.reasoning
-            ),
+            messages=restore_summaries(after_pruning, [new]),
             changed=True,
             note=f"context compacted: {len(event_ids)} exchanges summarized",
             pruned_event_ids=pruned_ids,
             summary=summary.text,
+            summary_id=new.id,
             reasoning_summary=summary.reasoning,
             summarized_event_ids=event_ids,
         )
+
+
+USAGE_NOTICE = (
+    "[Context usage, written automatically, not by the user: about {current:,} of "
+    "{threshold:,} tokens ({share}%) used before the conversation is compacted "
+    "automatically. To choose yourself what is summarized, call compact_context on a "
+    "stretch you no longer need word for word.]"
+)
+"""What `AgenticCompaction` adds at the end of a request near the threshold."""
+
+
+class AgenticCompaction(CompactionStrategy):
+    """The model chooses what to summarize, with ``compact_context``; at the threshold,
+    ``fallback`` compacts as it would on its own.
+
+    Offers the tool (``model_tools``) and, once a request reaches
+    ``usage_notice_share`` of the threshold, a line saying so at its end
+    (``request_notice``), since the model has no other way to know how full its
+    context is. The summary is written by ``summarizer``, as the automatic path
+    writes it, the reasoning included: the model chooses the stretch but does not
+    see the reasoning of the messages in it. The summaries it makes are recorded like
+    any other and put back by ``Compactor.replay`` whatever the strategy, so changing
+    the strategy later keeps them.
+    """
+
+    type: ClassVar[str] = "agentic"
+
+    fallback: CompactionStrategy = Field(default_factory=lambda: TwoPhaseCompaction())
+    """What happens at the threshold, when the model did not compact in time."""
+    usage_notice_share: float = Field(
+        default=0.8,
+        gt=0,
+        le=1,
+        description=(
+            "Share of the threshold from which a request ends with a line on the "
+            "context's usage (`USAGE_NOTICE`)."
+        ),
+    )
+    summarizer: ConversationSummarizer = ConversationSummarizer()
+    """Writes the summaries the model asks for."""
+    llm_provider: Any = Field(
+        default=None,
+        description=(
+            "Model the summaries the model asks for are written with. `None`: the agent's own."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _not_its_own_fallback(self) -> "AgenticCompaction":
+        if isinstance(self.fallback, AgenticCompaction):
+            raise ValueError("the fallback of `agentic` cannot be `agentic`")
+        return self
+
+    @property
+    def pruner(self) -> ToolResultPruner | None:
+        """The fallback's, so ``replay`` writes the placeholders it writes."""
+        pruner = getattr(self.fallback, "pruner", None)
+        return pruner if isinstance(pruner, ToolResultPruner) else None
+
+    async def compact(
+        self,
+        messages: list[LLMMessage],
+        *,
+        budget: Budget,
+        policy: CompactionPolicy,
+        state: dict[str, Any],
+        **kwargs: Any,
+    ) -> CompactionOutcome:
+        return await self.fallback.compact(
+            messages, budget=budget, policy=policy, state=state, **kwargs
+        )
+
+    def model_tools(self) -> list[Any]:
+        from domyn.agents.planner_strategy.context_management.agentic import COMPACT_CONTEXT
+
+        return [COMPACT_CONTEXT]
+
+    def request_notice(self, plan: CompactionPlan) -> str | None:
+        """The usage line, from ``usage_notice_share`` of the threshold. None when a
+        compaction is about to run on this very request: it will say what it did."""
+        if plan.needed or plan.budget is None:
+            return None
+        threshold = plan.budget.threshold_tokens
+        current = plan.budget.current_tokens
+        if threshold <= 0 or current < self.usage_notice_share * threshold:
+            return None
+        return USAGE_NOTICE.format(
+            current=current, threshold=threshold, share=round(100 * current / threshold)
+        )
+
+
+def absorb_adjacent_summaries(messages: list[LLMMessage], begin: int, end: int) -> tuple[int, int]:
+    """``(begin, end)`` widened to take in a summary right before or right after.
+
+    Two summaries are never left next to each other: one written beside another
+    takes it in. Once that holds, one step on each side is enough, since the summary
+    taken in had no summary beside it either. The boundaries stay clean: a summary
+    is a user message whose own span ended and started on clean boundaries. The
+    system prompt is never taken.
+    """
+    first = 1 if messages and messages[0].role == "system" else 0
+    if begin - 1 >= first and is_summary_message(messages[begin - 1]):
+        begin -= 1
+    if end < len(messages) and is_summary_message(messages[end]):
+        end += 1
+    return begin, end
+
+
+def with_detached_reasoning(
+    messages: list[LLMMessage], begin: int, end: int, record: CompactionRecord
+) -> list[LLMMessage]:
+    """``messages[begin:end]``, for the summarizer to read, with the reasoning summary
+    of each summary among them whose carrier lies outside the span.
+
+    A summary's reasoning summary is put on the first assistant message after it
+    (``restore_summaries``). When that message is inside the span the summarizer
+    reads it there; when it is not, the summary is absorbed and the new reasoning
+    summary takes the carrier's place, so the old one would be lost unless it is
+    read here. Given to the summary message, in a copy: what the summarizer reads
+    is never sent to the model as it is.
+    """
+    out: list[LLMMessage] = []
+    for index in range(begin, end):
+        message = messages[index]
+        source = message.source_event_id
+        if _is_summary_source(source):
+            span = record.summary_by_id(str(source).removeprefix(SUMMARY_SOURCE_PREFIX))
+            carrier = next(
+                (i for i in range(index + 1, len(messages)) if messages[i].role == "assistant"),
+                None,
+            )
+            if span is not None and span.reasoning and (carrier is None or carrier >= end):
+                message = message.model_copy(update={"reasoning_content": span.reasoning})
+        out.append(message)
+    return out
 
 
 def _restore_summary(
@@ -1951,7 +2239,13 @@ def _restore_summary(
     event_ids: set[str],
     reasoning: str | None = None,
 ) -> list[LLMMessage]:
-    """Put the summary back where the events it replaced used to be, and the
+    """``restore_summaries`` for one summary standing for ``event_ids``."""
+    span = SummarySpan(text=summary, reasoning=reasoning, event_ids=list(event_ids))
+    return restore_summaries(messages, [span])
+
+
+def restore_summaries(messages: list[LLMMessage], summaries: list[SummarySpan]) -> list[LLMMessage]:
+    """Put each summary back where the events it replaced used to be, and the
     summary of their reasoning before the reasoning of the first assistant message
     after it.
 
@@ -1959,29 +2253,39 @@ def _restore_summary(
     came before what, and a summary of the middle parked above the system prompt
     would read as instructions.
 
+    A summary's ``event_ids`` may name an earlier summary message by its source
+    (``SUMMARY_SOURCE_PREFIX``): that message goes too, which is how a summary made
+    over an earlier one replaces it in the request it is made for. The record
+    stores the events instead (``record_summary``).
+
     The reasoning goes on the first assistant message after the summary, the first
     whose reasoning is still sent: the line of thought it continues. When there is
     none yet (the summary is followed by the request alone), nothing is attached
     now; the record keeps it, and the next rendering puts it on the reply that
-    follows.
+    follows. Two summaries with no assistant message between them both give theirs
+    to the one that follows, in order: replacing one with the other would lose it.
 
     Messages carrying no `source_event_id` are always kept. The system prompt is
     the one that matters — it has no originating event, and dropping it would be
     a different failure entirely.
     """
+    owner = {event_id: span for span in summaries for event_id in span.event_ids if event_id}
     out: list[LLMMessage] = []
-    inserted = False
-    pending = reasoning
+    inserted: set[str] = set()
+    pending: list[str] = []
     for message in messages:
         source = message.source_event_id
-        if source and source in event_ids:
-            if not inserted:
-                out.append(_summary_message(summary))
-                inserted = True
+        span = owner.get(source) if source else None
+        if span is not None:
+            if span.id not in inserted:
+                out.append(_summary_message(span.text, span.id))
+                inserted.add(span.id)
+                if span.reasoning:
+                    pending.append(span.reasoning.strip())
             continue
-        if inserted and pending and message.role == "assistant":
-            message = _with_reasoning_summary(message, pending)
-            pending = None
+        if pending and message.role == "assistant":
+            message = _with_reasoning_summary(message, "\n\n".join(pending))
+            pending = []
         out.append(message)
     return out
 
@@ -2013,7 +2317,7 @@ def _parse_summary(text: str) -> Summary:
     return Summary(text=body.strip(), reasoning=reasoning or None)
 
 
-def _summary_message(summary: str) -> LLMMessage:
+def _summary_message(summary: str, summary_id: str | None = None) -> LLMMessage:
     """The summary as a message.
 
     Sent with the `user` role because that is the only role every chat template
@@ -2021,8 +2325,15 @@ def _summary_message(summary: str) -> LLMMessage:
     rejected by some servers, and putting words in the assistant's mouth invites
     it to treat a reconstruction as something it actually said. The marker makes
     the difference explicit instead of relying on the role to carry it.
+
+    Its source names the summary (``SUMMARY_SOURCE_PREFIX``), so a later compaction
+    whose span includes it can absorb it.
     """
-    return LLMMessage(role="user", content=f"{SUMMARY_MARKER}\n{summary}")
+    return LLMMessage(
+        role="user",
+        content=f"{SUMMARY_MARKER}\n{summary}",
+        source_event_id=f"{SUMMARY_SOURCE_PREFIX}{summary_id}" if summary_id else None,
+    )
 
 
 def _clean_boundary(sequence: list[LLMMessage], index: int) -> bool:
@@ -2114,6 +2425,7 @@ STRATEGIES: dict[str, type[CompactionStrategy]] = {
     NoOpCompaction.type: NoOpCompaction,
     PruneOnlyCompaction.type: PruneOnlyCompaction,
     TwoPhaseCompaction.type: TwoPhaseCompaction,
+    AgenticCompaction.type: AgenticCompaction,
 }
 """Known strategies by name.
 
@@ -2156,10 +2468,28 @@ class CompactionConfig(BaseModel):
         description=(
             "`two_phase` (prune, then summarize if pruning was not enough, see "
             "`prune_target`), "
-            "`prune_only` (never calls a model), or `noop` (do nothing and let "
-            "the request be rejected). Default is `two_phase` because it *is* "
+            "`prune_only` (never calls a model), `noop` (do nothing and let "
+            "the request be rejected), or `agentic` (the model chooses what to "
+            "summarize with `compact_context`; at the threshold `fallback` compacts). "
+            "Default is `two_phase` because it *is* "
             "`prune_only` plus a fallback that only runs once the free phase has "
             "demonstrably failed — at which point the alternative is a lost turn."
+        ),
+    )
+    fallback: str | None = Field(
+        default=None,
+        description=(
+            "`agentic` only: the strategy that compacts at the threshold, when the "
+            "model did not. `None` uses `two_phase`."
+        ),
+    )
+    usage_notice_share: float | None = Field(
+        default=None,
+        gt=0,
+        le=1,
+        description=(
+            "`agentic` only: the share of the threshold from which a request ends with "
+            "a line on the context's usage. `None` uses the framework default, 0.8."
         ),
     )
     reserve_tokens: int | None = Field(
@@ -2238,8 +2568,38 @@ def build_compactor(config: CompactionConfig) -> Compactor:
         policy.keep_recent_tokens = config.keep_recent_tokens
     if config.max_context_tokens is not None:
         policy.max_context_tokens = config.max_context_tokens
-    if config.reasoning is not None and isinstance(strategy, TwoPhaseCompaction):
-        strategy.summarizer = strategy.summarizer.model_copy(update={"reasoning": config.reasoning})
-    if config.prune_target is not None and isinstance(strategy, TwoPhaseCompaction):
-        strategy.prune_target = config.prune_target
+    if isinstance(strategy, AgenticCompaction):
+        if config.fallback is not None:
+            strategy.fallback = _fallback_strategy(config.fallback)
+        if config.usage_notice_share is not None:
+            strategy.usage_notice_share = config.usage_notice_share
+    elif config.fallback is not None or config.usage_notice_share is not None:
+        get_logger().warning(
+            f"`fallback` and `usage_notice_share` apply to the `agentic` strategy only, "
+            f"not to `{config.strategy}`: ignored"
+        )
+    if config.reasoning is not None:
+        for summarizing in (strategy, getattr(strategy, "fallback", None)):
+            if isinstance(summarizing, TwoPhaseCompaction | AgenticCompaction):
+                summarizing.summarizer = summarizing.summarizer.model_copy(
+                    update={"reasoning": config.reasoning}
+                )
+    if config.prune_target is not None:
+        for pruning in (strategy, getattr(strategy, "fallback", None)):
+            if isinstance(pruning, TwoPhaseCompaction):
+                pruning.prune_target = config.prune_target
     return Compactor(strategy=strategy, policy=policy)
+
+
+def _fallback_strategy(name: str) -> CompactionStrategy:
+    """The strategy named as `agentic`'s fallback: the default one for a name that is
+    unknown, or is `agentic` itself, with a warning, as for the strategy itself."""
+    if name == AgenticCompaction.type:
+        get_logger().warning("the fallback of `agentic` cannot be `agentic`; using `two_phase`")
+        return TwoPhaseCompaction()
+    try:
+        return build_strategy(name)
+    except ValueError as exc:
+        # The error names the configured strategy and the known ones: configuration, no content.
+        get_logger().warning(f"{exc}; using `two_phase` as the fallback instead")
+        return TwoPhaseCompaction()

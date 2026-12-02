@@ -77,6 +77,7 @@ from domyn.agents.llm.base import BaseLLMProvider, LLMResponse
 from domyn.agents.llm.context_window import resolve_context_window
 from domyn.agents.llm.delegate import DelegateLLMProvider
 from domyn.agents.logger import get_logger
+from domyn.agents.planner_strategy.context_management.agentic import context_compaction_for
 from domyn.agents.planner_strategy.context_management.base import ContextManager
 from domyn.agents.planner_strategy.context_management.compaction import (
     compaction_key,
@@ -4775,6 +4776,12 @@ class Runner:
             # included). A delegate tool (`DelegateTool`) forwards its own
             # TOOL_START and has nothing else to take the thought from.
             "tool_action": event.action,
+            # For `compact_context`: the agent, its context and this call, which
+            # the summary it writes is recorded for. `None` when the agent's
+            # compaction strategy does not offer the tool.
+            "context_compaction": context_compaction_for(
+                state.current_agent, context, getattr(event.action, "call_id", None)
+            ),
         }
         """Execute a streamable tool and yield events."""
         tool_result: ToolResult | None = None
