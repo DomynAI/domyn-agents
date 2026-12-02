@@ -838,7 +838,7 @@ class TestTheUsageLine:
 
         assert notice is not None
         assert "about 4,200 tokens used, 84% of the 5,000 to keep the context under" in notice
-        assert "Past 10,000 tokens the conversation is compacted automatically" in notice
+        assert "compacted" not in notice
         assert compactor.request_notice(_plan(3_900, target=5_000), _OFFERED) is None
 
     def test_past_the_target_it_keeps_saying_so(self) -> None:

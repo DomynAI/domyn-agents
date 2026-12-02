@@ -2615,8 +2615,7 @@ USAGE_NOTICE = (
 TARGET_USAGE_NOTICE = (
     "[Context usage, written automatically, not by the user: about {current:,} tokens "
     "used, {share}% of the {target:,} to keep the context under. Call compact_context "
-    "on a stretch you no longer need word for word to stay under it. Past {threshold:,} "
-    "tokens the conversation is compacted automatically.]"
+    "on a stretch you no longer need word for word to stay under it.]"
 )
 """The same, when ``CompactionPolicy.max_context_tokens`` sets a size below the
 threshold for the model to keep the context under (``Budget.target_tokens``)."""
@@ -2707,10 +2706,7 @@ class AgenticCompaction(CompactionStrategy):
             if current < self.usage_notice_share * target:
                 return None
             return TARGET_USAGE_NOTICE.format(
-                current=current,
-                target=target,
-                threshold=threshold,
-                share=round(100 * current / target),
+                current=current, target=target, share=round(100 * current / target)
             )
         if threshold <= 0 or current < self.usage_notice_share * threshold:
             return None
