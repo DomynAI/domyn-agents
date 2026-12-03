@@ -52,6 +52,23 @@ def _collect_delegate_tools(agent: Agent) -> list[DelegateTool]:
     return tools
 
 
+def _as_runner_input(event: BaseEvent) -> BaseEvent:
+    """The event the runner starts the turn from.
+
+    A channel's ``AGENT_START`` (Telegram, Slack, WhatsApp, Kafka) names no agent and has
+    no action: it is a message for the root, so the runner gets it as the ``USER_INPUT``
+    it is, and starts the turn as it starts one from the CLI or REST. Given as an
+    ``AGENT_START``, the runner would take it for a ``DelegateAgent`` call, already
+    complete: it would hide it from the history, and a resume after an approval would
+    fail on its missing action. An ``AGENT_START`` with an action (the relay's, a
+    ``DelegateAgent`` call) and a ``TOOL_FEEDBACK`` are given as they are. The event
+    keeps its id, which is the request's.
+    """
+    if event.event_type != ExecutionEventType.AGENT_START or event.action is not None:
+        return event
+    return event.model_copy(update={"event_type": ExecutionEventType.USER_INPUT})
+
+
 # ---------------------------------------------------------------------------
 # DomynAgentAdapter
 # ---------------------------------------------------------------------------
@@ -278,7 +295,7 @@ class DomynAgentAdapter:
             async for ev in self._runner.run(
                 application_name=self._application_name,
                 user_id=self._user_id,
-                user_input=agent_start,
+                user_input=_as_runner_input(agent_start),
                 root=self._root,
                 conversation_id=conversation_id,
             ):
