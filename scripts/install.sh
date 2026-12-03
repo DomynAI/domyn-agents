@@ -178,7 +178,12 @@ print(get_version())
   rm -rf "$HOME_DIR.previous"
   # An archive saved from a browser carries macOS's quarantine mark, and Gatekeeper
   # kills a binary that is not notarized (the runtime's, agent-browser's) when it has it.
-  if [ "$(uname -s)" = "Darwin" ]; then xattr -dr com.apple.quarantine "$HOME_DIR" 2>/dev/null || true; fi
+  # Not `xattr -dr`: recent macOS ships an xattr without -r, which prints its usage
+  # on stdout and removes nothing. find walks the tree on every version; links are
+  # skipped, as xattr follows them and could act on a file outside the runtime.
+  if [ "$(uname -s)" = "Darwin" ]; then
+    find "$HOME_DIR" ! -type l -exec xattr -d com.apple.quarantine {} + >/dev/null 2>&1 || true
+  fi
   ok "runtime installed in $HOME_DIR"
 
   # A config embedded in the build is copied only where the user has none.
