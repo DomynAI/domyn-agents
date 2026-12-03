@@ -769,7 +769,7 @@ class TestTheResumeHint:
                 no_banner=True,
             )
 
-        assert hints == [f"domyn run --skills {shlex.quote(str(extra))}"]
+        assert hints == [f"domyn run --skills {shlex.quote(extra.as_posix())}"]
 
 
 class TestTheSkillsFlagIsRefused:
