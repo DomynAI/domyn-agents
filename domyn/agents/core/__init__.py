@@ -6,7 +6,14 @@ from importlib import import_module
 from operator import or_
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 
-from pydantic import BaseModel, Field, TypeAdapter, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 
 from domyn.agents.core.visibility import VisibilityScope
 
@@ -438,6 +445,24 @@ class RelayMessage(BaseModel):
             "frames stay byte-identical on the wire."
         ),
     )
+
+
+def parse_relay_frame(raw: str | bytes) -> BaseEvent | None:
+    """The event a relay frame carries, or ``None`` when it carries none.
+
+    The platform relay wraps every frame in a ``RelayMessage`` envelope; a dev or
+    test relay forwards the bare ``BaseEvent`` as it was sent. Both are read, the
+    envelope first. The one reader for every client of a relay, so they cannot
+    disagree about what a frame is.
+    """
+    try:
+        return RelayMessage.model_validate_json(raw).payload
+    except ValidationError:
+        pass
+    try:
+        return BaseEvent.model_validate_json(raw)
+    except ValidationError:
+        return None
 
 
 __all__ = [
