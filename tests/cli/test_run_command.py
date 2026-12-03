@@ -890,6 +890,138 @@ class TestTheSkillsFlagIsRefused:
         assert "does not exist" in result.output
 
 
+class TestTheSkillsFlagSkipsWhatIsUnsafe:
+    """A `--skills` folder becomes a root of the file tools, which read without asking.
+    One that holds the home folder or overlaps a domyn home is left out, with a
+    warning, and the session starts with the other folders."""
+
+    @staticmethod
+    def _run(
+        agent: Agent, monkeypatch: pytest.MonkeyPatch, home: Path, skills: list[Path]
+    ) -> tuple[str, tuple[Path, ...], Agent]:
+        """What was printed, the `--skills` folders the loader was given, and the
+        agent the session started with."""
+        import typer
+
+        from domyn.agents.cli.commands.run import command
+
+        loaded: list[tuple[Path, ...]] = []
+
+        async def _resolve(*args: object, **kwargs: object) -> tuple[Agent, dict]:
+            loaded.append(kwargs["extra_skills"])  # type: ignore[arg-type]
+            return agent, {}
+
+        started: list[Agent] = []
+
+        async def _start(session_agent: Agent, *args: object, **kwargs: object) -> int:
+            started.append(session_agent)
+            return 0
+
+        buffer = io.StringIO()
+        monkeypatch.setattr(command, "console", Console(file=buffer, width=500))
+        monkeypatch.setattr(command, "resolve_agent_from_file", _resolve)
+        monkeypatch.setattr(command, "start_session", _start)
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+        with pytest.raises(typer.Exit):
+            command.run_command(
+                file=None,
+                prompt=None,
+                agent_name=None,
+                skills=skills,
+                expand_skills=False,
+                skill_sections=False,
+                verbose=False,
+                no_banner=True,
+            )
+        assert len(started) == 1
+        return buffer.getvalue(), loaded[0], started[0]
+
+    @staticmethod
+    def _home(tmp_path: Path) -> Path:
+        home = tmp_path / "users" / "me"
+        home.mkdir(parents=True)
+        return home
+
+    def test_the_home_folder(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._home(tmp_path)
+
+        output, loaded, ran = self._run(agent, monkeypatch, home, [home])
+
+        assert f"--skills {home.as_posix()} is not loaded" in output
+        assert "the whole home folder" in output
+        assert loaded == ()
+        assert ran.skills is None
+
+    def test_a_folder_above_the_home_folder(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._home(tmp_path)
+
+        output, loaded, _ = self._run(agent, monkeypatch, home, [home.parent])
+
+        assert "the whole home folder" in output
+        assert loaded == ()
+
+    def test_the_global_domyn_folder_and_what_overlaps_it(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from domyn.agents.interfaces.cli import config as cli_config
+
+        home = self._home(tmp_path)
+        global_dir = cli_config.GLOBAL_DIR
+        inside = global_dir / "projects" / "x"
+        inside.mkdir(parents=True)
+
+        for folder in (global_dir, global_dir.parent, inside):
+            output, loaded, _ = self._run(agent, monkeypatch, home, [folder])
+
+            assert f"overlaps {global_dir.resolve()}" in output, folder
+            assert loaded == (), folder
+
+    def test_a_folder_holding_the_selected_project(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With `--project`, the project's folder is the domyn home the session uses."""
+        from domyn.agents.cli.commands.run import command
+
+        home = self._home(tmp_path)
+        project = tmp_path / "work" / "my-project"
+        project.mkdir(parents=True)
+        monkeypatch.setattr(command, "home_dir", lambda: project)
+
+        output, loaded, _ = self._run(agent, monkeypatch, home, [project.parent])
+
+        assert f"overlaps {project.resolve()}" in output
+        assert loaded == ()
+
+    def test_the_other_folders_are_still_loaded(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._home(tmp_path)
+        extra = TestRunCommandExtendsTheAgentsSkills._skills_dir(tmp_path, "extra")
+
+        output, loaded, ran = self._run(agent, monkeypatch, home, [home, extra])
+
+        assert f"--skills {home.as_posix()} is not loaded" in output
+        assert loaded == (extra,)
+        assert ran.skills is not None
+        assert ran.skills.source.paths == [extra]  # type: ignore[attr-defined]
+
+    def test_an_ordinary_skills_folder_is_loaded_quietly(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._home(tmp_path)
+        extra = TestRunCommandExtendsTheAgentsSkills._skills_dir(tmp_path, "extra")
+
+        output, loaded, _ = self._run(agent, monkeypatch, home, [extra])
+
+        assert "--skills" not in output
+        assert loaded == (extra,)
+
+
 DELEGATE_CONFIG = """\
 version: "1.0"
 entrypoint: Remote

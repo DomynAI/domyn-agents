@@ -19,11 +19,13 @@ from domyn.agents.agents import Agent
 from domyn.agents.cli.cli_dependencies import install_cli_requirements_here
 from domyn.agents.cli.project import ProjectOption, select_project
 from domyn.agents.interfaces.cli import Theme, conversations, render_banner
+from domyn.agents.interfaces.cli import config as cli_config
 from domyn.agents.interfaces.cli.config import (
     active_project,
     apply_context_window,
     config_path,
     current_settings_from,
+    home_dir,
     is_configuration_v1_usable,
     is_skill_autodiscovery,
     project_location,
@@ -940,6 +942,41 @@ def run_command(
     # Before anything reads a path: the config, the history `--resume` opens and the
     # default instructions all come from the project's folder.
     select_project(project, console, theme, runs_code=True)
+
+    # A `--skills` folder becomes a root of the file tools, which read without asking.
+    # One that holds the home folder, or overlaps a domyn home (credentials, approvals,
+    # history), would open all of that to the agent: it is left out, with a warning, and
+    # the session starts with the others. After `select_project`, since with `--project`
+    # the active home is the project's folder. `GLOBAL_DIR` is read from the module so
+    # the tests' redirect applies.
+    home = Path.home().resolve()
+    domyn_homes = sorted({cli_config.GLOBAL_DIR.expanduser().resolve(), home_dir().resolve()})
+    safe_skills: list[Path] = []
+    for path in skills or ():
+        folder = path.expanduser().resolve()
+        if folder == Path(folder.anchor) or folder == home or folder in home.parents:
+            exposed: str | None = "it holds the whole home folder"
+        else:
+            exposed = next(
+                (
+                    f"it overlaps {domyn_home}, which holds credentials, approvals and history"
+                    for domyn_home in domyn_homes
+                    if domyn_home == folder
+                    or domyn_home in folder.parents
+                    or folder in domyn_home.parents
+                ),
+                None,
+            )
+        if exposed is None:
+            safe_skills.append(path)
+            continue
+        console.print(
+            f"  --skills {path.as_posix()} is not loaded: the agent's file tools could read"
+            f" everything in it without asking, and {exposed}",
+            style=theme.style("warning"),
+            highlight=False,
+        )
+    skills = safe_skills
 
     # Drawn first, before the agent is even resolved: on a fresh install the next
     # thing on screen is the setup wizard, and starting that with no branding at
