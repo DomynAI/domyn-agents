@@ -470,6 +470,36 @@ class ContextCompaction:
             summaries_now=record.summaries,
         )
 
+    def _prune(
+        self,
+        compactor: Compactor,
+        pruner: ToolResultPruner | None,
+        key: str,
+        view: list[LLMMessage],
+        selection: SpanSelection,
+    ) -> tuple[int, int]:
+        """The deterministic phase of `two_phase` on the stretch alone: its tool outputs
+        become the pruner's placeholders, recorded, and the messages stay. How many
+        outputs were pruned and about how many tokens that saved; ``(0, 0)``, with
+        nothing recorded, when there was nothing to prune."""
+        state = self._context.state
+        generation = read_record(state, key).generation
+        pruned, _, event_ids = (pruner or ToolResultPruner()).prune_reporting(
+            view[selection.begin : selection.end],
+            over_chars=compactor.policy.prune_tool_results_over_chars,
+        )
+        if not event_ids:
+            return 0, 0
+        after = [*view[: selection.begin], *pruned, *view[selection.end :]]
+        dropped = compactor.tokens_after(view) - compactor.tokens_after(after)
+        add_to_record(state, key, event_ids)
+        saved = dropped + compactor.carry_count(state, key, generation, dropped)
+        get_logger().info(
+            f"compact_context for {self._agent.name}: {len(event_ids)} tool outputs pruned "
+            f"in {selection.end - selection.begin} messages, about {saved} tokens saved"
+        )
+        return len(event_ids), saved
+
     async def compact(
         self, first: int, last: int, focus: str = "", llm_summary: bool = True
     ) -> str:
@@ -537,32 +567,15 @@ class ContextCompaction:
         before = compactor.tokens_after(view)
 
         if not llm_summary:
-            # The deterministic phase of `two_phase` on the stretch alone: its tool
-            # outputs become the pruner's placeholders, and the messages stay.
-            over = compactor.policy.prune_tool_results_over_chars
-            pruned, _, event_ids = (strategy.pruner or ToolResultPruner()).prune_reporting(
-                view[selection.begin : selection.end], over_chars=over
-            )
-            if not event_ids:
+            outputs, saved = self._prune(compactor, strategy.pruner, key, view, selection)
+            if not outputs:
+                over = compactor.policy.prune_tool_results_over_chars
                 return (
                     f"Nothing was pruned in {stretch}{notes}: it holds no tool output over "
                     f"{over:,} characters that is not pruned already.{warning} Summarize "
                     "it instead (llm_summary true), or name a stretch with long tool outputs."
                 )
-            after = [*view[: selection.begin], *pruned, *view[selection.end :]]
-            dropped = before - compactor.tokens_after(after)
-            add_to_record(state, key, event_ids)
-            saved = dropped + compactor.carry_count(state, key, generation, dropped)
-            get_logger().info(
-                f"compact_context for {agent.name}: {len(event_ids)} tool outputs pruned "
-                f"in {size} messages, about {saved} tokens saved"
-            )
-            outputs = f"{len(event_ids)} tool output{'' if len(event_ids) == 1 else 's'}"
-            return (
-                f"Pruned {outputs} of {stretch}{notes}: each is now a line saying what it "
-                f"was and how to read it again.{warning} About {max(saved, 0):,} tokens "
-                f"saved{_share_of(saved, whole)}. The messages keep their numbers."
-            )
+            return _pruned(outputs, saved, whole, stretch, notes, warning)
 
         new = SummarySpan(text="", event_ids=selection.event_ids, origin=SummaryOrigin.MODEL)
         if _unanswered(restore_summaries(view, [new])) - _unanswered(view):
@@ -584,9 +597,16 @@ class ContextCompaction:
         except Exception as exc:
             get_logger().warning(f"compact_context: summarization failed: {type(exc).__name__}")
             get_logger().debug(f"compact_context: summarization failure detail: {exc}")
-            raise CompactionRefusedError(
-                f"Nothing was compacted: the summary could not be written ({type(exc).__name__})."
-            ) from exc
+            failed = f"the summary could not be written ({type(exc).__name__})"
+            # What needs no model is still done: the stretch's tool outputs are pruned.
+            outputs, saved = self._prune(compactor, strategy.pruner, key, view, selection)
+            if not outputs:
+                raise CompactionRefusedError(
+                    f"Nothing was compacted: {failed}, and the stretch holds no tool "
+                    "output long enough to prune instead."
+                ) from exc
+            pruning = _pruned(outputs, saved, whole, stretch, notes, warning)
+            return f"Not summarized: {failed}, so the stretch was pruned instead. {pruning}"
 
         new = new.model_copy(update={"text": summary.text, "reasoning": summary.reasoning})
         dropped = before - compactor.tokens_after(restore_summaries(view, [new]))
@@ -610,6 +630,16 @@ class ContextCompaction:
             "is one message in place of the stretch, and the messages after it are "
             "numbered again: name another stretch by the numbers you see then."
         )
+
+
+def _pruned(outputs: int, saved: int, whole: int, stretch: str, notes: str, warning: str) -> str:
+    """The tool's answer for ``outputs`` tool outputs of ``stretch`` pruned."""
+    what = f"{outputs} tool output{'' if outputs == 1 else 's'}"
+    return (
+        f"Pruned {what} of {stretch}{notes}: each is now a line saying what it was and "
+        f"how to read it again.{warning} About {max(saved, 0):,} tokens "
+        f"saved{_share_of(saved, whole)}. The messages keep their numbers."
+    )
 
 
 def _share_of(saved: int, whole: int) -> str:

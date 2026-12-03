@@ -13,7 +13,7 @@ from itertools import pairwise
 from typing import Any, ClassVar
 
 import pytest
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from domyn.agents.agents import Agent
 from domyn.agents.core import BaseEvent, ExecutionEventType, Part
@@ -459,12 +459,17 @@ class _Script(BaseLLMProvider):
     model_name: str = "script"
     supported_structured_outputs: list[Any] | None = None
     reasoning_content_key: ClassVar[str | None] = "reasoning_content"
-    replies: list[LLMResponse] = Field(default_factory=list)
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    replies: list[LLMResponse | Exception] = Field(default_factory=list)
     requests: list[list[LLMMessage]] = Field(default_factory=list)
 
     async def generate(self, messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:
         self.requests.append([m.model_copy(deep=True) for m in messages])
-        return self.replies[len(self.requests) - 1]
+        reply = self.replies[len(self.requests) - 1]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
     async def generate_streaming(self, messages: list[LLMMessage], **kwargs: Any) -> Any:
         yield await self.generate(messages, **kwargs)
@@ -705,23 +710,58 @@ class TestTheToolThroughARunner:
         assert not read_record(info.state, AGENT).summaries
 
     @pytest.mark.asyncio
-    async def test_a_failed_summary_records_nothing(self) -> None:
+    @pytest.mark.parametrize(
+        ("failure", "named"),
+        [(_answer(""), "ValueError"), (TimeoutError("slow"), "TimeoutError")],
+        ids=["empty summary", "timeout"],
+    )
+    async def test_a_failed_summary_falls_back_to_pruning_and_says_so(
+        self, failure: LLMResponse | Exception, named: str
+    ) -> None:
         provider = _Script(
-            replies=[
-                *_first_turn(),
-                _compact_call(1, 5),
-                _answer(""),
-                _answer("Fine."),
-            ]
+            replies=[*_first_turn(), _compact_call(1, 5), failure, _answer("Fine."), _answer("ok")]
         )
         runner, agent = Runner(), _agent(provider)
         await _turn(runner, agent, "list a and b", "failed")
 
         events = await _turn(runner, agent, "now tidy up", "failed")
+        await _turn(runner, agent, "anything else?", "failed")
+
+        assert not [e for e in events if e.event_type == ExecutionEventType.TOOL_ERROR]
+        (end,) = [e for e in events if e.event_type == ExecutionEventType.TOOL_END]
+        observation = str(end.action.observation)
+        assert f"the summary could not be written ({named})" in observation
+        assert "pruned instead" in observation
+        assert "Pruned 2 tool outputs of messages 1 to 5 (5 messages)" in observation
+        assert "The messages keep their numbers." in observation
+        for after in provider.requests[4:]:
+            assert SUMMARY_MARKER not in _texts(after)
+            assert "contents of a.txt" not in _texts(after)
+            assert "Both files are long lists." in _texts(after)
+        info = await runner.conversation_manager.get_conversation("agentic", "u", "failed")
+        assert not read_record(info.state, AGENT).summaries
+
+    @pytest.mark.asyncio
+    async def test_a_failed_summary_with_nothing_to_prune_records_nothing(self) -> None:
+        provider = _Script(
+            replies=[*_first_turn(), _compact_call(5, 5), TimeoutError("slow"), _answer("Fine.")]
+        )
+        runner, agent = Runner(), _agent(provider)
+        await _turn(runner, agent, "list a and b", "nothing to prune")
+
+        events = await _turn(runner, agent, "now tidy up", "nothing to prune")
 
         (error,) = [e for e in events if e.event_type == ExecutionEventType.TOOL_ERROR]
-        assert "could not be written" in str(error.error_message or error.action.observation)
-        assert SUMMARY_MARKER not in _texts(provider.requests[-1])
+        message = str(error.error_message or error.action.observation)
+        assert "Nothing was compacted: the summary could not be written (TimeoutError)" in message
+        assert "no tool output long enough to prune" in message
+        assert "contents of a.txt" in _texts(provider.requests[-1])
+        info = await runner.conversation_manager.get_conversation(
+            "agentic", "u", "nothing to prune"
+        )
+        record = read_record(info.state, AGENT)
+        assert not record.summaries
+        assert not record.pruned_event_ids
 
     @pytest.mark.asyncio
     async def test_two_calls_in_one_response_run_in_order_and_the_second_absorbs_the_first(
