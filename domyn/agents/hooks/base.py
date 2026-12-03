@@ -112,11 +112,11 @@ class HookResult(BaseModel):
     modified_event: BaseEvent | None = None
     # pre-llm-call hook field: the request to send instead. Only its headers and
     # payload are used; url and provider identity are informational.
-    new_request: Any = None  # LLMRequest | None — type enforced at runtime
+    new_llm_request: Any = None  # LLMRequest | None — type enforced at runtime
 
-    @field_validator("new_request", mode="before")
+    @field_validator("new_llm_request", mode="before")
     @classmethod
-    def coerce_new_request(cls, v: Any) -> Any:
+    def coerce_new_llm_request(cls, v: Any) -> Any:
         if isinstance(v, dict):
             from domyn.agents.llm.base import LLMRequest  # lazy to avoid circular import
 
