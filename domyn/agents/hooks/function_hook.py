@@ -433,12 +433,12 @@ class FunctionHook(Hook):
                     )
                 match self.type:
                     case HookType.LISTENER:
-                        if hook_result.new_request is not None:
+                        if hook_result.new_llm_request is not None:
                             raise ValueError(
                                 "Listener pre-LLM-call hook cannot modify the request."
                             )
                     case HookType.UPDATER:
-                        if (not hook_result.is_update) and hook_result.new_request is None:
+                        if (not hook_result.is_update) and hook_result.new_llm_request is None:
                             raise ValueError("Updater pre-LLM-call hook must return the request.")
                     case _:
                         raise ValueError(f"Invalid hook type: {self.type}")
@@ -459,7 +459,7 @@ class FunctionHook(Hook):
         elif isinstance(result, _BaseEvent):
             result = HookResult(modified_event=result, success=True, name=self.name)
         elif isinstance(result, LLMRequest):
-            result = HookResult(new_request=result, success=True, name=self.name)
+            result = HookResult(new_llm_request=result, success=True, name=self.name)
         elif isinstance(result, ApprovalVerdict):
             result = HookResult(approval=result, success=True, name=self.name)
         elif isinstance(result, dict):

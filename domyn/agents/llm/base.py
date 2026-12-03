@@ -730,13 +730,13 @@ class BaseLLMProvider(BaseModel, ABC):
                     continue
                 if not result.success:
                     failed(result)
-                elif result.new_request is not None:
+                elif result.new_llm_request is not None:
                     # Validated again: a hook mutating the object in place is not
                     # checked by pydantic, and a header that is not a string would
                     # only fail inside httpx.
                     # Only what the hook gave: a REST hook answering
-                    # {"new_request": {"headers": {...}}} keeps the payload.
-                    returned = result.new_request
+                    # {"new_llm_request": {"headers": {...}}} keeps the payload.
+                    returned = result.new_llm_request
                     given = returned.model_fields_set & {"headers", "payload"}
                     try:
                         request = LLMRequest.model_validate(

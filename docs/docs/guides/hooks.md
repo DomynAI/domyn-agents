@@ -96,7 +96,7 @@ A tool hook cannot stop the call.
 
 A `PRE_LLM_CALL` hook runs inside an LLM provider, right before it sends a request, and is attached to the provider rather than to an agent: it runs on **every** request to that model, the agent's own and the ones made for it (the compaction summary, memory, skill search, `read_image`). Retries are requests too, so it runs again on each.
 
-`request` is an `LLMRequest`: `headers` and `payload` are what an updater may change; `provider_type`, `provider_name`, `model_name`, `url` and `stream` say which request it is, and cannot be changed. The payload is in the provider's own format: the Responses API for `openai`, the Messages API for `anthropic`, chat completions for the others. An updater returns the request, or `{"new_request": ...}`, and only the `headers` and `payload` it gives are used:
+`request` is an `LLMRequest`: `headers` and `payload` are what an updater may change; `provider_type`, `provider_name`, `model_name`, `url` and `stream` say which request it is, and cannot be changed. The payload is in the provider's own format: the Responses API for `openai`, the Messages API for `anthropic`, chat completions for the others. An updater returns the request, or `{"new_llm_request": ...}`, and only the `headers` and `payload` it gives are used:
 
 ```python
 from domyn.agents.llm import VLLMProvider
@@ -255,7 +255,7 @@ The runner sends a `POST` with a JSON body. Without `input_fields`, the body hol
 
 `interaction_history` holds the events of the agent's current run, and `conversation_history` the events of the conversation before it that the agent can see: the earlier turns, and the events of this turn before a sub-agent handed back. After a pause for the user's answer, both hold the events from before the pause, so a hook that reads both should skip repeated `event_id`s.
 
-The endpoint answers with status 200 and a JSON object, read as a function's return value: `{}` for a listener, `{"new_tool_args": {...}}` or `{"new_result": {...}}` for a tool updater, `{"new_request": {"headers": {...}}}` for a `pre_llm_call` updater (the `headers` and `payload` it names replace the request's; the other is kept). Any other status is a hook error, with the status code as `error_code`.
+The endpoint answers with status 200 and a JSON object, read as a function's return value: `{}` for a listener, `{"new_tool_args": {...}}` or `{"new_result": {...}}` for a tool updater, `{"new_llm_request": {"headers": {...}}}` for a `pre_llm_call` updater (the `headers` and `payload` it names replace the request's; the other is kept). Any other status is a hook error, with the status code as `error_code`.
 
 | Key | Default | Description |
 |---|---|---|

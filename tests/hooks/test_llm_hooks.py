@@ -105,23 +105,23 @@ class TestTheHook:
             _hook(tool_args_only, input_fields=[InputFields.TOOL_ARGS])
 
     @pytest.mark.asyncio
-    async def test_a_returned_request_is_the_new_request(self) -> None:
+    async def test_a_returned_request_is_the_new_llm_request(self) -> None:
         [result] = [
             r async for r in _hook(add_tenant).run(request=_request(), context=None, agent=None)
         ]
         assert result.success
-        assert result.new_request.headers["X-Tenant"] == "acme"
+        assert result.new_llm_request.headers["X-Tenant"] == "acme"
 
     @pytest.mark.asyncio
-    async def test_a_dict_naming_new_request_is_read_as_one(self) -> None:
+    async def test_a_dict_naming_new_llm_request_is_read_as_one(self) -> None:
         def as_dict(request, context, agent):
-            return {"new_request": {**request.model_dump(), "headers": {"A": "1"}}}
+            return {"new_llm_request": {**request.model_dump(), "headers": {"A": "1"}}}
 
         [result] = [
             r async for r in _hook(as_dict).run(request=_request(), context=None, agent=None)
         ]
-        assert isinstance(result.new_request, LLMRequest)
-        assert result.new_request.headers == {"A": "1"}
+        assert isinstance(result.new_llm_request, LLMRequest)
+        assert result.new_llm_request.headers == {"A": "1"}
 
     @pytest.mark.asyncio
     async def test_an_updater_must_return_the_request(self) -> None:
@@ -148,7 +148,7 @@ class TestTheHook:
     @pytest.mark.asyncio
     async def test_it_may_not_stop_the_turn(self) -> None:
         def stop(request, context, agent):
-            return HookResult(new_request=request, break_execution=True)
+            return HookResult(new_llm_request=request, break_execution=True)
 
         [result] = [r async for r in _hook(stop).run(request=_request(), context=None, agent=None)]
         assert not result.success
@@ -255,7 +255,7 @@ class TestApplyingThem:
         """What a REST hook would answer: the headers alone."""
 
         def headers_only(request, context, agent):
-            return {"new_request": {"headers": {"X-Only": "1"}}}
+            return {"new_llm_request": {"headers": {"X-Only": "1"}}}
 
         result = await _vllm(hooks=[_hook(headers_only)])._apply_request_hooks(_request())
         assert result.headers == {"X-Only": "1"}
