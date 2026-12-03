@@ -471,7 +471,9 @@ def _config(provider_hooks: list[str], hooks: list[dict[str, Any]] | None = None
 class TestTheLoader:
     def test_hooks_named_on_a_provider_are_attached_to_it(self) -> None:
         result = ConfigurationV1.from_dict(_config(["loader_llm_hook"]))
-        [provider] = result.llm_providers
+        # `llm_providers` also lists every provider in the global registry, which
+        # other tests in the same worker may have filled: find ours by name.
+        [provider] = [p for p in result.llm_providers if p.name == "p"]
         assert [h.name for h in provider.hooks] == ["loader_llm_hook"]
         assert result.agents[0].llm_provider.hooks == provider.hooks
 
