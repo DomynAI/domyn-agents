@@ -50,6 +50,10 @@ class InvocationCtx:
     conversation_id: str | None
     turn_id: str | None
     interaction_id: str | None
+    # The event_id of the AGENT_START this invocation serves: the root of everything
+    # it emits, which names it as `parent_event_id` unless something closer exists.
+    # Snapshotted for the reason the ids above are.
+    agent_event_id: str | None = None
 
 
 # Shared by every FrameworkAdapter implementation. Safe across adapter types:

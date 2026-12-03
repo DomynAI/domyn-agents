@@ -96,6 +96,7 @@ from domyn.agents.runner.branches import (
     name_waiting_questions,
     new_batch,
 )
+from domyn.agents.runner.lineage import EventLineage
 from domyn.agents.skills.models import LoadedSkills
 from domyn.agents.skills.runtime import (
     SkillRequiredError,
@@ -445,6 +446,11 @@ class RunnerState:
     # by each tool call while it runs and never by a branch, so a sub-agent waiting
     # for its own calls holds none.
     tool_slots: asyncio.Semaphore | None = None
+    # Which event each event descends from (`BaseEvent.parent_event_id`), by agent
+    # execution. One for the turn, shared by every branch (a copy of the state
+    # keeps the same object), so two agents running at once never mix up, and
+    # filled from the conversation's history the first time it is needed.
+    lineage: EventLineage = field(default_factory=EventLineage)
 
 
 class ContextBuilder:
@@ -4711,6 +4717,17 @@ class Runner:
             event.interaction_id or getattr(context, "interaction_id", None) or state.interaction_id
         )
         event.turn_id = event.turn_id or getattr(context, "turn_id", None) or state.turn_id
+        lineage = state.lineage
+        if not lineage.loaded:
+            # Events of an earlier run of this conversation: a resumed run finds the
+            # call it answers and the agent's start there.
+            lineage.load(state.conversation_info.events_history)
+        # A parent set by whoever built the event is kept (a sub-agent's start names
+        # the call that started it), and so is one from a producer outside the
+        # runner (a relayed event).
+        if event.parent_event_id is None:
+            event.parent_event_id = lineage.parent_of(event)
+        lineage.record(event)
         return event
 
     def _tool_ceiling(self, tool: FunctionTool | DelegateTool) -> float:
@@ -4776,6 +4793,9 @@ class Runner:
             # included). A delegate tool (`DelegateTool`) forwards its own
             # TOOL_START and has nothing else to take the thought from.
             "tool_action": event.action,
+            # Where the call sits in the trace: a delegate tool forwards its own
+            # TOOL_START to the platform and must hang it from the same response.
+            "tool_parent_event_id": event.parent_event_id,
             # For `compact_context`: the agent, its context and this call, which
             # the summary it writes is recorded for. `None` when the agent's
             # compaction strategy does not offer the tool.
@@ -5387,6 +5407,9 @@ class Runner:
                     conversation_id=state.conversation_id,
                     interaction_id=new_interaction_id,
                     turn_id=state.turn_id,
+                    # The call that started it, which is the only thing that says who
+                    # called it: the start's own `call_id` is the call's only in a batch.
+                    parent_event_id=event.event_id,
                 )
                 state.current_agent = new_agent
                 state.interaction_id = new_interaction_id

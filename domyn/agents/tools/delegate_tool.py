@@ -13,6 +13,23 @@ from domyn.agents.core import ApprovalType
 from domyn.agents.tools.base import BaseTool, ToolResult
 
 
+def accepts_keyword(function: Callable[..., Any], name: str) -> bool:
+    """Whether `function` can be called with the keyword `name`.
+
+    How a call grows an argument without breaking what was written before it: the
+    argument is passed only to a callee that declares it (or takes `**kwargs`), so a
+    relay or a runtime written for the old signature keeps working, and one written
+    for the new one gets what it asked for.
+    """
+    try:
+        parameters = inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in parameters or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()
+    )
+
+
 class DelegateTool(BaseTool):
     """A tool that is visible to the planner but has no local implementation.
 
@@ -34,7 +51,9 @@ class DelegateTool(BaseTool):
        ``contextvars.ContextVar`` in ``DomynAgentAdapter``) so ``relay`` can
        pick up the correct correlation IDs. A relay is called as
        ``relay(name, kwargs, thought=...)`` and must accept ``thought``: the
-       model's thought for the call, ``None`` when it gave none.
+       model's thought for the call, ``None`` when it gave none. A relay that
+       also declares ``parent_event_id`` is given the event the call descends
+       from (``BaseEvent.parent_event_id``), to hang its own TOOL_START from.
 
     3. Neither set: raises ``RuntimeError`` (no implementation available).
     """
@@ -125,7 +144,17 @@ class DelegateTool(BaseTool):
                     # its own TOOL_START, and the runner's (which carries it) is
                     # not forwarded. Always passed, None when there is none.
                     thought = getattr(kwargs.get("tool_action"), "thought", None)
-                    result = await self.relay(self.tool_name, relay_kwargs, thought=thought)
+                    # And where it sits in the trace, to a relay that takes it: one
+                    # written before the field never gets an argument it cannot take.
+                    parent = kwargs.get("tool_parent_event_id")
+                    extra = (
+                        {"parent_event_id": parent}
+                        if parent and accepts_keyword(self.relay, "parent_event_id")
+                        else {}
+                    )
+                    result = await self.relay(
+                        self.tool_name, relay_kwargs, thought=thought, **extra
+                    )
                     if not isinstance(result, ToolResult):
                         result = ToolResult(success=True, data=result)
                 except Exception as e:

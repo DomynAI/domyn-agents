@@ -125,6 +125,7 @@ class LangGraphAdapter:
                 author=event.author,
                 timestamp=datetime.now(UTC).replace(tzinfo=None),
                 interaction_id=event.interaction_id,
+                parent_event_id=request_id,
                 error_code="WorkerBusy",
                 error_message="max concurrency reached",
                 metadata={"request_id": request_id},
@@ -167,6 +168,7 @@ class LangGraphAdapter:
                 conversation_id=conversation_id,
                 turn_id=event.turn_id,
                 interaction_id=event.interaction_id,
+                agent_event_id=request_id,
             ),
             semaphore=self._semaphore,
             conversation_tasks=self._conversation_tasks,
@@ -222,7 +224,11 @@ class LangGraphAdapter:
     # ------------------------------------------------------------------
 
     async def call_platform_tool(
-        self, name: str, kwargs: dict[str, Any], thought: str | None = None
+        self,
+        name: str,
+        kwargs: dict[str, Any],
+        thought: str | None = None,
+        parent_event_id: str | None = None,
     ) -> Any:
         """Send TOOL_START and suspend until TOOL_END / TOOL_ERROR.
 
@@ -248,6 +254,8 @@ class LangGraphAdapter:
             conversation_id=ctx.conversation_id,
             turn_id=ctx.turn_id,
             interaction_id=ctx.interaction_id,
+            # The response that asked for it, else the start of the agent running it.
+            parent_event_id=parent_event_id or ctx.agent_event_id,
             action=ToolAction(name=name, parameters=kwargs, call_id=call_id, thought=thought),
         )
 
@@ -298,6 +306,7 @@ class LangGraphAdapter:
                 session_id=metadata.get("session_id"),
                 conversation_id=conversation_id,
                 turn_id=event.turn_id,
+                root_event_id=request_id,
             )
             result = await self._runnable.ainvoke(
                 input_data,
@@ -320,6 +329,7 @@ class LangGraphAdapter:
                 interaction_id=event.interaction_id,
                 conversation_id=conversation_id,
                 turn_id=event.turn_id,
+                parent_event_id=request_id,
                 content=_result_content(result),
                 metadata={"request_id": request_id},
             )
@@ -344,6 +354,7 @@ class LangGraphAdapter:
                 interaction_id=event.interaction_id,
                 conversation_id=conversation_id,
                 turn_id=event.turn_id,
+                parent_event_id=request_id,
                 error_code=type(exc).__name__,
                 error_message=str(exc),
                 metadata={"request_id": request_id},

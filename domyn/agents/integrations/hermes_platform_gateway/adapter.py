@@ -171,6 +171,12 @@ class DomynPlatformAdapter(BasePlatformAdapter):
         self._config_syncer = config_syncer
         # Per-conversation state — keyed by adapter-internal session_key.
         self._turn_by_session: dict[str, Any] = {}
+        # `parent_event_id` links: the event_id of the start of each call in flight
+        # (an LLM call under `llm:<call_id>`, a tool under its own call_id), which its
+        # end points to, and of the latest LLM_END of each session, which the calls
+        # that response asked for point to. Dropped as each ends, and with the turn.
+        self._start_event_by_call: dict[str, str] = {}
+        self._last_llm_end_by_session: dict[str, str] = {}
         # Inbound relay envelope ``meta`` (W3C ``traceparent`` + platform tags),
         # kept per conversation so outbound frames — emitted cross-loop, long
         # after the inbound coroutine's context has unwound — can re-join the
@@ -371,6 +377,7 @@ class DomynPlatformAdapter(BasePlatformAdapter):
                     interaction_id=turn.interaction_id,
                     turn_id=turn.turn_id,
                     conversation_id=turn.conversation_id,
+                    parent_event_id=turn.event_id,
                     action=turn.action,
                     content=[
                         Part(
@@ -504,6 +511,7 @@ class DomynPlatformAdapter(BasePlatformAdapter):
             interaction_id=turn.interaction_id,
             turn_id=turn.turn_id,
             conversation_id=turn.conversation_id,
+            parent_event_id=turn.event_id,
             content=[Part(text=message)],
             action=action,
             need_feedback=True,
@@ -603,6 +611,7 @@ class DomynPlatformAdapter(BasePlatformAdapter):
             interaction_id=turn.interaction_id,
             turn_id=turn.turn_id,
             conversation_id=turn.conversation_id,
+            parent_event_id=turn.event_id,
             content=[Part(text=body)],
             action=action,
             need_feedback=True,
@@ -878,6 +887,7 @@ class DomynPlatformAdapter(BasePlatformAdapter):
         # from the dying turn (or the /stop confirmation) must find no turn
         # and be dropped instead of reaching the relay.
         turn = self._turn_by_session.pop(session_key, None)
+        self._last_llm_end_by_session.pop(session_key, None)
         self._meta_by_session.pop(session_key, None)
         self._stop_heartbeat(session_key)
 
@@ -934,6 +944,7 @@ class DomynPlatformAdapter(BasePlatformAdapter):
                 interaction_id=turn.interaction_id,
                 turn_id=turn.turn_id,
                 conversation_id=turn.conversation_id,
+                parent_event_id=turn.event_id,
                 content=[Part(text=self._STOP_MESSAGE)],
                 metadata={"request_id": turn.event_id},
             )
@@ -1303,6 +1314,7 @@ class DomynPlatformAdapter(BasePlatformAdapter):
             interaction_id=turn.interaction_id,
             turn_id=turn.turn_id,
             conversation_id=turn.conversation_id,
+            parent_event_id=turn.event_id,
             content=extract_parts(content) if content else [],
             is_partial=bg_pending,
         )
@@ -1325,6 +1337,7 @@ class DomynPlatformAdapter(BasePlatformAdapter):
         # through the delegation window and stops with the terminal emit.
         if not bg_pending:
             self._turn_by_session.pop(session_key, None)
+            self._last_llm_end_by_session.pop(session_key, None)
             self._meta_by_session.pop(session_key, None)
             self._stop_heartbeat(session_key)
         return SendResult(success=True, message_id=event.event_id)
@@ -1385,7 +1398,8 @@ class DomynPlatformAdapter(BasePlatformAdapter):
         expected from the platform — the matching TOOL_END is emitted by
         ``emit_visibility_tool_end`` from the post_tool_call hook.
         """
-        turn = self._turn_by_session.get(_build_session_key(self._channel_id, chat_id))
+        session_key = _build_session_key(self._channel_id, chat_id)
+        turn = self._turn_by_session.get(session_key)
         if turn is None:
             return
         event = BaseEvent(
@@ -1394,6 +1408,7 @@ class DomynPlatformAdapter(BasePlatformAdapter):
             interaction_id=turn.interaction_id,
             turn_id=turn.turn_id,
             conversation_id=turn.conversation_id,
+            parent_event_id=self._last_llm_end_by_session.get(session_key) or turn.event_id,
             # Marks the event as a report, not a request: the platform runner forwards it for
             # observability instead of executing a tool of its own that happens to share the
             # name. Stamped on all three visibility events, not just the one the runner acts
@@ -1406,6 +1421,7 @@ class DomynPlatformAdapter(BasePlatformAdapter):
                 thought=thought,
             ),
         )
+        self._start_event_by_call[call_id] = event.event_id or ""
         try:
             await self._send_traced(event)
         except Exception as exc:
@@ -1446,6 +1462,7 @@ class DomynPlatformAdapter(BasePlatformAdapter):
             interaction_id=turn.interaction_id,
             turn_id=turn.turn_id,
             conversation_id=turn.conversation_id,
+            parent_event_id=self._start_event_by_call.pop(call_id, None) or turn.event_id,
             content=emitted_content or [],
             metadata={**(metadata or {}), METADATA_VISIBILITY_ONLY: True},
             action=ToolAction(
@@ -1489,6 +1506,7 @@ class DomynPlatformAdapter(BasePlatformAdapter):
             interaction_id=turn.interaction_id,
             turn_id=turn.turn_id,
             conversation_id=turn.conversation_id,
+            parent_event_id=self._start_event_by_call.pop(call_id, None) or turn.event_id,
             error_code="tool_error",
             error_message=error_message,
             metadata={**(metadata or {}), METADATA_VISIBILITY_ONLY: True},
@@ -1524,8 +1542,10 @@ class DomynPlatformAdapter(BasePlatformAdapter):
             interaction_id=turn.interaction_id,
             turn_id=turn.turn_id,
             conversation_id=turn.conversation_id,
+            parent_event_id=turn.event_id,
             metadata={"model": model, "call_id": call_id},
         )
+        self._start_event_by_call[f"llm:{call_id}"] = event.event_id or ""
         try:
             await self._send_traced(event)
         except Exception as exc:
@@ -1541,18 +1561,23 @@ class DomynPlatformAdapter(BasePlatformAdapter):
         assistant_response: str,
     ) -> None:
         """Push LLM_END for a hermes turn (companion to emit_llm_start)."""
-        turn = self._turn_by_session.get(_build_session_key(self._channel_id, chat_id))
+        session_key = _build_session_key(self._channel_id, chat_id)
+        turn = self._turn_by_session.get(session_key)
         if turn is None:
             return
+        started = self._start_event_by_call.pop(f"llm:{call_id}", None)
         event = BaseEvent(
             event_type=ExecutionEventType.LLM_END,
             author=turn.author,
             interaction_id=turn.interaction_id,
             turn_id=turn.turn_id,
             conversation_id=turn.conversation_id,
+            parent_event_id=started or turn.event_id,
             metadata={"model": model, "call_id": call_id},
             content=extract_parts(assistant_response) if assistant_response else [],
         )
+        # What this response asks for next hangs from it.
+        self._last_llm_end_by_session[session_key] = event.event_id or ""
         try:
             await self._send_traced(event)
         except Exception as exc:
@@ -1592,6 +1617,7 @@ class DomynPlatformAdapter(BasePlatformAdapter):
             interaction_id=turn.interaction_id,
             turn_id=turn.turn_id,
             conversation_id=turn.conversation_id,
+            parent_event_id=self._last_llm_end_by_session.get(session_key) or turn.event_id,
             action=ToolAction(
                 name=self._tool_rename_mapping.get(tool_name, tool_name),
                 parameters=args,

@@ -216,3 +216,51 @@ def _no_speech_model_downloads(
     models: Path = tmp_path_factory.mktemp("models")
     monkeypatch.setattr(local, "_default_models_dir", lambda: models)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+
+
+@pytest.fixture(autouse=True)
+def _every_trace_is_a_tree(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the `parent_event_id` of every run of every test, as it ends.
+
+    The tree tests (`tests/runner/test_event_lineage.py`) pin the shape of the flows
+    they build; this is what makes every other flow a test of the trace as well:
+    each `Runner.run` that ends normally has its parents checked against what the
+    conversation holds (`tests/trace_check.py`), so a flow that breaks the tree fails
+    where it is tested, not where someone reads a trace.
+    """
+    import functools
+
+    from domyn.agents.runner import Runner
+    from tests.trace_check import problems
+
+    original = Runner.run
+
+    @functools.wraps(original)
+    async def checked(self: Runner, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        events = []
+        stream = original(self, *args, **kwargs)  # type: ignore[arg-type]
+        try:
+            async for event in stream:
+                events.append(event)
+                yield event
+        finally:
+            # A consumer that walks away closes this generator, not the one it wraps,
+            # and `async for` does not close what it iterates: left open, the run's
+            # own clean-up (tasks it started) would wait for the garbage collector.
+            await stream.aclose()
+        if not events:
+            return
+        names = ("application_name", "user_id")
+        given = {**dict(zip(names, args, strict=False)), **kwargs}
+        stored = []
+        with contextlib.suppress(Exception):
+            info = await self.conversation_manager.get_conversation(
+                str(given["application_name"]),
+                str(given["user_id"]),
+                str(events[0].conversation_id),
+            )
+            stored = info.events_history if info else []
+        found = problems(events, stored)
+        assert not found, "the trace is not a tree:\n  " + "\n  ".join(found)
+
+    monkeypatch.setattr(Runner, "run", checked)
