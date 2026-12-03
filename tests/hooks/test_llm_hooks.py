@@ -31,6 +31,7 @@ from domyn.agents.llm import (
     CustomLLMProvider,
     DomynProvider,
     LLMMessage,
+    LLMProviderFactory,
     LLMResponse,
     OpenAIProvider,
     OpenRouterProvider,
@@ -44,6 +45,7 @@ from domyn.agents.llm.base import (
 )
 from domyn.agents.loader import ConfigurationV1
 from domyn.agents.planner_strategy import ReactPlannerStrategy
+from domyn.agents.registry import get_hook_registry
 
 USER = [LLMMessage(role="user", content="hi")]
 
@@ -492,6 +494,82 @@ class TestTheLoader:
         ]
         with pytest.raises(ValueError, match="takes only 'pre_llm_call' hooks"):
             ConfigurationV1.from_dict(_config(["loader_tool_hook"], hooks))
+
+
+# ---------------------------------------------------------------------------
+# The factory builds them, for every path that does not go through the loader
+# ---------------------------------------------------------------------------
+
+_INLINE_HOOK = {
+    "name": "loader_llm_hook",
+    "type": "updater",
+    "trigger": "pre_llm_call",
+    "path": __file__,
+}
+
+
+def _provider_config(hooks: list[Any], **extra: Any) -> dict[str, Any]:
+    return {
+        "name": "p",
+        "type": "vllm",
+        "model_name": "m",
+        "url": "https://llm.example.com/v1/chat/completions",
+        "hooks": hooks,
+        **extra,
+    }
+
+
+class TestTheFactory:
+    def test_an_inline_definition_is_built(self) -> None:
+        provider = LLMProviderFactory.from_config(_provider_config([_INLINE_HOOK]))
+        [hook] = provider.hooks
+        assert isinstance(hook, FunctionHook)
+        assert hook.name == "loader_llm_hook"
+        assert hook.trigger == HookPhase.PRE_LLM_CALL
+
+    @pytest.mark.parametrize("trigger", [None, "pre_tool_call"])
+    def test_an_inline_definition_must_be_a_pre_llm_call_hook(self, trigger: str | None) -> None:
+        hook = {k: v for k, v in _INLINE_HOOK.items() if k != "trigger"}
+        if trigger is not None:
+            hook["trigger"] = trigger
+        with pytest.raises(ValueError, match="'loader_llm_hook' must have trigger 'pre_llm_call'"):
+            LLMProviderFactory.from_config(_provider_config([hook]))
+
+    def test_a_built_hook_is_kept_as_it_is(self) -> None:
+        built = _hook(add_tenant)
+        provider = LLMProviderFactory.from_config(_provider_config([built]))
+        assert provider.hooks[0] is built
+
+    def test_a_name_is_looked_up_in_the_registry(self) -> None:
+        registry = get_hook_registry()
+        registry.register("registry_llm_hook", _hook(add_tenant, name="registry_llm_hook"))
+        try:
+            provider = LLMProviderFactory.from_config(_provider_config(["registry_llm_hook"]))
+        finally:
+            registry._hooks.pop("registry_llm_hook", None)
+        assert [h.name for h in provider.hooks] == ["registry_llm_hook"]
+
+    def test_an_unknown_name_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="'nope' not found in registry"):
+            LLMProviderFactory.from_config(_provider_config(["nope"]))
+
+    def test_hooks_given_in_config_params_are_built_too(self) -> None:
+        config = _provider_config([])
+        del config["hooks"]
+        config["config_params"] = {"hooks": [_INLINE_HOOK]}
+        provider = LLMProviderFactory.from_config(config)
+        assert [h.name for h in provider.hooks] == ["loader_llm_hook"]
+
+    def test_an_agent_built_from_a_dict_gets_its_provider_hooks(self) -> None:
+        agent = Agent.from_config(
+            {
+                "name": "A",
+                "description": "d",
+                "instruction": "i",
+                "llm_provider": _provider_config([_INLINE_HOOK]),
+            }
+        )
+        assert [h.name for h in agent.llm_provider.hooks] == ["loader_llm_hook"]
 
 
 # ---------------------------------------------------------------------------

@@ -115,6 +115,8 @@ provider = VLLMProvider(
 )
 ```
 
+A provider built from a dict (`LLMProviderFactory.from_config`, or the `llm_provider` of an agent built with `Agent.from_config`) builds its hooks itself: each entry is a hook, a hook's definition (`path`, `url` or `reference`, which must say `trigger: pre_llm_call`), or the name of a hook in the hook registry.
+
 `context` and `agent` are the turn's `InteractionContext` and the agent calling, for the requests the agent makes in its turn and the memory it writes after it; for the other requests (compaction summary, skill search, image reading) both are `None`, so a hook should not assume them.
 
 A hook that fails with `break_on_error=True`, the default, stops the request: the provider raises `LLMRequestHookError` and nothing is sent, which ends the turn with an error. With `break_on_error=False` the request is sent as it was. These hooks run outside the event stream, so they produce no `hook_*` events and cannot show content; a failure is logged.
