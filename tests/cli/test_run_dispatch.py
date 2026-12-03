@@ -340,3 +340,137 @@ class TestAnExplicitlyNamedFile:
             )
 
         assert resolved is None
+
+
+@pytest.mark.asyncio
+class TestTheSkillsFlagReachesTheFileTools:
+    """`domyn run --skills <path>`: the file tools can open the skills' files, at startup
+    and after a config reload.
+
+    The tools close over the workspace they are built with, so the folders have to be
+    given to the loader (`extra_workspace_roots`); added to the agent afterwards, the
+    skills loaded and `read_file` refused their files. Checked by calling `read_file`,
+    not by reading `workspace.extra_roots`: that field is what the first attempt
+    changed, while the tools kept the workspace they were built with.
+    """
+
+    @staticmethod
+    def _config(path: Path, workspace: Path, skills: list[Path] | None = None) -> Path:
+        agent: dict = {
+            "name": "Assistant",
+            "description": "d",
+            "instruction": "i",
+            "llm_provider": "default_provider",
+            "planner_strategy": "tool_use_thought",
+            "tool_bundles": ["fs"],
+        }
+        if skills is not None:
+            agent["skills"] = {"source": {"type": "local_dir", "paths": [str(p) for p in skills]}}
+        path.write_text(
+            yaml.safe_dump(
+                {
+                    "version": "1.0",
+                    "entrypoint": "Assistant",
+                    "llm_providers": [
+                        {
+                            "name": "default_provider",
+                            "type": "openai",
+                            "model_name": "gpt-4o-mini",
+                        }
+                    ],
+                    "planner_strategies": [
+                        {"name": "tool_use_thought", "type": "tool_use_thought"}
+                    ],
+                    "agents": [agent],
+                    "tool_bundles": [
+                        {"name": "fs", "bundles": ["files"], "workspace": str(workspace)}
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return path
+
+    @staticmethod
+    def _skill(root: Path) -> Path:
+        """A skills folder outside the workspace, holding one skill; returns its file."""
+        skill = root / "demo"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: d\n---\nbody of demo\n", encoding="utf-8"
+        )
+        return skill / "SKILL.md"
+
+    @staticmethod
+    async def _read(agent: object, path: Path) -> object:
+        read = agent.get_tool_by_name("read_file")  # type: ignore[attr-defined]
+        assert read is not None
+        return await read.execute(path=str(path))
+
+    async def test_at_startup(self, tmp_path: Path, theme: Theme) -> None:
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        extra = tmp_path / "extra"
+        skill_file = self._skill(extra)
+        config = self._config(tmp_path / "agent.yaml", workspace)
+
+        resolved = await resolve_agent_from_file(
+            config, theme, allow_setup=False, extra_skills=(extra,)
+        )
+
+        assert resolved is not None
+        result = await self._read(resolved[0], skill_file)
+        assert result.success is True, result.error  # type: ignore[attr-defined]
+        assert "body of demo" in str(result.data)  # type: ignore[attr-defined]
+
+    async def test_without_the_flag_the_file_is_refused(self, tmp_path: Path, theme: Theme) -> None:
+        """Pins the difference, so the wiring cannot quietly stop being applied."""
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        skill_file = self._skill(tmp_path / "extra")
+        config = self._config(tmp_path / "agent.yaml", workspace)
+
+        resolved = await resolve_agent_from_file(config, theme, allow_setup=False)
+
+        assert resolved is not None
+        result = await self._read(resolved[0], skill_file)
+        assert result.success is False  # type: ignore[attr-defined]
+
+    async def test_after_a_config_reload(self, tmp_path: Path) -> None:
+        """`load_session_agent` is what the REPL rebuilds the agent with when the config
+        changes: the folders have to survive it, in the tools and in the skills."""
+        from domyn.agents.cli.commands.run.command import SessionOptions, load_session_agent
+
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        extra = tmp_path / "extra"
+        skill_file = self._skill(extra)
+        config = self._config(tmp_path / "agent.yaml", workspace)
+
+        agent, _ = await load_session_agent(config, SessionOptions(extra_skills=(extra,)))
+
+        result = await self._read(agent, skill_file)
+        assert result.success is True, result.error  # type: ignore[attr-defined]
+        # A config with no skills gets a runtime built from the folders.
+        assert agent.skills is not None
+        assert agent.skills.source.paths == [extra]  # type: ignore[attr-defined]
+
+    async def test_with_a_config_that_lists_skills_too(self, tmp_path: Path) -> None:
+        """Both reachable, the `--skills` folders listed first."""
+        from domyn.agents.cli.commands.run.command import SessionOptions, load_session_agent
+
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        extra = tmp_path / "extra"
+        extra_file = self._skill(extra)
+        configured = tmp_path / "configured"
+        configured_file = self._skill(configured)
+        config = self._config(tmp_path / "agent.yaml", workspace, skills=[configured])
+
+        agent, _ = await load_session_agent(config, SessionOptions(extra_skills=(extra,)))
+
+        for skill_file in (extra_file, configured_file):
+            result = await self._read(agent, skill_file)
+            assert result.success is True, result.error  # type: ignore[attr-defined]
+        assert agent.skills is not None
+        assert agent.skills.source.paths == [extra, configured]  # type: ignore[attr-defined]

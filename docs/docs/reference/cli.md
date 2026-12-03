@@ -58,6 +58,7 @@ From a Python file, the agent is the one that is not a sub-agent of another; fro
 |---|---|---|---|
 | `--agent-name`, `-a` | `str` | | The variable holding the agent, when a Python file defines more than one. |
 | `--resume` | flag | off | Continues a past conversation: `--resume <conversation_id>`, or `--resume` alone to choose one from a list. The id takes the place of `MESSAGE`, so the two cannot be combined. For a conversation started from a file, give the same `FILE`. Without `--project`, an id kept in a project's history is found there. |
+| `--skills` | `path` | | Loads the [skills](../guides/skills.md) in a folder (or one skill's folder or `.md` file) besides the configuration's, for this session only; repeat it for several. A skill of the same name there wins over the configuration's. The path must exist and not be a symbolic link. Refused with a Python `FILE`. |
 | `--expand-skills` | flag | off | Gives the model every [skill](../guides/skills.md) in full up front, instead of an index it reads from on demand. Uses more of the context window. |
 | `--skill-sections` | flag | off | Lists each skill's sections in the index. Uses more of the context window. |
 | `--verbose`, `-v` | flag | off | Shows internal events: model calls, hooks, hand-offs. Remembered like `/verbose`: later sessions start with it on until you turn it off with `/verbose`. |
@@ -65,7 +66,7 @@ From a Python file, the agent is the one that is not a sub-agent of another; fro
 | `--project` | `str` | | Runs a [project](../cli/configuration.md#projects) instead of the default configuration. The banner shows its name. |
 | `--voice` | flag | off | Starts with push-to-talk on, as `/voice` does: hold the space bar to speak. Needs the `audio` extra. See [Talking instead of typing](../cli/sessions.md#talking-instead-of-typing). |
 
-The skills and the [standing instructions](../guides/standing-instructions.md) are those the configuration declares; no option adds or removes any.
+The skills and the [standing instructions](../guides/standing-instructions.md) are those the configuration declares; `--skills` adds skill folders for one session, and no option removes any.
 
 When the session ends, it prints the conversation id and the command that resumes it, with `FILE` when the session was started from one: `domyn run agent.yaml --resume <conversation_id>`.
 

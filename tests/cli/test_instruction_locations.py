@@ -253,6 +253,7 @@ class TestWhenTheyReachTheAgent:
                     prompt=None,
                     agent_name=None,
                     expand_skills=False,
+                    skills=None,
                     verbose=False,
                     no_banner=True,
                 )

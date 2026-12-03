@@ -269,7 +269,9 @@ So a project skill wins over a skill of yours, and both win over a built-in of t
 
 A relative path is read from the folder `domyn run` starts in. When a listed path goes through a symbolic link, or is not there, `domyn run` says so when it starts, except that a missing `./.domyn/skills` or `./.agents/skills` is not reported, because most folders have neither. It also names any listed skill whose `external_files` are missing.
 
-`--expand-skills` reads every skill in full up front (the `all` selector), and `--skill-sections` lists sections in the index. The skill directories are also reachable by the session's file tools, so you can ask the agent to edit a skill; writing still asks for your approval.
+To try skills without adding them to the configuration, give their folder to `domyn run --skills <path>` (repeat it for several; a single skill's folder or `.md` file works too). They are loaded for that session only, before the configured ones, so a skill of the same name there wins; with a configuration that lists no skills, they are the only ones. `--skills` is refused with a Python agent file, whose file tools could not open the skills' files, and with a path that does not exist or is a symbolic link.
+
+`--expand-skills` reads every skill in full up front (the `all` selector), and `--skill-sections` lists sections in the index. The skill directories, `--skills` ones included, are also reachable by the session's file tools, so you can ask the agent to edit a skill; writing still asks for your approval.
 
 Inside a session, `/skills` lists the skills with their files and sections, and `/skill <name>` shows one in full.
 

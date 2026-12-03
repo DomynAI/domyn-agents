@@ -91,11 +91,12 @@ class TestTheFlagIsGone:
 
         assert not {o for o in options if "autodiscovery" in o or "default-skills" in o}
 
-    def test_skills_come_only_from_the_config(self) -> None:
-        """No extra folder from the command line: `domyn setup` lists the skills, and
-        `domyn skills` shows what a session would load, nothing more."""
-        assert "--skills" not in self._options("run")
+    def test_domyn_skills_shows_only_the_config(self) -> None:
+        """`domyn skills` shows what the configuration loads: no extra folder from the
+        command line. `domyn run --skills` adds one for a session, never to the config."""
         assert "--dir" not in self._options("skills")
+        assert "--skills" not in self._options("skills")
+        assert "--skills" in self._options("run")
 
 
 class TestDomynSkills:

@@ -1692,7 +1692,7 @@ class Repl:
         )
         decisions_runtime = runtime_of(self._agent)
         # Before reloading the agent capture skill runtime: the agent file `domyn run` was
-        # given may list skill paths that config.yaml does not.
+        # given, or its `--skills` folders, may list skill paths that config.yaml does not.
         declared_skills = getattr(self._agent, "skills", None)
         skills_runtime = declared_skills if isinstance(declared_skills, SkillsRuntime) else None
         skill_source = getattr(skills_runtime, "source", None) if skills_runtime else None
