@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import shlex
 import types
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -707,6 +708,68 @@ class TestTheSkillsFlag:
         assert ran.skills is runtime
         assert "--skills" in buffer.getvalue()
         assert "will be ignored" in buffer.getvalue()
+
+
+class TestTheResumeHint:
+    """The command printed on exit reopens the same session: the `--skills` folders
+    are saved nowhere, so without them the conversation would come back without
+    the skills it used."""
+
+    def test_without_skills_it_is_the_plain_command(self) -> None:
+        from domyn.agents.cli.commands.run.command import _run_command_for
+
+        assert _run_command_for(None, None) == "domyn run"
+        assert (
+            _run_command_for(Path("my agent.py"), "Main")
+            == "domyn run 'my agent.py' --agent-name Main"
+        )
+
+    def test_it_keeps_every_skills_folder_quoted(self) -> None:
+        from domyn.agents.cli.commands.run.command import _run_command_for
+
+        skills = (Path("team skills"), Path("/opt/skills"))
+
+        assert (
+            _run_command_for(None, None, skills)
+            == "domyn run --skills 'team skills' --skills /opt/skills"
+        )
+        assert (
+            _run_command_for(Path("agent.yaml"), None, skills)
+            == "domyn run agent.yaml --skills 'team skills' --skills /opt/skills"
+        )
+
+    def test_run_passes_the_skills_folders_to_it(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import typer
+
+        from domyn.agents.cli.commands.run import command
+
+        extra = TestRunCommandExtendsTheAgentsSkills._skills_dir(tmp_path, "extra")
+        hints: list[object] = []
+
+        async def _start(session_agent: object, *args: object, **kwargs: object) -> int:
+            hints.append(kwargs["run_command"])
+            return 0
+
+        monkeypatch.setattr(command, "start_session", _start)
+        monkeypatch.setattr(
+            command, "resolve_agent_from_file", AsyncMock(return_value=(agent, None))
+        )
+
+        with pytest.raises(typer.Exit):
+            command.run_command(
+                file=None,
+                prompt=None,
+                agent_name=None,
+                expand_skills=False,
+                skill_sections=False,
+                skills=[extra],
+                verbose=False,
+                no_banner=True,
+            )
+
+        assert hints == [f"domyn run --skills {shlex.quote(str(extra))}"]
 
 
 class TestTheSkillsFlagIsRefused:

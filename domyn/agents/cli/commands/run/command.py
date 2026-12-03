@@ -30,6 +30,7 @@ from domyn.agents.interfaces.cli.config import (
     read_raw_config,
     resolve_instruction_dirs,
     skill_workspace_roots,
+    takes_extra_skills,
     unique_paths,
 )
 from domyn.agents.interfaces.cli.prompt import interactive_terminal
@@ -249,6 +250,7 @@ async def start_session(
     auto_approve: bool = False,
     single_turn: bool = False,
     steering: bool = True,
+    extra_skills: tuple[Path, ...] = (),
 ) -> int:
     """Print the status line, then hand over to the REPL.
 
@@ -307,7 +309,7 @@ async def start_session(
             style=theme.style("meta"),
             highlight=False,
         )
-        if _lacks_chosen_skills(config, config_file):
+        if _lacks_chosen_skills(config, config_file) and not extra_skills:
             console.print(
                 "  No skills chosen: run `domyn setup` to pick the built-in ones.\n",
                 style=theme.style("meta"),
@@ -650,17 +652,23 @@ def _project_of_conversation(conversation_id: str, theme: Theme) -> str | None:
     return name
 
 
-def _run_command_for(file: Path | None, agent_name: str | None) -> str:
+def _run_command_for(
+    file: Path | None, agent_name: str | None, extra_skills: tuple[Path, ...] = ()
+) -> str:
     """The command that opens this same agent again, for the resume hint.
 
     A conversation id alone is not enough for a session started from a file:
     `domyn run --resume <id>` would reopen it with the configured agent instead.
+    Nor for one started with `--skills`: the folders are not saved anywhere, so
+    without them the conversation would reopen without the skills it used.
     """
-    if file is None:
-        return "domyn run"
-    command = f"domyn run {shlex.quote(str(file))}"
-    if agent_name:
-        command += f" --agent-name {shlex.quote(agent_name)}"
+    command = "domyn run"
+    if file is not None:
+        command += f" {shlex.quote(str(file))}"
+        if agent_name:
+            command += f" --agent-name {shlex.quote(agent_name)}"
+    for path in extra_skills:
+        command += f" --skills {shlex.quote(str(path))}"
     return command
 
 
@@ -725,7 +733,10 @@ async def resolve_agent_from_file(
     # needs approval. Passed in rather than declared in the YAML — see
     # `ConfigurationV1.from_dict`'s `extra_workspace_roots`. The `--skills` folders
     # too, and here: the tools close over the workspace they are built with, so it
-    # cannot be widened once the agent is loaded.
+    # cannot be widened once the agent is loaded. Only when they will be loaded as
+    # skills: a root with another kind of skill source ignores them.
+    if not takes_extra_skills(raw):
+        extra_skills = ()
     config_skill_dirs = skill_workspace_roots(raw)
     skill_dirs = unique_paths([*extra_skills, *config_skill_dirs])
     try:
@@ -824,7 +835,8 @@ async def load_session_agent(path: Path, options: SessionOptions) -> tuple[Agent
         raise ValueError("not a configuration: the top level is not a mapping")
     if not is_configuration_v1_usable(raw):
         raise ValueError("incomplete: its agent has no usable model")
-    skill_dirs = unique_paths([*options.extra_skills, *skill_workspace_roots(raw)])
+    extra_skills = options.extra_skills if takes_extra_skills(raw) else ()
+    skill_dirs = unique_paths([*extra_skills, *skill_workspace_roots(raw)])
     agent = await load_application_from_file(
         str(path),
         extra_workspace_roots=[str(d) for d in skill_dirs],
@@ -894,10 +906,9 @@ def run_command(
     if file is not None and prompt is None and not _looks_like_agent_file(file):
         prompt, file = str(file), None
 
-    if skills and file is not None and file.suffix not in (".yaml", ".yml"):
+    if skills and file is not None and file.suffix.lower() not in (".yaml", ".yml"):
         console.print(
-            "  --skills needs a YAML configuration: a Python agent file builds "
-            "its own tools, so the file tools could not open skills' files.",
+            "  --skills needs a YAML configuration",
             style=theme.style("error"),
             highlight=False,
         )
@@ -1006,7 +1017,7 @@ def run_command(
                 config_file=config_file,
                 resume=resume_id if resume else None,
                 resuming=resume,
-                run_command=_run_command_for(file, agent_name),
+                run_command=_run_command_for(file, agent_name, options.extra_skills),
                 # Rebuilt from the file whenever it changes, with the same options.
                 reload=(
                     functools.partial(load_session_agent, config_file, options)
@@ -1014,6 +1025,7 @@ def run_command(
                     else None
                 ),
                 voice=voice,
+                extra_skills=options.extra_skills,
             )
         )
         raise typer.Exit(exit_code)

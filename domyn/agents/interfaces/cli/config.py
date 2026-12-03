@@ -2313,6 +2313,23 @@ def skill_workspace_roots(raw: dict[str, Any]) -> list[Path]:
     return listed
 
 
+def takes_extra_skills(raw: dict[str, Any]) -> bool:
+    """Whether the entrypoint agent loads the ``domyn run --skills`` folders: it
+    declares no skills (a runtime is built from them) or a ``local_dir`` source
+    (they are added to its paths). Any other source keeps them out, as
+    ``configure_session_agent`` does, so the file tools must not reach them either.
+    """
+    agent_dict, _ = _entrypoint_agent_and_provider(raw)
+    skills = agent_dict.get("skills")
+    if not isinstance(skills, dict):
+        return True
+    source = skills.get("source")
+    return (
+        isinstance(source, dict)
+        and source.get("type") == LocalDirSkillSource.model_fields["type"].default
+    )
+
+
 LOCAL_SKILLS_DIRS: tuple[Path, ...] = (Path(".domyn/skills"), Path(".agents/skills"))
 """The project's own skills folders, relative to where the CLI is started.
 
