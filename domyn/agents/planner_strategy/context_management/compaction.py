@@ -2612,7 +2612,7 @@ USAGE_NOTICE = (
     "[Context usage, written automatically, not by the user: about {current:,} of "
     "{threshold:,} tokens ({share}%) used before the conversation is compacted "
     "automatically. If earlier work is done and you no longer need it word for word, "
-    "compact_context lets you choose yourself what is summarized. A short stretch that "
+    "compact_context lets you choose yourself what to compact. A short stretch that "
     "would save few tokens is not worth compacting.]"
 )
 """What `AgenticCompaction` adds at the end of a request near the threshold."""

@@ -73,7 +73,8 @@ from domyn.agents.planner_strategy.context_injection import (
     with_skills,
 )
 from domyn.agents.planner_strategy.context_management.agentic import (
-    with_message_numbers,
+    call_numbers,
+    with_call_numbers,
     with_usage_notice,
 )
 from domyn.agents.planner_strategy.context_management.compaction import (
@@ -762,6 +763,10 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
             turn_context = await turn_context_messages(agent, interaction_context)
             # A copy of the agent called alongside another keeps its own.
             record = compaction_key(agent.name, interaction_context)
+            # The calls are numbered before what was compacted is put back, so a call
+            # keeps its number once it is pruned or summarized.
+            offers_tools = self.compactor.offers_model_tools(tool_defs)
+            numbers = call_numbers(messages) if offers_tools else {}
             messages = self.compactor.replay(messages, interaction_context.state, record)
             # Before compacting: the current request estimated over twice the window is
             # refused unsent, an earlier message that size is left out and the turn goes
@@ -806,11 +811,11 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                 messages, tool_defs, agent, interaction_context.state, turn_context, key=record
             )
             # For a strategy that lets the model compact (`agentic`), the numbers it
-            # names messages by, and how full the context is, at the end of this
-            # request alone. Neither is stored, so they never pile up in the history,
-            # and the usage line goes once the context is smaller.
-            if self.compactor.offers_model_tools(tool_defs):
-                messages = with_message_numbers(messages, self.compactor.estimator)
+            # names calls by, and how full the context is, at the end of this request
+            # alone. Neither is stored, so they never pile up in the history, and the
+            # usage line goes once the context is smaller.
+            if offers_tools:
+                messages = with_call_numbers(messages, numbers, self.compactor.estimator)
             notice = self.compactor.request_notice(compaction_plan, tool_defs)
             if notice:
                 messages = with_usage_notice(messages, notice)
