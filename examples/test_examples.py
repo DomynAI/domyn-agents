@@ -395,3 +395,72 @@ def test_kyc_screening_compares_names_not_spellings(example: Path, monkeypatch):
     assert screening.screen_name("Giada Ferlandi", "person")["candidates"] == []
     # A country the list names in words is not compared with a code.
     assert screening._agrees("RU", {"Russia"}) is None
+
+
+_CREDIT_MEMO = pytest.mark.parametrize(
+    "example", [EXAMPLES / "credit-memo"], ids=["credit-memo"], indirect=True
+)
+
+
+@_CREDIT_MEMO
+def test_credit_figures_are_read_from_the_pdfs_as_written(example: Path):
+    bank = _import(example / "bank.py")
+    statements = _import(example / "make_statements.py")
+    for client in statements.CLIENTS.values():
+        analysis = bank.analyse_statements(client["name"])
+        assert not isinstance(analysis, str), analysis
+        for i, year in enumerate(analysis["years"]):
+            assert year["revenue"] == client["income"]["Revenue"][i]
+            assert year["net_income"] == client["income"]["Net income"][i]
+            assert year["total_assets"] == client["assets"]["Total assets"][i]
+            bank_loans = sum(
+                v[i] for k, v in client["liabilities"].items() if k.startswith("Bank loans")
+            )
+            assert year["bank_loans"] == bank_loans
+
+
+@_CREDIT_MEMO
+def test_credit_a_one_off_gain_is_left_to_decide(example: Path):
+    bank = _import(example / "bank.py")
+    analysis = bank.analyse_statements("Verdeblu Logistica")
+
+    assert "2025 (1,500)" in analysis["to_decide"]
+    assert "Lugo warehouse" in analysis["years"][2]["notes"]
+    assert analysis["ratios_as_reported"][2]["net_debt_to_ebitda"] == 1.13
+    without = analysis["ratios_without_other_income"][2]
+    assert without["adjusted_ebitda"] == 800
+    assert without["net_debt_to_ebitda"] == 3.25
+    assert without["revenue_growth_pct"] == 2.38
+    assert "to_decide" not in bank.analyse_statements("Officine Brambati")
+
+
+@_CREDIT_MEMO
+def test_credit_negative_ebitda_cannot_repay(example: Path):
+    bank = _import(example / "bank.py")
+    figures = {
+        "year": 2025, "revenue": 7600, "ebitda": -10, "interest_expense": -260,
+        "net_income": -540, "equity": 1850, "total_assets": 9250, "bank_loans": 4800,
+        "cash": 200, "cash_flow_from_operations": -250, "loan_repayments": -500,
+    }  # fmt: skip
+    ratios = bank._ratios(figures, 0)
+    assert ratios["net_debt_to_ebitda"] is None
+    assert ratios["notes"]
+
+
+@_CREDIT_MEMO
+def test_credit_clients_are_found_however_written(example: Path):
+    bank = _import(example / "bank.py")
+    assert bank.get_client("officine brambati")["folder"] == "officine-brambati"
+    assert bank.get_client("Verdeblu Logistica S.r.l.")["name"] == "Verdeblu Logistica Srl"
+    assert "No client" in bank.get_client("Rossi")
+
+
+@_CREDIT_MEMO
+def test_credit_statements_add_up_and_are_written(example: Path):
+    statements = _import(example / "make_statements.py")
+    bank = _import(example / "bank.py")
+    for slug, client in statements.CLIENTS.items():
+        statements._check(client)
+        for year in statements.YEARS:
+            assert (example / "clients" / slug / f"financial-statements-{year}.pdf").exists()
+    assert {c["folder"] for c in bank.CLIENTS.values()} == set(statements.CLIENTS)

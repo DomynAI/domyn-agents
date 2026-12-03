@@ -64,6 +64,7 @@ other files in this directory.
 
 - `pages/guides/events-and-streaming.md`: **Events and streaming**. Run an agent, follow its turn event by event, and stream its reply to a user
 - `pages/guides/hooks.md`: **Hooks**. Run your own code around agents, tools and events: log, check, rewrite or stop a turn
+- `pages/guides/serving.md`: **Serving an agent**. Make an agent reachable with domyn serve: over HTTP, from Telegram, Slack and WhatsApp chats, from Kafka topics, or on a relay
 
 ## Reference
 

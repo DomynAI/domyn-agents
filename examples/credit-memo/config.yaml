@@ -1,0 +1,63 @@
+# A credit memo from a chat: an analyst agent writes it, the relationship manager reads it
+# and approves it from Telegram. See README.md to run it.
+
+version: "1.0"
+entrypoint: CreditAnalyst
+
+llm_providers:
+  - name: llm
+    type: open_router
+    model_name: nvidia/nemotron-3-ultra-550b-a55b:free
+    api_key: ${OPENROUTER_API_KEY}
+    reasoning_supported: true
+    generation_params: {reasoning: {enabled: false}}
+
+# Paths are relative to the folder `domyn serve` runs in: this one.
+tools:
+  - name: get_client
+    type: function
+    path: bank.py
+  # Every year's statements read from the PDFs, and the ratios computed, in one call.
+  - name: analyse_statements
+    type: function
+    path: bank.py
+  # The one action: the memo is shown in full in the chat, and waits for Approve.
+  - name: submit_memo
+    type: function
+    path: bank.py
+    approval_type: user_confirm
+
+agents:
+  - name: CreditAnalyst
+    description: Writes the credit memo of a client's request, and answers in the chat.
+    instruction: >-
+      You are a credit analyst at a bank, talking with a relationship manager in a chat.
+      They ask for a credit memo on a client's request: the client, the amount, what it is
+      for and for how long. Ask for whatever is missing, in one short message. Then follow
+      the credit-analysis skill: call get_client and analyse_statements, together, then
+      write the memo once, directly in submit_memo, which shows it to the relationship
+      manager in full and waits for their approval. Reply in the chat in their language,
+      briefly: this is a phone.
+    llm_provider: llm
+    tools: [get_client, analyse_statements, submit_memo]
+    # The chat sends whole answers only: a streamed answer would not reach it.
+    stream: false
+    # The skill is in the prompt from the start: no call spent asking for it.
+    skills:
+      source:
+        type: local_dir
+        paths: [skills/credit-analysis]
+      selector: {type: all}
+
+# How `domyn serve config.yaml --channel multi` serves it: a Telegram bot, voice notes
+# transcribed on this machine, and one status message updated as the work goes on.
+serve:
+  channels:
+    - type: telegram
+      token_env: TELEGRAM_BOT_TOKEN
+      transcriber: {type: local}
+      # The steps shown in the status message: a tool, and its label.
+      progress:
+        get_client: Client record
+        analyse_statements: Financial statements and ratios
+        submit_memo: Memo

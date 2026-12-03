@@ -43,6 +43,7 @@ const sidebars = {
     section('Running agents in an application'),
     'guides/events-and-streaming',
     'guides/hooks',
+    'guides/serving',
   ],
 
   referenceSidebar: [
