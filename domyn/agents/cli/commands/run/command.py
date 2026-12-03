@@ -663,14 +663,17 @@ def _run_command_for(
     `domyn run --resume <id>` would reopen it with the configured agent instead.
     Nor for one started with `--skills`: the folders are not saved anywhere, so
     without them the conversation would reopen without the skills it used.
+
+    Paths are written with forward slashes: Windows takes them as well, and a
+    backslash would make `shlex.quote` wrap every Windows path in quotes.
     """
     command = "domyn run"
     if file is not None:
-        command += f" {shlex.quote(str(file))}"
+        command += f" {shlex.quote(file.as_posix())}"
         if agent_name:
             command += f" --agent-name {shlex.quote(agent_name)}"
     for path in extra_skills:
-        command += f" --skills {shlex.quote(str(path))}"
+        command += f" --skills {shlex.quote(path.as_posix())}"
     return command
 
 
