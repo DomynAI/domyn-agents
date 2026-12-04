@@ -1,6 +1,8 @@
 """LLM provider system for domyn agents framework."""
 
+import asyncio
 import base64
+import copy
 import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
@@ -8,9 +10,22 @@ from enum import StrEnum, auto
 from typing import Any, ClassVar
 
 import httpx
-from pydantic import BaseModel, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
-from domyn.agents.core import TOKEN_USAGE_METADATA_KEY
+from domyn.agents.core import TOKEN_USAGE_METADATA_KEY, InteractionContext
+from domyn.agents.core.exceptions import LLMRequestHookError
+
+# `llm` may import `hooks`, never the reverse: `hooks` imports nothing of `llm`,
+# while the `llm` package reaches `hooks` anyway (`anthropic` → `tools.base`).
+from domyn.agents.hooks.base import HookError, HookPhase, HookResult, HookType
+from domyn.agents.hooks.function_hook import FunctionHook
 from domyn.agents.llm.context_window import (
     deployment_key,
     models_url,
@@ -528,6 +543,52 @@ def token_usage_metadata(usage: TokenUsage | None) -> dict[str, Any]:
     return {TOKEN_USAGE_METADATA_KEY: usage.as_metadata()}
 
 
+class LLMRequest(BaseModel):
+    """The HTTP request a provider is about to send, as ``pre_llm_call`` hooks see it.
+
+    ``headers`` and ``payload`` are what a hook may change; the other fields say which
+    provider and endpoint it is for, and are restored if a hook changes them. The
+    payload is in the provider's own wire format: the Responses API for ``openai``,
+    the Messages API for ``anthropic``, chat completions for the others.
+    """
+
+    provider_type: str = ""
+    provider_name: str | None = None
+    model_name: str = ""
+    url: str | None = None
+    stream: bool = False
+    headers: dict[str, str] = Field(default_factory=dict)
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class LLMCallContext(BaseModel):
+    """Who is making an LLM call, handed to ``pre_llm_call`` hooks.
+
+    Filled in by the planners (and the runner's delegate path); a call made outside
+    them (compaction summary, skill search, image reading...) has none, and the hook
+    gets ``context=None, agent=None``.
+    """
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    context: InteractionContext | None = None
+    agent: Any = None
+
+
+def call_context_kwargs(
+    provider: Any, context: InteractionContext | None, agent: Any
+) -> dict[str, Any]:
+    """``{"call_context": ...}`` for a provider with ``pre_llm_call`` hooks, else ``{}``.
+
+    Only a provider with hooks is given the argument: one written outside the package
+    with ``generate(self, messages, **kwargs)`` would otherwise receive it among the
+    keyword arguments it merges into the request body.
+    """
+    if not getattr(provider, "hooks", None):
+        return {}
+    return {"call_context": LLMCallContext(context=context, agent=agent)}
+
+
 class BaseLLMProvider(BaseModel, ABC):
     """Abstract base class for LLM providers."""
 
@@ -609,6 +670,123 @@ class BaseLLMProvider(BaseModel, ABC):
             "configuration rather than as discipline."
         ),
     )
+
+    hooks: list[FunctionHook] = Field(
+        default_factory=list,
+        exclude=True,
+        description=(
+            "`pre_llm_call` hooks run right before every request this provider sends: "
+            "an updater may change its headers and payload (`LLMRequest`)."
+        ),
+    )
+
+    @field_validator("hooks")
+    @classmethod
+    def _only_llm_call_hooks(cls, hooks: list[FunctionHook]) -> list[FunctionHook]:
+        for hook in hooks:
+            if hook.trigger != HookPhase.PRE_LLM_CALL:
+                raise ValueError(
+                    f"Hook {hook.name!r} has trigger {hook.trigger.value!r}: "
+                    f"an LLM provider takes only `{HookPhase.PRE_LLM_CALL.value}` hooks"
+                )
+        return hooks
+
+    async def _apply_request_hooks(
+        self, request: LLMRequest, call_context: LLMCallContext | None = None
+    ) -> LLMRequest:
+        """Run this provider's ``pre_llm_call`` hooks on ``request`` and return the one to send.
+
+        Updaters run one after the other, each given the previous one's request;
+        listeners then run together on the result. Only ``headers`` and ``payload``
+        are taken from what an updater returns. A failed hook with ``break_on_error``
+        raises ``LLMRequestHookError`` and nothing is sent; without it the failure is
+        logged and the request goes on as it was.
+        """
+        if not self.hooks:
+            return request
+
+        logger = get_logger()
+        context = call_context.context if call_context else None
+        agent = call_context.agent if call_context else None
+
+        def failed(result: HookResult) -> None:
+            error = result.error
+            code = error.error_code if error else "unknown"
+            message = error.error_message if error else ""
+            if result.break_execution:
+                logger.error(f"pre_llm_call hook {result.name!r} failed ({code}): request not sent")
+                logger.debug(f"pre_llm_call hook {result.name!r} detail: {message}")
+                raise LLMRequestHookError(result.name, code, message)
+            logger.warning(f"pre_llm_call hook {result.name!r} failed ({code}): ignored")
+            logger.debug(f"pre_llm_call hook {result.name!r} detail: {message}")
+
+        for hook in self.hooks:
+            if hook.type != HookType.UPDATER:
+                continue
+            async for result in hook.run(
+                request=request.model_copy(deep=True), context=context, agent=agent
+            ):
+                if result.is_update:
+                    continue
+                if not result.success:
+                    failed(result)
+                elif result.new_llm_request is not None:
+                    # Validated again: a hook mutating the object in place is not
+                    # checked by pydantic, and a header that is not a string would
+                    # only fail inside httpx.
+                    # Only what the hook gave: a REST hook answering
+                    # {"new_llm_request": {"headers": {...}}} keeps the payload.
+                    returned = result.new_llm_request
+                    given = returned.model_fields_set & {"headers", "payload"}
+                    try:
+                        request = LLMRequest.model_validate(
+                            {
+                                **request.model_dump(),
+                                **{field: getattr(returned, field) for field in given},
+                            }
+                        )
+                    except ValidationError as e:
+                        failed(
+                            result.model_copy(
+                                update={
+                                    "success": False,
+                                    "break_execution": hook.break_on_error,
+                                    "error": HookError.from_exception(e),
+                                }
+                            )
+                        )
+
+        listeners = [hook for hook in self.hooks if hook.type == HookType.LISTENER]
+
+        async def listen(hook: FunctionHook) -> list[HookResult]:
+            return [
+                result
+                async for result in hook.run(
+                    request=copy.deepcopy(request), context=context, agent=agent
+                )
+                if not result.is_update
+            ]
+
+        for results in await asyncio.gather(*(listen(hook) for hook in listeners)):
+            for result in results:
+                if not result.success:
+                    failed(result)
+        logger.debug(f"Applied {len(self.hooks)} pre_llm_call hook(s) for {self.model_name}")
+        return request
+
+    def _llm_request(
+        self, headers: dict[str, str], payload: dict[str, Any], stream: bool
+    ) -> LLMRequest:
+        """The ``LLMRequest`` hooks see for a request of this provider."""
+        return LLMRequest(
+            provider_type=self.type,
+            provider_name=self.name,
+            model_name=self.model_name,
+            url=getattr(self, "url", None),
+            stream=stream,
+            headers=headers,
+            payload=payload,
+        )
 
     @property
     def max_reply_tokens(self) -> int | None:
@@ -712,12 +890,18 @@ class BaseLLMProvider(BaseModel, ABC):
         structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        *,
+        call_context: LLMCallContext | None = None,
         **kwargs: Any,
     ) -> LLMResponse: ...
 
     @abstractmethod
     async def generate_streaming(
-        self, messages: list[LLMMessage], **kwargs: Any
+        self,
+        messages: list[LLMMessage],
+        *,
+        call_context: LLMCallContext | None = None,
+        **kwargs: Any,
     ) -> AsyncGenerator[LLMResponse, None]:
         """Asynchronously generate content from messages."""
 
@@ -745,9 +929,12 @@ class BaseLLMProvider(BaseModel, ABC):
 
 __all__ = [
     "BaseLLMProvider",
+    "LLMCallContext",
     "LLMMessage",
+    "LLMRequest",
     "LLMResponse",
     "LLMToolCall",
     "StructuredOutputType",
     "ToolCallFunction",
+    "call_context_kwargs",
 ]

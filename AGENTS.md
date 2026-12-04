@@ -624,6 +624,7 @@ All hooks live under the single top-level `hooks` key. Each entry **must** speci
 | `pre_tool_call`   | Before a tool is invoked (already past the approval decision) |
 | `post_tool_call`  | After a tool returns                                     |
 | `on_agent_event`  | On every event emitted or received by a specific agent   |
+| `pre_llm_call`    | Before every HTTP request an LLM provider sends (attached to the provider) |
 
 > **Note on `on_agent_event` hooks**: these hooks are attached to individual agents (via the agent's `hooks` list). They fire on the initial user input directed at that agent, on every event yielded by the agent's iterator, and on TOOL_FEEDBACK returned to that agent. When the active agent changes during a handoff, the new agent's `on_agent_event` hooks take over. Updater hooks receive a `BaseEvent` and return a new `BaseEvent` (returning `None` passes the event through unchanged); listener hooks run concurrently and cannot modify the event.
 
@@ -682,6 +683,7 @@ Phases (`HookPhase`, `hooks/base.py`):
 | `PRE_TOOL_APPROVAL` | **before the approval gate** — the only phase that can influence it |
 | `PRE_TOOL_CALL` / `POST_TOOL_CALL` | around a tool call |
 | `ON_AGENT_EVENT` | on every event emitted by or sent to one agent |
+| `PRE_LLM_CALL` | right before an LLM provider sends a request — see below |
 
 `PRE_TOOL_APPROVAL` exists because `PRE_TOOL_CALL` is too late: it runs inside
 tool execution, by which point the decision to execute has already been taken.
@@ -693,6 +695,8 @@ Two kinds, chosen with `is_listener`:
 
 - **Updater** (the default) — returns a value that replaces what it was given.
 - **Listener** — observes only, runs concurrently, cannot modify anything.
+
+**`PRE_LLM_CALL` hooks live on the provider, not the agent** (`BaseLLMProvider.hooks`, `hooks:` on an `llm_providers` entry, resolved by the loader, which now reads `hooks` before `llm_providers`; a provider built from a dict without it, `Agent.from_config` included, has them built by `LLMProviderFactory.from_config` (`_build_provider_hooks`, `llm/__init__.py`): a hook kept, a definition built, which must say `trigger: pre_llm_call`, a name looked up in the hook registry), so they run on every request to that model: the planners', and the compaction summary, memory, skill search, `read_image` and LLM decisions too. Parameters `(request, context, agent)`: `request` is an `LLMRequest` (`llm/base.py`) whose `headers` and `payload` (the provider's own wire format) an updater may replace — only the fields it gives (`model_fields_set`), so a REST hook answering `{"new_llm_request": {"headers": …}}` keeps the payload; `url` and the provider's identity are restored. Each HTTP provider builds its headers and payload, then calls `_apply_request_hooks(self._llm_request(...), call_context)` right before `log_inference_request`, so what is logged is what is sent. `context`/`agent` come from `generate(..., call_context=LLMCallContext(...))`, passed by the planners, the runner's delegate path and the memory writer through `call_context_kwargs`, which gives it **only to a provider with hooks**: a provider written outside the package with `generate(self, messages, **kwargs)` merges its kwargs into the body. Every other caller passes nothing and the hook gets `None`. Not a contextvar: the runner moves the agent forward one `__anext__` per task (`_merge_with_injections`), so a variable set in the planner does not survive a streamed call. A failure with `break_on_error` raises `LLMRequestHookError` (`core/exceptions.py`) and nothing is sent; otherwise it is logged and the request goes as it was. No `hook_*` events: the provider has no stream to emit on. The `domyn` provider applies the payload only (the SDK owns its headers) and warns once. The CLI's wizard rewrites `llm_providers` whole and does not carry a provider's `hooks` across: `domyn setup` and `/model` drop them, on purpose (the hook definitions under the top-level `hooks:` stay). Tests: `tests/hooks/test_llm_hooks.py`.
 
 Other `@hook` arguments worth knowing: `on_event_triggers` narrows an
 `ON_AGENT_EVENT` hook to specific event types, and `break_on_error` (default
