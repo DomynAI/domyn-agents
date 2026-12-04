@@ -289,7 +289,7 @@ An agent can also declare:
 - `standing_instructions`, its `SOUL.md` and `AGENTS.md` (see [Standing instructions](standing-instructions.md));
 - `resources`, ids of resources it may use that none of the above names. Naming a resource anywhere on the agent already grants it, so this list is only for extras an application acts on.
 
-Both sources read resources: skills from their `skills` folder (`path` to choose another), instructions from their top. With several, the earlier one wins. An entry can read its own way: `{id, path}` reads another folder in that resource, and, for instructions, `walk: true` reads its subfolders too.
+Both sources read resources, the earlier one first when there are several. A bare id reads the resource's folders themselves; `{id, path}` reads a folder inside each of them instead (`{id: project, path: skills}` for the `skills` folder of a project), and, for instructions, `walk: true` reads the subfolders too. `path` belongs to the entry: a source has none of its own.
 
 ```yaml
 resources:
@@ -301,7 +301,7 @@ agents:
   - name: Coder
     ...
     skills:
-      source: {type: resource, resource: project}            # ./skills, .domyn/skills
+      source: {type: resource, resource: [{id: project, path: skills}]}   # ./skills, .domyn/skills
     standing_instructions:
       source: {type: resource, resource: project}            # ./SOUL.md, .domyn/AGENTS.md…
 ```

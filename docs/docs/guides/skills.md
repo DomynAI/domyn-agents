@@ -134,7 +134,7 @@ agents:
     skills:
       source:
         type: resource
-        resource: project        # reads ./skills
+        resource: [{id: project, path: skills}]        # reads ./skills
 ```
 
 A `local_dir` source, which lists folders itself, is for agents built in Python; a configuration file refuses it and says how to write the resource instead.
@@ -197,7 +197,7 @@ SkillsRuntime(source=LocalDirSkillSource(paths=["./skills"]), selector=LLMSelect
 
 ```yaml
     skills:
-      source: {type: resource, resource: project}
+      source: {type: resource, resource: [{id: project, path: skills}]}
       selector: {type: llm, max_expansions: 2}
 ```
 
@@ -209,7 +209,7 @@ With every selector, the whole index stays in the request, so the model can stil
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `source` | `ResourceSkillSource` \| `LocalDirSkillSource` \| `InMemorySkillSource` | required | Where the skills come from. In YAML: `type: resource` with `resource` (an id, or a list in order, of [`resources`](../reference/yaml-schema.md#resources); an entry may be `{id, path}` to read another folder in that one) and `path` (the folder read in each, `skills` by default), or `type: memory` with `skills`. `LocalDirSkillSource(paths=...)` is for Python only. |
+| `source` | `ResourceSkillSource` \| `LocalDirSkillSource` \| `InMemorySkillSource` | required | Where the skills come from. In YAML: `type: resource` with `resource` (an id, or a list in order, of [`resources`](../reference/yaml-schema.md#resources); an entry may be `{id, path}` to read a folder inside that one, `skills` for instance; a bare id reads its folders themselves), or `type: memory` with `skills`. `LocalDirSkillSource(paths=...)` is for Python only. |
 | `selector` | selector | `IndexSelector` | See [Choosing skills before the turn](#choosing-skills-before-the-turn). |
 | `index_sections` | `bool` | `False` | Lists each skill's sections in the index. Useful when the model should ask for one section without opening the skill first; costs context on every request. |
 | `budget` | `SkillBudget` | see below | Limits on how much skill text enters the request. |
@@ -237,7 +237,7 @@ With every selector, the whole index stays in the request, so the model can stil
 
 ```yaml
     skills:
-      source: {type: resource, resource: project}
+      source: {type: resource, resource: [{id: project, path: skills}]}
       search: {provider: small_model, timeout_s: 5}
 ```
 

@@ -56,7 +56,7 @@ agents:
     skills:
       source:
         type: resource
-        resource: support
+        resource: [{id: support, path: skills}]
     # Its SOUL.md, added to the system prompt on every message.
     standing_instructions:
       source:

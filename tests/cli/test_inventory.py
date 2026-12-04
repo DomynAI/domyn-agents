@@ -258,7 +258,7 @@ def _write_config(path: Path, skill_paths: list[str], instruction: str = "Be bri
     }
     if skill_paths:
         config["resources"] = [{"id": "skills", "type": "local_dir", "paths": skill_paths}]
-        agent["skills"] = {"source": {"type": "resource", "resource": "skills", "path": "."}}
+        agent["skills"] = {"source": {"type": "resource", "resource": "skills"}}
     path.write_text(yaml.safe_dump(config), encoding="utf-8")
 
 
@@ -434,7 +434,7 @@ class TestAutodiscoverCommand:
     @staticmethod
     def _paths(config: Path) -> list[str]:
         raw = yaml.safe_load(config.read_text(encoding="utf-8"))
-        return list(cfg.source_paths(raw, raw["agents"][0].get("skills"), "skills") or [])
+        return list(cfg.source_paths(raw, raw["agents"][0].get("skills")) or [])
 
     @pytest.mark.asyncio
     async def test_on_lists_both_folders_first_and_loads_their_skills_now(

@@ -70,7 +70,7 @@ def _run(
 
 def _paths(config: dict[str, Any]) -> list[str] | None:
     declared = config["agents"][0].get("standing_instructions")
-    return None if declared is None else cfg.source_paths(config, declared, "standing_instructions")
+    return None if declared is None else cfg.source_paths(config, declared)
 
 
 class TestAFolder:

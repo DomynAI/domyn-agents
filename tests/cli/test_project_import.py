@@ -87,7 +87,7 @@ def _config(*skill_paths: str, instructions: list[str] | None = None) -> dict[st
 
 def _skill_paths(raw: dict[str, Any] | None) -> list[str]:
     assert raw is not None
-    return list(cfg.source_paths(raw, raw["agents"][0]["skills"], "skills") or [])
+    return list(cfg.source_paths(raw, raw["agents"][0]["skills"]) or [])
 
 
 def _instruction_paths(runtime: dict[str, Any] | None, raw: Any = None) -> list[str]:
@@ -95,7 +95,7 @@ def _instruction_paths(runtime: dict[str, Any] | None, raw: Any = None) -> list[
     through the resource it names in ``raw``."""
     if runtime is None:
         return []
-    return list(cfg.source_paths(raw or {}, runtime, "standing_instructions") or [])
+    return list(cfg.source_paths(raw or {}, runtime) or [])
 
 
 def _console() -> Console:
@@ -129,9 +129,7 @@ def exported(tmp_path: Path) -> Path:
         {"id": "instructions", "type": "local_dir", "paths": [str(soul), str(instructions)]},
     ]
     agent = config["agents"][0]
-    agent["skills"] = {
-        "source": {"type": "resource", "resource": ["skills", "builtin_skills"], "path": "."}
-    }
+    agent["skills"] = {"source": {"type": "resource", "resource": ["skills", "builtin_skills"]}}
     agent["standing_instructions"] = {"source": {"type": "resource", "resource": "instructions"}}
     dest = tmp_path / "shared"
     export_configuration(config, dest, cwd=tmp_path)

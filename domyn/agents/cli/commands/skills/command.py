@@ -137,7 +137,7 @@ def _remove(theme: Theme, name: str, path: Path, raw: dict[str, Any] | None) -> 
         skills = agent_dict.get("skills") if isinstance(agent_dict, dict) else None
         # Unlisted from the resources the agent's skills source reads each path of
         # whole (what `domyn setup` writes for the user's own).
-        for paths in (holder["paths"] for holder in source_path_lists(raw, skills, "skills")):
+        for paths in (holder["paths"] for holder in source_path_lists(raw, skills)):
             # Over a copy, since a matching entry is removed from `paths` as it goes.
             for entry in list(paths):
                 if resolved(entry) in own:
@@ -145,7 +145,7 @@ def _remove(theme: Theme, name: str, path: Path, raw: dict[str, Any] | None) -> 
                     paths.remove(entry)
         # Every folder the source reads, subpaths included (`.domyn/skills` of the
         # autodiscovery resource): one holding the skill is named, never edited.
-        for entry in source_paths(raw, skills, "skills") or []:
+        for entry in source_paths(raw, skills) or []:
             where = resolved(entry)
             if where is not None and where not in own and where in skill_file.parents:
                 covering.append(entry)

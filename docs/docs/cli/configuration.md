@@ -60,7 +60,6 @@ agents:
         path: skills
       - skills
       - builtin_skills
-      path: .
   standing_instructions:
     source:
       type: resource

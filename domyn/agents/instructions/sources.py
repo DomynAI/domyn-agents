@@ -15,7 +15,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 from domyn.agents.core.links import is_link
 from domyn.agents.instructions.discovery import (
@@ -26,9 +33,14 @@ from domyn.agents.instructions.discovery import (
 )
 from domyn.agents.instructions.models import AgentInstructions, Instruction, InstructionKind
 from domyn.agents.logger import get_logger
-from domyn.agents.resources.base import Resource, ResourceError, relative_path
+from domyn.agents.resources.base import Resource, ResourceError
 from domyn.agents.skills.layout import listed_path_is_linked
-from domyn.agents.skills.sources import ResourceRef, bind_resources, resource_refs
+from domyn.agents.skills.sources import (
+    ResourceRef,
+    bind_resources,
+    refuse_source_path,
+    resource_refs,
+)
 
 
 class InstructionsSource(BaseModel, ABC):
@@ -211,8 +223,9 @@ class LocalDirInstructionsSource(InstructionsSource):
 
 
 class ResourceInstructionsSource(InstructionsSource):
-    """``SOUL.md`` and ``AGENTS.md`` read from declared resources, under ``path`` of
-    every root, in order.
+    """``SOUL.md`` and ``AGENTS.md`` read from declared resources, in order: under each
+    entry's ``path`` of every root of its resource, the roots themselves when it names
+    none.
 
     Bound when the configuration loads (:meth:`bind`), like the skills source of the
     same type. A resource on this machine is read exactly as a ``local_dir`` source
@@ -226,21 +239,18 @@ class ResourceInstructionsSource(InstructionsSource):
     resource: list[ResourceRef] = Field(
         description="Resource ids, or {id, path, walk} entries, in order (earlier wins)"
     )
-    path: str = Field(
-        default=".", description="The folder read under every root of an entry naming none"
-    )
 
     _bound: list[Resource] = PrivateAttr(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_source_path(cls, value: Any) -> Any:
+        return refuse_source_path(value)
 
     @field_validator("resource", mode="before")
     @classmethod
     def _refs(cls, value: Any) -> list[ResourceRef]:
         return resource_refs(value)
-
-    @field_validator("path")
-    @classmethod
-    def _relative(cls, value: str) -> str:
-        return relative_path(value) or "."
 
     @property
     def ids(self) -> list[str]:
@@ -256,8 +266,7 @@ class ResourceInstructionsSource(InstructionsSource):
 
     def _reads(self) -> list[tuple[Resource, str, bool]]:
         return [
-            (one, ref.subpath(self.path), ref.walk)
-            for one, ref in zip(self._bound, self.resource, strict=True)
+            (one, ref.path, ref.walk) for one, ref in zip(self._bound, self.resource, strict=True)
         ]
 
     def local_paths(self) -> list[Path] | None:
@@ -355,8 +364,7 @@ class ResourceInstructionsSource(InstructionsSource):
     def describe(self) -> str:
         shown = []
         for ref in self.resource:
-            subpath = ref.subpath(self.path)
-            name = ref.id if subpath == "." else f"{ref.id}/{subpath}"
+            name = ref.id if ref.path == "." else f"{ref.id}/{ref.path}"
             shown.append(f"{name}, walked" if ref.walk else name)
         return f"{self.type}({', '.join(shown)})"
 

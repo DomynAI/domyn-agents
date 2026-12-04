@@ -56,7 +56,7 @@ def _config(*skill_paths: str, instructions: list[str] | None = None) -> dict[st
     resources: list[dict[str, Any]] = []
     if skill_paths:
         resources.append({"id": "skills", "type": "local_dir", "paths": list(skill_paths)})
-        agent["skills"] = {"source": {"type": "resource", "resource": "skills", "path": "."}}
+        agent["skills"] = {"source": {"type": "resource", "resource": "skills"}}
     if instructions:
         resources.append({"id": "instructions", "type": "local_dir", "paths": instructions})
         agent["standing_instructions"] = {
@@ -77,7 +77,7 @@ def _set_skills(raw: dict[str, Any], paths: list[str]) -> None:
     """Point the config's skills at ``paths``, through its ``skills`` resource."""
     raw["resources"] = [r for r in raw.get("resources") or [] if r["id"] != "skills"]
     raw["resources"].append({"id": "skills", "type": "local_dir", "paths": paths})
-    raw["agents"][0]["skills"] = {"source": {"type": "resource", "resource": "skills", "path": "."}}
+    raw["agents"][0]["skills"] = {"source": {"type": "resource", "resource": "skills"}}
 
 
 def _write_project(name: str, raw: dict[str, Any]) -> Path:
@@ -88,7 +88,7 @@ def _write_project(name: str, raw: dict[str, Any]) -> Path:
 
 
 def _skill_paths(raw: dict[str, Any]) -> list[str]:
-    return list(cfg.source_paths(raw, raw["agents"][0]["skills"], "skills") or [])
+    return list(cfg.source_paths(raw, raw["agents"][0]["skills"]) or [])
 
 
 class TestNames:
@@ -585,9 +585,7 @@ class TestPathsInAProject:
             "${DOMYN_PROJECT_DIR}/skills",
         ]
         declared = written["agents"][0]["standing_instructions"]
-        assert cfg.source_paths(written, declared, "standing_instructions") == [
-            "${DOMYN_PROJECT_DIR}"
-        ]
+        assert cfg.source_paths(written, declared) == ["${DOMYN_PROJECT_DIR}"]
         assert cfg.expand_project_dir(written, folder) == raw
 
     def test_expanding_touches_only_the_project_variable(self) -> None:
@@ -684,9 +682,7 @@ class TestAnExportIsAProject:
         paths = cfg.collect_skill_workspace_roots(raw)
         loaded = asyncio.run(LocalDirSkillSource(paths=paths).load(SkillQuery(task="x")))
         assert [skill.name for skill in loaded.index.skills] == ["essay"]
-        declared = cfg.source_paths(
-            raw, raw["agents"][0]["standing_instructions"], "standing_instructions"
-        )
+        declared = cfg.source_paths(raw, raw["agents"][0]["standing_instructions"])
         assert all(p.startswith("${DOMYN_PROJECT_DIR}/") for p in declared)
         resolved = [Path(interpolate_env_vars(p, "test")) for p in declared]
         assert all(p.is_dir() for p in resolved)

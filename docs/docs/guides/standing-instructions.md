@@ -126,7 +126,7 @@ When such an agent is run with `domyn run`, its source is used as it is declared
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `resource` | id, or list | required | The resources to read, earlier first: an id, or `{id, path, walk}` to read another folder in it (`path`) or its subfolders too (`walk: true`). For a `local_dir` resource, each of its folders is read as a `local_dir` source reads a path. |
+| `resource` | id, or list | required | The resources to read, earlier first: an id, or `{id, path, walk}` to read a folder inside it (`path`; without it, its folders themselves) or its subfolders too (`walk: true`). For a `local_dir` resource, each of its folders is read as a `local_dir` source reads a path. |
 | `path` | `str` | `.` | The folder read in each of them, for an entry naming none. |
 
 `memory` source:

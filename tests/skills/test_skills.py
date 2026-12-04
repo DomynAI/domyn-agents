@@ -1255,7 +1255,6 @@ agents:
       source:
         type: resource
         resource: expert_skills
-        path: .
   - name: Orchestrator
     description: coordinator
     instruction: delegate

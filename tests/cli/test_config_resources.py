@@ -43,9 +43,7 @@ class TestWhatSetupWrites:
         )
         agent = written["agents"][0]
 
-        assert agent["skills"] == {
-            "source": {"type": "resource", "resource": "skills", "path": "."}
-        }
+        assert agent["skills"] == {"source": {"type": "resource", "resource": "skills"}}
         assert agent["standing_instructions"] == {
             "source": {"type": "resource", "resource": "instructions"}
         }
@@ -100,13 +98,15 @@ class TestReadingItBack:
     def test_a_source_reading_another_resource_is_left_to_its_author(self) -> None:
         raw = _written()
         raw["resources"] = [{"id": "project", "type": "local_dir", "paths": ["."]}]
-        hand_written = {"source": {"type": "resource", "resource": "project"}}
+        hand_written = {
+            "source": {"type": "resource", "resource": {"id": "project", "path": "skills"}}
+        }
         raw["agents"][0]["skills"] = hand_written
 
         _, agent, _ = cfg.current_settings_from(raw)
 
         assert agent.skills == hand_written
-        assert cfg.source_paths(raw, hand_written, "skills") == ["./skills"]
+        assert cfg.source_paths(raw, hand_written) == ["./skills"]
 
     def test_a_rerun_keeps_resources_it_did_not_write_and_rewrites_its_own(self) -> None:
         existing = _written(skills=_local("/old"))
@@ -159,7 +159,7 @@ class TestEditingInPlace:
         local = cfg.as_local_source(raw, "skills", raw["agents"][0]["skills"])
         cfg.set_agent_source(raw, raw["agents"][0], "skills", local)
         assert raw["agents"][0]["skills"]["source"]["type"] == "resource"
-        assert cfg.source_paths(raw, raw["agents"][0]["skills"], "skills") == ["/a"]
+        assert cfg.source_paths(raw, raw["agents"][0]["skills"]) == ["/a"]
 
 
 class TestPathsTheConfigNames:
@@ -276,7 +276,7 @@ class TestTheBuiltIns:
         )
 
         assert written["agents"][0]["skills"] == {
-            "source": {"type": "resource", "resource": ["skills", "builtin_skills"], "path": "."}
+            "source": {"type": "resource", "resource": ["skills", "builtin_skills"]}
         }
         assert written["resources"] == [
             {"id": "skills", "type": "local_dir", "paths": [".domyn/skills"]},

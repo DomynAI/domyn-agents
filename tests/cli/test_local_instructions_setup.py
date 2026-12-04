@@ -83,7 +83,7 @@ def _run(
 
 def _paths(config: dict[str, Any]) -> list[str]:
     declared = config["agents"][0].get("standing_instructions")
-    return list(cfg.source_paths(config, declared, "standing_instructions") or [])
+    return list(cfg.source_paths(config, declared) or [])
 
 
 class TestTheQuestion:

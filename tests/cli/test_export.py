@@ -42,9 +42,7 @@ def _config(*paths: str, **agent: Any) -> dict[str, Any]:
     }
     if paths:
         config["resources"].append({"id": "skills", "type": "local_dir", "paths": list(paths)})
-        config["agents"][0]["skills"] = {
-            "source": {"type": "resource", "resource": "skills", "path": "."}
-        }
+        config["agents"][0]["skills"] = {"source": {"type": "resource", "resource": "skills"}}
     declared = config["agents"][0].get("standing_instructions")
     if isinstance(declared, dict) and declared["source"].get("type") == "local_dir":
         config["resources"].append(
@@ -62,7 +60,7 @@ def _exported(dest: Path) -> dict[str, Any]:
 
 
 def _paths(raw: dict[str, Any]) -> list[str]:
-    return list(cli_config.source_paths(raw, raw["agents"][0].get("skills"), "skills") or [])
+    return list(cli_config.source_paths(raw, raw["agents"][0].get("skills")) or [])
 
 
 P = "${DOMYN_PROJECT_DIR}/"
@@ -723,7 +721,7 @@ class TestInstructions:
     def _declared(dest: Path) -> list[str]:
         raw = _exported(dest)
         declared = raw["agents"][0].get("standing_instructions")
-        return list(cli_config.source_paths(raw, declared, "standing_instructions") or [])
+        return list(cli_config.source_paths(raw, declared) or [])
 
     def test_each_declared_path_is_copied_by_position(
         self, machine: dict[str, Path], tmp_path: Path
@@ -1117,7 +1115,7 @@ class TestWhereTheCopiesGo:
             {
                 "name": "Helper",
                 "llm_provider": raw["agents"][0]["llm_provider"],
-                "skills": {"source": {"type": "resource", "resource": "skills", "path": "."}},
+                "skills": {"source": {"type": "resource", "resource": "skills"}},
             }
         )
 
