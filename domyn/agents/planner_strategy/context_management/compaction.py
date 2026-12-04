@@ -267,6 +267,13 @@ class CompactionRecord(BaseModel):
 
     pruned_event_ids: list[str] = Field(default_factory=list)
     summaries: list[SummarySpan] = Field(default_factory=list)
+    excluded: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            "Messages excluded from every request, by event id, with their estimated tokens: "
+            "the model's window could not hold them (`Compactor.exclude`)."
+        ),
+    )
     generation: int = Field(
         default=0,
         description=(
@@ -402,6 +409,51 @@ def add_to_record(
     record.generation += 1
     state.setdefault(_RECORDS_KEY, {})[agent_name] = record.model_dump()
     return record
+
+
+def record_exclusion(
+    state: dict[str, Any] | None, agent_name: str, excluded: dict[str, int]
+) -> CompactionRecord:
+    """Add messages to those excluded from an agent's requests and persist the record."""
+    record = read_record(state, agent_name)
+    if state is None:
+        return record
+    fresh = {
+        event_id: tokens
+        for event_id, tokens in excluded.items()
+        if event_id and event_id not in record.excluded
+    }
+    if not fresh:
+        return record
+    record.excluded.update(fresh)
+    record.generation += 1
+    state.setdefault(_RECORDS_KEY, {})[agent_name] = record.model_dump()
+    return record
+
+
+def _with_exclusion_notes(messages: list[LLMMessage], excluded: dict[str, int]) -> list[LLMMessage]:
+    """``messages`` with each one in ``excluded`` replaced by a line saying it was not sent."""
+    out: list[LLMMessage] = []
+    for message in messages:
+        tokens = excluded.get(message.source_event_id or "")
+        if tokens is None:
+            out.append(message)
+            continue
+        text = (
+            f"[A message was here, about {tokens:,} tokens long. It did not fit "
+            "the model's context window, so it was not sent: only this note is left of it.]"
+        )
+        out.append(message.model_copy(update={"content": text}))
+    return out
+
+
+REQUEST_TOO_LONG = "RequestTooLong"
+"""``error_code`` of a turn ended because its request does not fit the window: it was
+excluded from the conversation (``Compactor.exclude``)."""
+
+CONVERSATION_TOO_LONG = "ConversationTooLong"
+"""``error_code`` of a turn ended because the conversation no longer fits the window
+and cannot be shortened further."""
 
 
 def _rescale(correction: int, base: int, dropped: int) -> tuple[int, int]:
@@ -596,6 +648,12 @@ class CompactionPlan(BaseModel):
     @property
     def current_tokens(self) -> int:
         return self.budget.current_tokens if self.budget else 0
+
+    @property
+    def estimated_tokens(self) -> int:
+        """``current_tokens`` without the provider's measured correction: the request
+        estimated as each message is, so the two can be compared."""
+        return self.budget.current_tokens - self.budget.correction_tokens if self.budget else 0
 
     @property
     def threshold_tokens(self) -> int | None:
@@ -1273,7 +1331,7 @@ class Compactor(BaseModel):
         is the common case.
         """
         record = read_record(state, agent_name)
-        if not record.pruned_event_ids and not record.summaries:
+        if not record.pruned_event_ids and not record.summaries and not record.excluded:
             return messages
 
         out = messages
@@ -1282,6 +1340,9 @@ class Compactor(BaseModel):
             # survives afterwards is both cheaper and correct — pruning messages
             # that are about to disappear would be work thrown away.
             out = restore_summaries(out, record.summaries)
+
+        if record.excluded:
+            out = _with_exclusion_notes(out, record.excluded)
 
         if record.pruned_event_ids:
             # The strategy's own pruner when it has one, so the placeholder text
@@ -1484,6 +1545,9 @@ class Compactor(BaseModel):
                 # summarizing, or by starting a new conversation.
                 "sufficient": sufficient,
                 "threshold_tokens": threshold,
+                # Against the stand-in threshold of a rejection: how the turn goes on
+                # is the planner's to say (a retry, or a refusal).
+                "rejected": plan.rejected,
                 "request_tokens": self._request_tokens(outcome.messages, plan.budget),
             },
         )
@@ -1550,6 +1614,198 @@ class Compactor(BaseModel):
             f"{usage.context_window or 'unknown'}"
         )
         return {CONTEXT_USAGE_METADATA_KEY: usage.model_dump()}
+
+    # --- messages no request can carry ---------------------------------------
+    #
+    # A message larger than the window is not shortened: it is excluded from every
+    # later request, a one-line note in its place, or every request would carry it
+    # and be rejected.
+
+    def oversized_requests(
+        self,
+        messages: list[LLMMessage],
+        agent: Any,
+        tool_defs: list[dict[str, Any]] | None = None,
+        turn_context: list[LLMMessage] | None = None,
+        window: int | None = None,
+        window_stated: bool = True,
+    ) -> dict[str, int]:
+        """The requests over ``window``, by event id, with their estimated tokens (no
+        correction). Each is counted together with what every request carries (system
+        prompt, turn context, tool definitions) when ``window_stated``; alone when the
+        window is a stand-in."""
+        if not self.active or window is None:
+            return {}
+        fixed = 0
+        if window_stated:
+            fixed += int(
+                self.estimator.estimate_messages([m for m in messages if m.role == "system"])
+            )
+            fixed += int(self.estimator.estimate_messages(turn_context or []))
+            fixed += int(self.estimator.estimate_tool_definitions(tool_defs or []))
+            # Over the window by themselves: no message is to blame.
+            if fixed >= window:
+                return {}
+        found: dict[str, int] = {}
+        for message in messages:
+            if not message.source_event_id or not _is_request(message):
+                continue
+            tokens = int(self.estimator.estimate_messages([message]))
+            if fixed + tokens > window:
+                found[message.source_event_id] = tokens
+        return found
+
+    def exclude_oversized(
+        self,
+        messages: list[LLMMessage],
+        agent: Any,
+        tool_defs: list[dict[str, Any]] | None,
+        turn_context: list[LLMMessage] | None,
+        state: dict[str, Any] | None,
+        key: str,
+        window: int | None = None,
+        window_stated: bool = True,
+        rejected: bool = False,
+        own_requests: set[str] | None = None,
+    ) -> tuple[list[LLMMessage], BaseEvent | None]:
+        """Exclude the ``oversized_requests`` and return the messages without them, with
+        the event to yield (``None`` when none is over). The event is a
+        ``REQUEST_TOO_LONG`` refusal ending the turn when the agent's current request is
+        among them (see ``own_requests``), a ``CONTEXT_COMPACTED`` otherwise. A refusal
+        quotes ``window`` only when stated; ``rejected`` says a rejection came first."""
+        oversized = self.oversized_requests(
+            messages, agent, tool_defs, turn_context, window, window_stated
+        )
+        # Already a note: excluded again, nothing would change and the retry would loop.
+        done = read_record(state, key).excluded
+        oversized = {k: v for k, v in oversized.items() if k not in done}
+        if not oversized:
+            return messages, None
+        messages = self.exclude(messages, oversized, state, key)
+        current = current_request_id(messages, own_requests)
+        if current in oversized:
+            window = window or _context_window(agent)
+            return messages, self.request_too_long_refusal(
+                oversized[current], window if window_stated else None, agent.name, rejected
+            )
+        return messages, self.exclusion_event(oversized, agent.name)
+
+    def exclude_last_or_refuse(
+        self,
+        conversation: list[LLMMessage],
+        state: dict[str, Any] | None,
+        key: str,
+        author: str,
+        rejected_tokens: int,
+        own_requests: set[str] | None = None,
+    ) -> BaseEvent:
+        """The event for a rejected request nothing could shorten. When the last message
+        is a request over half the rejected one (``rejected_tokens``, estimated), it is
+        excluded: the turn ends if it is the agent's current request (``own_requests``),
+        and goes on without it otherwise. Else the turn ends with
+        ``CONVERSATION_TOO_LONG``: a smaller message is not to blame."""
+        last = conversation[-1] if conversation else None
+        tokens = int(self.estimator.estimate_messages([last])) if last is not None else 0
+        if (
+            last is not None
+            and last.source_event_id
+            and _is_request(last)
+            and tokens > rejected_tokens // 2
+            # Already a note: excluded again, nothing would change and the retry would loop.
+            and last.source_event_id not in read_record(state, key).excluded
+        ):
+            excluded = {last.source_event_id: tokens}
+            self.exclude(conversation, excluded, state, key)
+            # A sub-agent's report, say: the request goes again without it.
+            if last.source_event_id != current_request_id(conversation, own_requests):
+                return self.exclusion_event(excluded, author)
+            return self.refusal(
+                REQUEST_TOO_LONG,
+                "The model rejected the request as too long, and the conversation cannot be "
+                "shortened further: the request was not sent, and is left out of this "
+                "conversation. A shorter one, or a file to read instead, can be sent.",
+                author,
+                rejected=True,
+            )
+        return self.refusal(
+            CONVERSATION_TOO_LONG,
+            "The model rejected the request as too long, and the conversation cannot be "
+            "shortened further. Start a new conversation.",
+            author,
+            rejected=True,
+        )
+
+    def exclude(
+        self,
+        messages: list[LLMMessage],
+        excluded: dict[str, int],
+        state: dict[str, Any] | None,
+        key: str,
+    ) -> list[LLMMessage]:
+        """Record ``excluded`` for ``key`` and return ``messages`` without their text:
+        every later request replays it (``replay``). The measured correction is retired
+        with the change, as for any change to the record not made by ``run``."""
+        record_exclusion(state, key, excluded)
+        get_logger().info(f"{len(excluded)} message(s) too long for the window excluded")
+        return _with_exclusion_notes(messages, excluded)
+
+    def refusal(self, code: str, text: str, author: str, rejected: bool = False) -> BaseEvent:
+        """The event ending a turn whose request cannot be sent (``REQUEST_TOO_LONG``,
+        ``CONVERSATION_TOO_LONG``), with ``rejected`` in its metadata when the provider
+        rejected it: the window in use is then no fact about the model."""
+        return BaseEvent(
+            event_type=ExecutionEventType.ERROR_OCCURRED,
+            author=author,
+            content=[Part(text=text)],
+            error_code=code,
+            error_message=text,
+            metadata={"rejected": True} if rejected else {},
+        )
+
+    def request_too_long_refusal(
+        self, tokens: int, window: int | None, author: str, rejected: bool = False
+    ) -> BaseEvent:
+        """The request alone is over the window, quoted only when known: a stand-in for
+        one (half a rejected request) is no fact about the model."""
+        size = (
+            f"the model's context window holds {window:,}"
+            if window
+            else "the model rejected the request as too long"
+        )
+        return self.refusal(
+            REQUEST_TOO_LONG,
+            f"The request is about {tokens:,} tokens and {size}: it was not sent, and is "
+            "left out of this conversation. A shorter one, or a file to read instead, can "
+            "be sent.",
+            author,
+            rejected,
+        )
+
+    def exclusion_event(self, excluded: dict[str, int], author: str) -> BaseEvent:
+        """Earlier messages were excluded and the turn goes on: said, not silent."""
+        sizes = ", ".join(f"~{tokens:,}" for tokens in excluded.values())
+        return BaseEvent(
+            event_type=ExecutionEventType.CONTEXT_COMPACTED,
+            author=author,
+            content=[
+                Part(text=f"an earlier message ({sizes} tokens) does not fit the window: left out")
+            ],
+            metadata={"changed": True, "excluded": dict(excluded)},
+        )
+
+
+def current_request_id(
+    messages: list[LLMMessage], own_requests: set[str] | None = None
+) -> str | None:
+    """The event id of the last request in ``messages``, the one the turn answers. With
+    ``own_requests``, only a request from one of those events: a sub-agent's report
+    reaches a caller without STOP as a user message too."""
+    requests = [
+        m
+        for m in messages
+        if _is_request(m) and (own_requests is None or m.source_event_id in own_requests)
+    ]
+    return requests[-1].source_event_id if requests else None
 
 
 # ---------------------------------------------------------------------------

@@ -57,6 +57,7 @@ from domyn.agents.llm.base import (
     LLMToolCall,
     TokenUsage,
     add_token_usage,
+    context_limit_from_error,
     is_context_overflow,
     is_transient,
     token_usage_metadata,
@@ -478,6 +479,26 @@ def _source_event_is_agent_end(context: InteractionContext, source_id: str) -> b
         if event.event_id == source_id:
             return event.event_type == ExecutionEventType.AGENT_END
     return False
+
+
+def _own_request_ids(context: InteractionContext, agent_name: str) -> set[str]:
+    """Ids of the events that are this agent's own requests: the user's messages and the
+    tasks given to it (its ``AGENT_START``). A sub-agent's report, or a task one sub-agent
+    gave another, also reaches a caller without STOP as a user message, but is not its
+    request."""
+    visible = [*context.interaction_history, *context.conversation_history]
+    # Called outside a runner, the task can be in no history.
+    if context.agent_input:
+        visible.append(context.agent_input)
+    return {
+        event.event_id
+        for event in visible
+        if event.event_id
+        and (
+            event.event_type == ExecutionEventType.USER_INPUT
+            or (event.event_type == ExecutionEventType.AGENT_START and event.author == agent_name)
+        )
+    }
 
 
 def _hard_miss_event(agent: BaseAgent, use_stop: bool, stop_tool_name: str) -> BaseEvent:
@@ -975,11 +996,15 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
 
                 except Exception as e:
                     # Rejected as too long: the estimate under-counted. Compact
-                    # harder and go round again, once — a second rejection is an
-                    # error like any other.
+                    # harder and go round again, once; after that, or when nothing
+                    # compacted, a message the rejection proves too big is excluded.
+                    # Adopting the window a rejection states can lower `max_tokens`.
+                    max_reply_before = getattr(
+                        getattr(agent, "llm_provider", None), "max_reply_tokens", None
+                    )
                     recovery = (
                         None
-                        if overflow_retried or not is_context_overflow(e)
+                        if not is_context_overflow(e)
                         else self.compactor.overflow_plan(
                             conversation,
                             agent,
@@ -991,13 +1016,65 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                         )
                     )
                     if recovery is not None:
-                        overflow_retried = True
-                        logger.warning("request rejected as too long: compacting, then retrying")
-                        yield self.compactor.start_event(recovery, agent.name)
-                        _, compaction_done = await self.compactor.run(
-                            conversation, recovery, interaction_context.state, agent.name, record
+                        if not overflow_retried:
+                            overflow_retried = True
+                            logger.warning(
+                                "request rejected as too long: compacting, then retrying"
+                            )
+                            yield self.compactor.start_event(recovery, agent.name)
+                            _, compaction_done = await self.compactor.run(
+                                conversation,
+                                recovery,
+                                interaction_context.state,
+                                agent.name,
+                                record,
+                            )
+                            yield compaction_done
+                            reply_room_lowered = (
+                                getattr(
+                                    getattr(agent, "llm_provider", None), "max_reply_tokens", None
+                                )
+                                != max_reply_before
+                            )
+                            # Shorter, or with less room asked for the reply: may fit now.
+                            if compaction_done.metadata.get("changed") or reply_room_lowered:
+                                # The same step again, not another iteration.
+                                iteration -= 1
+                                continue
+                        # The same request would be rejected again. A message the
+                        # rejection proves too big is excluded, or the turn ends: each
+                        # round excludes one or ends it.
+                        stated_window = context_limit_from_error(e)
+                        # Without the correction, like each message's estimate: with it, a
+                        # dense paste the provider counted high would raise the half above
+                        # the paste itself, and nothing would be excluded.
+                        rejected_estimate = recovery.estimated_tokens
+                        own_requests = _own_request_ids(interaction_context, agent.name)
+                        _, outcome = self.compactor.exclude_oversized(
+                            conversation,
+                            agent,
+                            tool_defs,
+                            turn_context,
+                            interaction_context.state,
+                            record,
+                            window=stated_window or rejected_estimate // 2,
+                            window_stated=stated_window is not None,
+                            rejected=True,
+                            own_requests=own_requests,
                         )
-                        yield compaction_done
+                        if outcome is None:
+                            outcome = self.compactor.exclude_last_or_refuse(
+                                conversation,
+                                interaction_context.state,
+                                record,
+                                agent.name,
+                                rejected_estimate,
+                                own_requests,
+                            )
+                        yield outcome
+                        if outcome.event_type == ExecutionEventType.ERROR_OCCURRED:
+                            break
+                        iteration -= 1
                         continue
                     logger.error(f"LLM generation failed: {type(e).__name__}")
                     logger.debug(
@@ -1364,11 +1441,9 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                         reasoning_content=reasoning,
                     )
                 return
-
-        # The while loop above can also end via an early `break` (LLM exception,
-        # malformed tool-call arguments after retries exhausted) — only report
-        # "max iterations reached" when that's actually why the loop ended.
-        if iteration >= self.max_iterations:
+        else:
+            # The loop ran out: a `break` (an error, a refusal) is not the limit, even on
+            # the last iteration, nor is a retry after a rejection.
             max_iterations_message = f"Reached maximum iterations ({self.max_iterations})"
             if self.use_stop:
                 yield BaseEvent(

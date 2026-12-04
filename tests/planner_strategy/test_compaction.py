@@ -10,6 +10,7 @@ Three groups, in order of how much getting them wrong costs:
    model.
 """
 
+import json
 import re
 from types import SimpleNamespace
 from typing import Any
@@ -28,6 +29,7 @@ from domyn.agents.core import (
     ToolAction,
 )
 from domyn.agents.llm import LLMMessage, LLMToolCall, ToolCallFunction, VLLMProvider
+from domyn.agents.llm.base import BaseLLMProvider, LLMResponse
 from domyn.agents.llm.context_window import resolve_context_window
 from domyn.agents.llm.custom import CustomLLMProvider
 from domyn.agents.llm.openai import OpenAIProvider
@@ -51,6 +53,7 @@ from domyn.agents.planner_strategy.context_management.compaction import (
     build_compactor,
     build_strategy,
     compaction_strategy,
+    read_record,
 )
 from domyn.agents.tools.read_tool_result import read_tool_result
 
@@ -1129,6 +1132,157 @@ class TestTheReserveAfterTheShare:
         assert agent.llm_provider.max_reply_tokens == 50_000
 
 
+class TestAMessageNoWindowHolds:
+    """A pasted text larger than the window a rejection states: no compaction shortens a
+    request, so it was sent again, rejected, and carried by every later request of the
+    conversation."""
+
+    @staticmethod
+    def _pasted(chars: int) -> list[LLMMessage]:
+        return [
+            _msg("system", "sys"),
+            _msg("user", "hello", source_event_id="hello"),
+            _msg("assistant", "hi", source_event_id="hi"),
+            _msg("user", _long(chars), source_event_id="paste"),
+        ]
+
+    def test_against_a_window_a_rejection_stated_the_estimate_is_enough(self) -> None:
+        found = _active().oversized_requests(self._pasted(16_500), _Agent(None), window=5_000)
+        assert list(found) == ["paste"]
+
+    def test_over_the_window_without_any_message_none_is_to_blame(self) -> None:
+        """Tool definitions alone over the window: every message would be found."""
+        tools = [{"type": "function", "function": {"name": "t", "description": "x" * 30_000}}]
+        assert (
+            _active().oversized_requests(self._pasted(300), _Agent(5_000), tools, window=5_000)
+            == {}
+        )
+
+    def test_against_half_a_rejected_request_a_message_counts_alone(self) -> None:
+        """What every request carries is part of the half: added again, a greeting
+        beside large tool definitions was over it."""
+        tools = [{"type": "function", "function": {"name": "t", "description": "x" * 30_000}}]
+        messages = self._pasted(300)
+        half = (_active().tokens_after(messages) + 10_000) // 2
+        assert _active().oversized_requests(messages, _Agent(None), tools, None, half, False) == {}
+        assert list(
+            _active().oversized_requests(
+                self._pasted(60_000), _Agent(None), tools, None, half, False
+            )
+        ) == ["paste"]
+
+    def test_a_rejected_request_is_left_out_only_when_it_is_most_of_it(self) -> None:
+        compactor = _active()
+        state: dict[str, Any] = {}
+        messages = self._pasted(300)
+        rejected = compactor.tokens_after(messages) + 10_000
+
+        event = compactor.exclude_last_or_refuse(messages, state, "A", "A", rejected)
+
+        assert event.error_code == "ConversationTooLong"
+        assert compactor.replay(messages, state, "A") == messages, "nothing is left out"
+        event = compactor.exclude_last_or_refuse(messages, state, "A", "A", 100)
+        assert event.error_code == "RequestTooLong"
+
+    def test_without_a_window_or_a_strategy_nothing_is_found(self) -> None:
+        assert _active().oversized_requests(self._pasted(30_000), _Agent(None)) == {}
+        inert = Compactor(strategy=NoOpCompaction())
+        assert inert.oversized_requests(self._pasted(30_000), _Agent(5_000), window=5_000) == {}
+
+    def test_a_message_left_out_is_not_left_out_again(self) -> None:
+        """Its note over what the window leaves: picked again, nothing changed and the
+        planner sent the same request for ever."""
+        compactor = _active()
+        state: dict[str, Any] = {}
+        messages = [
+            _msg("system", _long(3_000, "s")),
+            *self._pasted(30_000)[1:],
+            _msg("assistant", "ok", source_event_id="ok"),
+            _msg("user", "what happened?", source_event_id="q"),
+        ]
+        compactor.exclude(messages, {"paste": 10_000}, state, "A")
+        replayed = compactor.replay(messages, state, "A")
+        system, note = (int(compactor.estimator.estimate_messages([m])) for m in replayed[:4:3])
+
+        _, event = compactor.exclude_oversized(
+            replayed, _Agent(None), None, None, state, "A", window=system + note - 1
+        )
+
+        assert event is None
+
+    def test_left_out_it_stays_out_of_every_later_request(self) -> None:
+        compactor = _active()
+        state: dict[str, Any] = {}
+        messages = self._pasted(30_000)
+        found = compactor.oversized_requests(messages, _Agent(5_000), window=5_000)
+        compactor.exclude(messages, found, state, "A")
+
+        later = [*self._pasted(30_000), _msg("user", "what happened?", source_event_id="q")]
+        replayed = compactor.replay(later, state, "A")
+
+        assert "not sent" in str(replayed[3].content)
+        assert _long(100) not in str(replayed[3].content)
+        assert replayed[3].role == "user" and replayed[4].content == "what happened?"
+
+    @staticmethod
+    def _reported(chars: int) -> list[LLMMessage]:
+        """A sub-agent's report, which a caller without STOP reads as a user message."""
+        return [
+            _msg("system", "sys"),
+            _msg("user", "read the logs", source_event_id="task"),
+            _msg("user", "Agent: Reader ended.\n" + _long(chars), source_event_id="report"),
+        ]
+
+    def test_a_report_too_long_is_left_out_and_the_turn_goes_on(self) -> None:
+        """Taken for the request, the report ended the caller's turn as one the user could
+        shorten."""
+        compactor = _active()
+        state: dict[str, Any] = {}
+
+        _, event = compactor.exclude_oversized(
+            self._reported(30_000),
+            _Agent(None),
+            None,
+            None,
+            state,
+            "A",
+            5_000,
+            rejected=True,
+            own_requests={"task"},
+        )
+
+        assert event is not None and event.event_type == ExecutionEventType.CONTEXT_COMPACTED
+        assert list(read_record(state, "A").excluded) == ["report"]
+
+    def test_a_report_most_of_a_rejected_request_is_left_out_and_the_turn_goes_on(
+        self,
+    ) -> None:
+        compactor = _active()
+        state: dict[str, Any] = {}
+
+        event = compactor.exclude_last_or_refuse(
+            self._reported(3_000), state, "A", "A", 1_500, own_requests={"task"}
+        )
+
+        assert event.event_type == ExecutionEventType.CONTEXT_COMPACTED
+        assert list(read_record(state, "A").excluded) == ["report"]
+
+    def test_a_report_left_out_is_not_left_out_again(self) -> None:
+        """Its note over half the request: picked again, nothing changed and the planner
+        sent the same request for ever."""
+        compactor = _active()
+        state: dict[str, Any] = {}
+        messages = self._reported(3_000)
+        compactor.exclude(messages, {"report": 1_000}, state, "A")
+        replayed = compactor.replay(messages, state, "A")
+
+        event = compactor.exclude_last_or_refuse(
+            replayed, state, "A", "A", 2, own_requests={"task"}
+        )
+
+        assert event.error_code == "ConversationTooLong"
+
+
 class TestALargeOlderRequestCanBeSummarized:
     """Kept whole in the head or in the tail, an older paste was out of every phase's
     reach, and the conversation stayed over the limit for good."""
@@ -1188,3 +1342,142 @@ class TestTheSizeOfTheCurrentRequest:
         assert estimated > budget.threshold_tokens, "the fixture must look over on estimate"
 
         assert _active()._request_tokens(messages, budget) <= budget.threshold_tokens
+
+
+class _Script(BaseLLMProvider):
+    """Answers in order, a tool call as a ``(name, arguments)`` tuple, and rejects a
+    request over ``limit`` characters as vLLM does."""
+
+    type: str = "script"
+    model_name: str = "script"
+    supported_structured_outputs: list[Any] | None = None
+    replies: list[Any]
+    seen: list[list[LLMMessage]]
+    limit: int | None = 15_000
+
+    async def generate(self, messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:
+        self.seen.append(list(messages))
+        if self.limit is not None and sum(len(str(m.content)) for m in messages) > self.limit:
+            request = httpx.Request("POST", "http://llm.test/v1/chat/completions")
+            text = "This model's maximum context length is 5000 tokens."
+            response = httpx.Response(400, request=request, text=text)
+            raise httpx.HTTPStatusError("400", request=request, response=response)
+        reply = self.replies[min(len(self.seen), len(self.replies)) - 1]
+        calls = (
+            [
+                LLMToolCall(
+                    id="call_1",
+                    type="function",
+                    function=ToolCallFunction(name=reply[0], arguments=reply[1]),
+                )
+            ]
+            if isinstance(reply, tuple)
+            else []
+        )
+        return LLMResponse(
+            content="" if calls else reply,
+            generated_tokens=1,
+            execution_time=0.0,
+            usage={},
+            tool_calls=calls,
+        )
+
+    async def generate_streaming(self, messages: Any, **kwargs: Any) -> Any:
+        raise NotImplementedError
+        yield  # pragma: no cover
+
+
+def _scripted(
+    name: str, provider: _Script, planner: str, sub_agents: list[Any] | None = None
+) -> Any:
+    from domyn.agents.agents import Agent
+    from domyn.agents.planner_strategy import PlannerStrategyFactory
+
+    built = PlannerStrategyFactory.from_config({"type": planner}, save_in_registry=False)
+    built.compactor = Compactor(strategy=PruneOnlyCompaction())
+    return Agent(
+        name=name,
+        description=name,
+        instruction=name,
+        llm_provider=provider,
+        planner=built,
+        sub_agents=sub_agents or [],
+    )
+
+
+async def _run(root: Any, question: str) -> list[BaseEvent]:
+    from domyn.agents.runner import Runner
+
+    return [
+        event
+        async for event in Runner().run(
+            application_name="app",
+            user_id="u",
+            conversation_id="c",
+            root=root,
+            user_input=BaseEvent(
+                event_type=ExecutionEventType.USER_INPUT,
+                author="user",
+                content=[Part(text=question)],
+            ),
+        )
+    ]
+
+
+class TestASubAgentsReportTooLong:
+    """A caller without STOP reads a sub-agent's report as a user message: taken for its
+    request, a report over the window ended the caller's turn."""
+
+    @pytest.mark.parametrize("planner", ["tool_use", "tool_use_thought"])
+    @pytest.mark.asyncio
+    async def test_is_left_out_and_the_caller_answers(self, planner: str) -> None:
+        main = _Script(replies=[("Reader", '{"task": "read the logs"}'), "Done."], seen=[])
+        reader = _scripted("Reader", _Script(replies=["log " * 6_000], seen=[]), planner)
+        root = _scripted("Main", main, planner, [reader])
+
+        events = await _run(root, "what do the logs say?")
+
+        assert not [e for e in events if e.error_code == "RequestTooLong"]
+        answers = [e for e in events if e.event_type == ExecutionEventType.RESPONSE]
+        assert answers and answers[-1].author == "Main"
+        assert "what do the logs say?" in " ".join(str(m.content) for m in main.seen[-1])
+
+    @pytest.mark.parametrize("planner", ["tool_use", "tool_use_thought"])
+    @pytest.mark.asyncio
+    async def test_a_task_a_sub_agent_gave_another_is_not_the_callers(self, planner: str) -> None:
+        """Main, Mid, Reader: Main reads the task Mid gave Reader as a user message, and
+        took it for its own request."""
+        main = _Script(replies=[("Mid", '{"task": "ask the reader"}'), "Done."], seen=[])
+        task = json.dumps({"task": "read " * 4_000})
+        mid = _Script(replies=[("Reader", task), "read"], seen=[], limit=None)
+        reader = _scripted("Reader", _Script(replies=["ok"], seen=[], limit=None), planner)
+        root = _scripted("Main", main, planner, [_scripted("Mid", mid, planner, [reader])])
+
+        events = await _run(root, "what do the logs say?")
+
+        assert not [e for e in events if e.error_code == "RequestTooLong"]
+        answers = [e for e in events if e.event_type == ExecutionEventType.RESPONSE]
+        assert answers and answers[-1].author == "Main"
+        assert "what do the logs say?" in " ".join(str(m.content) for m in main.seen[-1])
+
+
+class TestATaskGivenToAnAgentDirectly:
+    @pytest.mark.parametrize("planner", ["tool_use", "tool_use_thought"])
+    @pytest.mark.asyncio
+    async def test_too_long_ends_its_turn(self, planner: str) -> None:
+        """Given only as ``agent_input`` to ``execute``, outside a runner: in no history,
+        it was left out as an earlier message and the agent answered without it."""
+        agent = _scripted("Reader", _Script(replies=["Done."], seen=[]), planner)
+        text = "read " * 4_000
+        task = BaseEvent(
+            event_type=ExecutionEventType.AGENT_START,
+            author="Reader",
+            content=[Part(text=text)],
+            action=AgentAction(name="Reader", parameters={"task": text}, thought=""),
+        )
+        context = InteractionContext(conversation_id="c", user_id="u", agent_input=task)
+
+        events = [event async for event, _ in agent.execute(context)]
+
+        assert [e for e in events if e.error_code == "RequestTooLong"]
+        assert not [e for e in events if e.event_type == ExecutionEventType.RESPONSE]
