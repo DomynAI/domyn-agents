@@ -1,10 +1,10 @@
 ---
 name: interactive-charts
 description: >-
-  Draw an interactive chart (zoom, hover, toggle series) as a self-contained HTML page
-  with Plotly, in the house style (the shared palette and fonts). Use only when the user
-  explicitly asks for an interactive, zoomable or hoverable chart, or an HTML chart or page.
-  Any other chart, simple or not, is the `charts` skill (a PNG), the default.
+  Draw an interactive chart (zoom, hover, toggle series) with Plotly, in the house style
+  (the shared palette and fonts), as a self-contained HTML file. Use only when the user
+  explicitly asks for an interactive, zoomable, hoverable or HTML chart. Any other chart,
+  simple or not, is the `charts` skill (a PNG), the default.
 external_files:
   - ../../resources/plotly_style.py
   - ../../resources/palette.json
@@ -17,11 +17,14 @@ style that `plotly_style.py` sets. That module is the single source of the look:
 fonts, axes, legend, margins, hover labels. Import it, and every figure made after that is
 styled; never restyle a chart by hand to match.
 
-This skill is for pages only, and only when the user asked for one: every other chart,
-including any simple chart asked for without saying how, is the `charts` skill. A static chart (for a report, a PDF, a slide) is drawn with
-the `charts` skill (seaborn, PNG): Plotly writes no image here, so neither kaleido nor
-Chrome is ever needed. When the user wants both, draw the PNG with `charts` and the page
-with this skill, from the same data and with the same colours by key.
+This skill draws interactive charts only, and only when the user asked for them: every other
+chart, including any simple chart asked for without saying how, is the `charts` skill. A chart
+is either a page of its own (`save()`, below) or one chart among others inside an HTML
+document (see "Inside an HTML document"); either way the result is one HTML file. A static
+chart (for a report, a PDF, a slide) is drawn with the `charts` skill (seaborn, PNG): Plotly
+writes no image here, so neither kaleido nor Chrome is ever needed. When the user wants both,
+draw the PNG with `charts` and the interactive chart with this skill, from the same data and
+with the same colours by key.
 
 Paths in this file are relative to this SKILL.md, whose location is the `[file: …]` line above this text: resolve
 them from its directory, never from the working directory.
@@ -92,6 +95,40 @@ about 4.8 MB, so write one page per chart the user asked for, not one for every 
 a report. A page names DM Sans and does not embed it: a viewer without the font sees a
 system sans.
 
+## Inside an HTML document
+
+A report, an infographic or any page with several charts is built with the `documents-style`
+skill's `html_page.py` (read that skill for the page; it is in
+`../../productivity/documents/scripts/`). It is still one file: each chart is
+`plotly_style.div(fig)`, placed in the page like any other block, and the page carries plotly.js
+once, `plotly_style.script()` passed as `head`:
+
+```python
+import sys
+from pathlib import Path
+
+import plotly.express as px
+import plotly_style  # copied next to the script, as in Setup
+
+sys.path.insert(0, "<dir of this SKILL.md>/../../productivity/documents/scripts")
+import html_page as h
+
+out = Path(__file__).resolve().parent
+by_region = px.bar(df, x="region", y="revenue", title="Revenue by region, 2025")
+by_month = px.line(monthly, x="month", y="revenue", title="Revenue by month, 2025")
+body = "".join(
+    [
+        h.section("<h1>Revenue grew 18% in 2025</h1>"),
+        f'<div class="grid">{plotly_style.div(by_region)}{plotly_style.div(by_month)}</div>',
+    ]
+)
+h.write(out / "Revenue 2025.html", body, title="Revenue 2025", head=plotly_style.script())
+```
+
+`div(fig, height=450)` takes the width of where it is placed; a figure that sets its own
+`height` keeps it. Never `save()` a chart and point the document at it (an `<iframe>`, a link
+to the page): the document would no longer be one file, and `html_page` refuses it.
+
 ## Choosing the chart
 
 | The data's job | Chart |
@@ -123,7 +160,9 @@ system sans.
 - **Hover text says what a point is**, in words and units (`hovertemplate`), not the raw
   column names.
 - **Never `fig.show()`**, never `fig.write_image` (it needs kaleido and Chrome: a PNG is the
-  `charts` skill's), and never write a page anywhere but through `plotly_style.save`.
+  `charts` skill's), and never write a page anywhere but through `plotly_style.save`, or
+  `html_page.write` for a document.
+- **One file**: plotly.js inline, never from a CDN or a file beside the page.
 
 ## Checklist
 
@@ -132,4 +171,6 @@ system sans.
 - [ ] colours only from `plotly_style.PALETTE` (by key) or `colorscale()`; each series the same colour as in the PNGs
 - [ ] title, axis titles with units, hover text in words, legend only when there are several series
 - [ ] no dual axis, no rainbow, bars from zero
-- [ ] saved with `plotly_style.save`; tell the user the page's path and that it opens in any browser
+- [ ] saved with `plotly_style.save`, or placed with `plotly_style.div` in a document written by
+      `html_page.write` (plotly.js once, through `plotly_style.script()`); tell the user the
+      file's path and that it opens in any browser, offline too
