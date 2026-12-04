@@ -91,13 +91,14 @@ Everything the agent's tools do happens in the container, and it differs from ru
 - **Background commands stop** when the session ends or the conversation changes.
 - **The network** is `allowed_network`: public HTTPS sites by default.
 
-What stays the same: the agent can read and write the workspace, its skills, and `AGENTS.md`, `SOUL.md`, `.agents` and `.domyn` in your project, and every action still asks for your approval first. The built-in `domyn-cli` skill knows these differences and tells the agent about them.
+What stays the same: the agent can read and write the workspace (unless its resource is read-only), its skills, and `AGENTS.md`, `SOUL.md`, `.agents` and `.domyn` in your project, and every action still asks for your approval first. The built-in `domyn-cli` skill knows these differences and tells the agent about them.
 :::
 
 What the container can see:
 
 - **The workspace**, readable and writable, at the same path as on your machine. A file a command or a tool writes is a file in your project, owned by you.
 - **The skill folders**, readable and writable, so built-in skills run their scripts there and the agent can edit its own.
+- **Read-only resources read-only.** A folder of a resource declared `read_only: true` is mounted read-only, whether it is the workspace, a skill folder or a folder inside them: neither a command nor a tool can write it. The session's own folders stay writable, and so does a writable resource inside a read-only one. On `backend: local` only the file tools refuse; a command can still write, after asking.
 - **Your home folder as the workspace is allowed, with `~/.domyn` hidden.** Running `domyn` from your home folder mounts all of it, so everything in it (`~/.ssh`, `~/.aws`, your documents) is readable and writable by commands in the container. Only `~/.domyn` (credentials, approvals, history) is replaced by an empty folder. `domyn run` says so in yellow at startup, and on macOS Docker may ask permission for each protected folder, so some files can be unreadable. It is the folder you run from that counts, not `--project`. Prefer a less restricted folder, or set `backend: local`. `/` and folders above your home are still refused.
 - **Nothing else.** Not your credentials, your approvals, the Docker socket or your environment variables, except the names you list under `allowed_env`.
 - **Two things read-only**, because a write there would reach your machine afterwards: `.git/hooks` and `.git/config` (a planted hook runs at your next `git commit`, and `git remote add` fails for the same reason), and your `config.yaml`, which the container can read. A path is masked only if it exists when the container starts. `AGENTS.md`, `SOUL.md`, `.agents` and `.domyn` in your project are writable, as they are on your machine.

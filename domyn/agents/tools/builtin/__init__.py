@@ -34,6 +34,7 @@ should not start doing that because a config entry left its list empty.
 import os
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
@@ -229,6 +230,17 @@ def bundle(
     return BuiltinTools(tools=tools, workspace=space, backend=resolved, browser=sessions)
 
 
+def access_folders(resources: Iterable[Resource]) -> tuple[list[Path], list[Path]]:
+    """The folders on this machine of ``resources``: those of read-only ones, then the
+    others. A resource with no local folder (a remote store) gives none."""
+    read_only: list[Path] = []
+    writable: list[Path] = []
+    for one in resources:
+        roots: list[Path] = list(one.local_roots() or [])
+        (read_only if one.read_only else writable).extend(roots)
+    return read_only, writable
+
+
 class BuiltinBundleConfig(BaseModel):
     """A named, declarative request for built-in tool bundles.
 
@@ -271,14 +283,22 @@ class BuiltinBundleConfig(BaseModel):
         resource: Resource | None = None,
         extra_roots: Iterable[str | os.PathLike[str]] = (),
         llm_provider: BaseLLMProvider | None = None,
+        resources: Iterable[Resource] = (),
     ) -> BuiltinTools:
         """Build the bundle's tools.
 
         With ``resource`` (an agent's ``tool_bundles: [{use, workspace}]``), the
-        resource's first root is the workspace and its other roots are reachable too;
-        a read-only resource makes the write tools refuse. Only a resource on this
-        machine can be a workspace (the loader checks, ``check_bundle_resource``).
-        Without one, the bundle's own ``workspace`` and ``extra_roots`` apply.
+        resource's first root is the workspace and its other roots are reachable too.
+        Only a resource on this machine can be a workspace (the loader checks,
+        ``check_bundle_resource``). Without one, the bundle's own ``workspace`` and
+        ``extra_roots`` apply.
+
+        ``resources`` are the others the configuration declares. Reaching nothing
+        themselves, they say which folders are read-only (`access_folders`): the folders
+        of ``resource`` and of every resource here, each with its own access, so a
+        read-only skills resource is read-only to the file tools however its folders
+        reach the workspace, and a read-only workspace does not lock a writable skill
+        folder. The Docker backend mounts each folder the same way.
 
         ``extra_roots`` widens the workspace the same way the CLI's own
         ``skill_dirs`` does today (see ``Workspace.extra_roots``) — passed in
@@ -296,8 +316,14 @@ class BuiltinBundleConfig(BaseModel):
         ``llm_provider`` is the provider of the agent the bundle is built for,
         which decides whether ``files`` comes with ``read_image`` (see `bundle`).
         """
+        read_only, writable = access_folders([*([resource] if resource else []), *resources])
         if resource is None:
-            space = Workspace.at(self.workspace, also=[*self.extra_roots, *extra_roots])
+            space = Workspace.at(
+                self.workspace,
+                also=[*self.extra_roots, *extra_roots],
+                read_only=read_only,
+                writable=writable,
+            )
         else:
             roots = resource.local_roots()
             if not roots:
@@ -308,7 +334,8 @@ class BuiltinBundleConfig(BaseModel):
             space = Workspace.at(
                 roots[0],
                 also=[*roots[1:], *self.extra_roots, *extra_roots],
-                read_only=resource.read_only,
+                read_only=read_only,
+                writable=writable,
             )
         backend = build_backend(
             self.backend,

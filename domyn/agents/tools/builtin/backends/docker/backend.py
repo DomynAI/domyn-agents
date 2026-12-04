@@ -421,6 +421,9 @@ class DockerBackend(CommandBackend):
             "v": 1,
             "image": self._prepared_image,
             "workspace": str(self._workspace.root),
+            # Which folders are read-only is how they are mounted.
+            "read_only": sorted(str(one) for one in self._workspace.read_only_folders),
+            "writable": sorted(str(one) for one in self._workspace.writable_folders),
             "state": str(self._state.root),
             "home": container_home(),
             "roots": sorted(_identity(path) for path in skill_roots(self._workspace)),

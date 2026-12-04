@@ -154,6 +154,39 @@ class TestBinding:
         read = await tools["read_file"].execute(path="a.md")
         assert read.success and "old" in str(read.data)
 
+    @pytest.mark.asyncio
+    async def test_a_read_only_skills_resource_beside_a_writable_workspace(
+        self, tmp_path: Path
+    ) -> None:
+        """The skill folders reach the workspace as plain paths, as `domyn run` passes
+        them; the resource they belong to says they are read-only."""
+        skills = tmp_path / "skills"
+        skills.mkdir()
+        (skills / "s.md").write_text("old", encoding="utf-8")
+        raw = _config(
+            tmp_path,
+            _agent(
+                "Main",
+                tool_bundles=[{"use": "local_files", "workspace": "project"}],
+                skills={"source": {"type": "resource", "resource": "team_skills"}},
+            ),
+        )
+        raw["resources"].append(
+            {"id": "team_skills", "type": "local_dir", "paths": [str(skills)], "read_only": True}
+        )
+        raw["tool_bundles"].append(
+            {"name": "local_files", "bundles": ["files"], "backend": "local"}
+        )
+        agent = _agents(ConfigurationV1.from_dict(raw, extra_workspace_roots=[str(skills)]))["Main"]
+        tools = {t.name: t for t in agent.tools}
+
+        refused = await tools["write_file"].execute(path=str(skills / "s.md"), content="new")
+        assert not refused.success and "read-only" in str(refused.error)
+        assert (skills / "s.md").read_text(encoding="utf-8") == "old"
+        allowed = await tools["write_file"].execute(path="a.md", content="new")
+        assert allowed.success, allowed.error
+        assert (tmp_path / "work" / "a.md").read_text(encoding="utf-8") == "new"
+
 
 class TestRefused:
     def test_a_duplicate_id(self, tmp_path: Path) -> None:
