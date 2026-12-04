@@ -14,7 +14,7 @@ import pytest
 from key_value.aio.stores.filetree import FileTreeStore
 from key_value.aio.stores.memory import MemoryStore
 from mcp.client.auth import AuthorizationCodeResult
-from mcp.client.auth.exceptions import OAuthTokenError
+from mcp.client.auth.exceptions import OAuthFlowError, OAuthTokenError
 from mcp.shared.auth import OAuthMetadata, OAuthToken
 from pydantic import ValidationError
 
@@ -319,3 +319,87 @@ def test_the_configured_scopes_win_over_the_servers():
 
 def test_without_configured_scopes_the_sdk_selects_them():
     assert _CallSite(SimpleNamespace()).select() == "read write offline_access"
+
+
+class _RedirectReachedError(Exception):
+    """Raised in place of opening a browser: the flow got past discovery."""
+
+
+async def _discover(advertised: str, metadata_issuer: str) -> str:
+    """Runs the 401-triggered flow against a resource whose PRM advertises `advertised` and whose
+    authorization server metadata names `metadata_issuer`; returns the authorization URL the flow
+    reached, or raises what discovery raised."""
+    mcp_url = "https://mcp.example.com/mcp"
+    host = advertised.rstrip("/")
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if url == mcp_url:
+            return httpx2.Response(
+                401, headers={"WWW-Authenticate": 'Bearer error="invalid_token"'}
+            )
+        if "/.well-known/oauth-protected-resource" in url:
+            return httpx2.Response(
+                200, json={"resource": mcp_url, "authorization_servers": [advertised]}
+            )
+        if url.startswith(f"{host}/.well-known/"):
+            return httpx2.Response(
+                200,
+                json={
+                    "issuer": metadata_issuer,
+                    "authorization_endpoint": f"{host}/authorize",
+                    "token_endpoint": f"{host}/token",
+                    "response_types_supported": ["code"],
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
+        return httpx2.Response(404)
+
+    provider = build_oauth_provider(
+        OAuthProviderConfig(name="p", type="in_memory", client_id="cid", client_secret="secret"),
+        mcp_url,
+    )
+
+    async def redirect_handler(authorization_url: str) -> None:
+        raise _RedirectReachedError(authorization_url)
+
+    provider.context.redirect_handler = redirect_handler
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler), auth=provider) as client:
+        with pytest.raises(_RedirectReachedError) as exc_info:
+            await client.post(mcp_url, json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    return str(exc_info.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("advertised", "metadata_issuer"),
+    [
+        # Google: PRM with the slash, metadata without it.
+        ("https://accounts.google.com/", "https://accounts.google.com"),
+        # Auth0: the issuer really ends in the slash, in PRM and metadata alike.
+        ("https://tenant.auth0.com/", "https://tenant.auth0.com/"),
+        ("https://auth.example.com", "https://auth.example.com"),
+        ("https://auth.example.com", "https://auth.example.com/"),
+    ],
+)
+async def test_a_root_issuer_with_or_without_its_trailing_slash_passes_discovery(
+    advertised, metadata_issuer
+):
+    authorization_url = await _discover(advertised, metadata_issuer)
+
+    assert authorization_url.startswith(f"{advertised.rstrip('/')}/authorize?")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("advertised", "metadata_issuer"),
+    [
+        ("https://auth.example.com/", "https://evil.example.com"),
+        # Only a root issuer's slash is forgiven, as in the SDK's `issuers_match`.
+        ("https://auth.example.com/realms/acme/", "https://auth.example.com/realms/acme"),
+    ],
+)
+async def test_any_other_issuer_mismatch_still_fails_discovery(advertised, metadata_issuer):
+    with pytest.raises(OAuthFlowError, match="issuer mismatch"):
+        await _discover(advertised, metadata_issuer)

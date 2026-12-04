@@ -509,6 +509,8 @@ class MCPTool(FunctionTool):
             if self._tool_schema:
                 expected_params = set(self._tool_schema.get("properties", {}).keys())
                 kwargs = {k: v for k, v in kwargs.items() if k in expected_params}
+            else:
+                kwargs = {}
 
             logger.debug(f"Executing MCP tool {self.tool_name}", payload={"args": kwargs})
 
