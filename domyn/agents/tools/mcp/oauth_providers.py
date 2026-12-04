@@ -444,6 +444,37 @@ _mcp_oauth_utils.get_client_metadata_scopes = _patched_get_client_metadata_scope
 _mcp_oauth2.get_client_metadata_scopes = _patched_get_client_metadata_scopes  # type: ignore[attr-defined]
 
 
+# --- Workaround for a root issuer advertised with its trailing slash -------
+#
+# Google's protected resource metadata (Gmail MCP, and any server it
+# authorizes) lists "https://accounts.google.com/" in authorization_servers,
+# while its authorization server metadata names "https://accounts.google.com"
+# as issuer. The SDK takes the PRM entry as the expected issuer and compares it
+# with the metadata's as exact strings (`validate_metadata_issuer`, RFC 8414
+# §3.3), so the 401-triggered flow fails with "Authorization server metadata
+# issuer mismatch" before any authorization. The SDK already treats the two
+# forms as the same issuer elsewhere (`issuers_match`: on the no-PRM path and
+# for stored client credentials), just not on this one; dropping the slash
+# where the authorization server is selected is the extension point it offers.
+# Patched on the base class rather than on `OAuth` so every provider gets it,
+# agents-service's own `OAuthClientProvider` subclass included.
+
+_original_select_authorization_server = _mcp_oauth2.OAuthClientProvider._select_authorization_server
+
+
+def _patched_select_authorization_server(self: OAuthClientProvider, advertised: list[str]) -> str:
+    selected = _original_select_authorization_server(self, advertised)
+    parsed = urlparse(selected)
+    if parsed.path == "/" and not parsed.query and not parsed.fragment:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return selected
+
+
+_mcp_oauth2.OAuthClientProvider._select_authorization_server = (  # type: ignore[method-assign]
+    _patched_select_authorization_server
+)
+
+
 # --- Serialize concurrent authorization round trips sharing a callback port -
 #
 # `callback_port` defaults to the same `DEFAULT_OAUTH_CALLBACK_PORT` for

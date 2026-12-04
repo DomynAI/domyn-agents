@@ -319,3 +319,74 @@ def test_the_configured_scopes_win_over_the_servers():
 
 def test_without_configured_scopes_the_sdk_selects_them():
     assert _CallSite(SimpleNamespace()).select() == "read write offline_access"
+
+
+class _RedirectReachedError(Exception):
+    """Raised in place of opening a browser: the flow got past discovery."""
+
+
+@pytest.mark.asyncio
+async def test_a_root_issuer_advertised_with_its_trailing_slash_does_not_fail_discovery():
+    """Google's protected resource metadata advertises "https://accounts.google.com/" while its
+    authorization server metadata names "https://accounts.google.com" as issuer: the flow must
+    reach the authorization redirect instead of failing with an issuer mismatch."""
+    mcp_url = "https://gmailmcp.googleapis.com/mcp/v1"
+    issuer = "https://accounts.google.com"
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if url == mcp_url:
+            return httpx2.Response(
+                401, headers={"WWW-Authenticate": 'Bearer error="invalid_token"'}
+            )
+        if "/.well-known/oauth-protected-resource" in url:
+            return httpx2.Response(
+                200, json={"resource": mcp_url, "authorization_servers": [f"{issuer}/"]}
+            )
+        if url.startswith(f"{issuer}/.well-known/"):
+            return httpx2.Response(
+                200,
+                json={
+                    "issuer": issuer,
+                    "authorization_endpoint": f"{issuer}/o/oauth2/v2/auth",
+                    "token_endpoint": "https://oauth2.googleapis.com/token",
+                    "response_types_supported": ["code"],
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
+        return httpx2.Response(404)
+
+    provider = build_oauth_provider(
+        OAuthProviderConfig(name="p", type="in_memory", client_id="cid", client_secret="secret"),
+        mcp_url,
+    )
+
+    async def redirect_handler(authorization_url: str) -> None:
+        raise _RedirectReachedError(authorization_url)
+
+    provider.context.redirect_handler = redirect_handler
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler), auth=provider) as client:
+        with pytest.raises(_RedirectReachedError) as exc_info:
+            await client.post(mcp_url, json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+
+    assert str(exc_info.value).startswith(f"{issuer}/o/oauth2/v2/auth?")
+
+
+@pytest.mark.parametrize(
+    ("advertised", "selected"),
+    [
+        ("https://accounts.google.com/", "https://accounts.google.com"),
+        ("https://accounts.google.com", "https://accounts.google.com"),
+        ("https://auth.example.com/realms/acme/", "https://auth.example.com/realms/acme/"),
+        ("https://auth.example.com/realms/acme", "https://auth.example.com/realms/acme"),
+    ],
+)
+def test_only_the_root_trailing_slash_of_the_authorization_server_is_dropped(advertised, selected):
+    provider = build_oauth_provider(
+        OAuthProviderConfig(name="p", type="in_memory"), "https://mcp.example.com/mcp"
+    )
+
+    assert (
+        provider._select_authorization_server([advertised, "https://other.example.com"]) == selected
+    )
