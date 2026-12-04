@@ -27,6 +27,7 @@ import pytest
 import pytest_asyncio
 from PIL import Image
 
+from domyn.agents.resources import LocalDirResource
 from domyn.agents.tools.builtin import (
     BackendUnavailableError,
     BuiltinBundleConfig,
@@ -160,30 +161,28 @@ class TestWiring:
         entry = BuiltinBundleConfig(
             name="x",
             bundles=["files", "shell"],
-            workspace=str(tmp_path),
             backend="docker",
             docker={"allowed_network": "none"},  # type: ignore[arg-type]
         )
-        built = entry.build()
+        built = entry.build(resource=LocalDirResource(id="w", paths=[str(tmp_path)]))
         assert isinstance(built.backend, DockerBackend)
 
     def test_the_browser_and_the_files_run_where_the_commands_do(self, tmp_path: Path) -> None:
         entry = BuiltinBundleConfig(
             name="x",
             bundles=["files", "shell", "browser"],
-            workspace=str(tmp_path),
             backend="docker",
         )
-        built = entry.build()
+        built = entry.build(resource=LocalDirResource(id="w", paths=[str(tmp_path)]))
         assert isinstance(built.backend, DockerBackend)
         assert built.browser is not None
         assert built.browser.backend is built.backend
 
     def test_a_file_tool_is_the_same_to_the_model_wherever_it_runs(self, tmp_path: Path) -> None:
         def tools(backend: str) -> dict[str, Any]:
-            built = BuiltinBundleConfig(
-                name="x", bundles=["files"], workspace=str(tmp_path), backend=backend
-            ).build()
+            built = BuiltinBundleConfig(name="x", bundles=["files"], backend=backend).build(
+                resource=LocalDirResource(id="w", paths=[str(tmp_path)])
+            )
             return {t.name: t for t in built.tools}
 
         in_container, here = tools("docker"), tools("local")
@@ -234,7 +233,7 @@ class TestWhatIsMounted:
     def test_git_hooks_and_config_are_read_only(self, tmp_path: Path) -> None:
         git = tmp_path / "ws" / ".git"
         (git / "hooks").mkdir(parents=True)
-        (git / "config").write_text("[core]\n")
+        (git / "config").write_text("[core]\n", encoding="utf-8")
         _, specs = self._specs(tmp_path)
         assert any(s.endswith(f"target={git.resolve()}/hooks,readonly") for s in specs)
         assert any(s.endswith(f"target={git.resolve()}/config,readonly") for s in specs)
@@ -245,7 +244,7 @@ class TestWhatIsMounted:
         ws = tmp_path / "ws"
         (ws / ".agents").mkdir(parents=True)
         (ws / ".domyn").mkdir()
-        (ws / "AGENTS.md").write_text("x")
+        (ws / "AGENTS.md").write_text("x", encoding="utf-8")
         skills = tmp_path / "skills"
         skills.mkdir()
         _, specs = self._specs(tmp_path, roots=(skills,))
@@ -323,12 +322,12 @@ class TestRefusals:
 
         home = tmp_path / "home"
         (home / ".domyn" / "projects" / "p").mkdir(parents=True)
-        (home / ".domyn" / "credentials").write_text("secret")
+        (home / ".domyn" / "credentials").write_text("secret", encoding="utf-8")
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
         refuse_unsafe_workspace(home)  # no longer raises
 
         project = home / ".domyn" / "projects" / "p"
-        (project / "config.yaml").write_text("x: 1")
+        (project / "config.yaml").write_text("x: 1", encoding="utf-8")
         state = StateFolder.resolve(home, project)
         arguments = build_mounts(Workspace.at(home), state, "c1")
 
@@ -798,7 +797,7 @@ class TestAStateFolderOutsideTheWorkspace:
     ) -> None:
         workspace, state = self._folders(tmp_path)
         for name in ("config.yaml", "credentials", "approvals.yaml", "conversations.db"):
-            (state / name).write_text("x")
+            (state / name).write_text("x", encoding="utf-8")
 
         specs = self._specs(workspace, state)
 
@@ -813,7 +812,7 @@ class TestAStateFolderOutsideTheWorkspace:
         """So a `domyn run` in the container can keep a history of its own: `DOMYN_PROJECT_DIR`
         names that path there, and nothing could be created in what Docker makes of it."""
         workspace, state = self._folders(tmp_path)
-        (state / "credentials").write_text("secret")
+        (state / "credentials").write_text("secret", encoding="utf-8")
         scratch = state / "conversations" / "c1" / "domyn-home"
 
         arguments = build_mounts(workspace, StateFolder.resolve(workspace.root, state), "c1")
@@ -823,7 +822,7 @@ class TestAStateFolderOutsideTheWorkspace:
         # Only the mount points of what goes over it, none of the real home.
         assert {p.name for p in scratch.iterdir()} >= {"config.yaml", "processes", "conversations"}
         assert not (scratch / "credentials").exists()
-        assert (scratch / "config.yaml").read_text() == ""
+        assert (scratch / "config.yaml").read_text(encoding="utf-8") == ""
         assert specs.index(f"type=bind,source={scratch},target={state}") < specs.index(
             f"type=bind,source={state}/processes,target={state}/processes"
         ), "the folders over it come after it"
@@ -853,12 +852,12 @@ class TestAStateFolderOutsideTheWorkspace:
         """A file mount pins the inode, and the host replaces the file when it writes."""
         workspace, state = self._folders(tmp_path)
         config = state / "config.yaml"
-        config.write_text("one")
+        config.write_text("one", encoding="utf-8")
         backend = DockerBackend(workspace, state_dir=state)
         before = backend._fingerprint()
 
         replacement = state / "config.new"
-        replacement.write_text("two")
+        replacement.write_text("two", encoding="utf-8")
         replacement.replace(config)
 
         assert backend._fingerprint() != before
@@ -945,7 +944,7 @@ class TestTheToolHostEntry:
         )
 
     def test_it_answers_a_request_run_by_its_path(self, tmp_path: Path) -> None:
-        (tmp_path / "a.txt").write_text("hello\n")
+        (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
 
         answer = self._run(tmp_path).stdout.strip().splitlines()[-1]
 
@@ -953,7 +952,7 @@ class TestTheToolHostEntry:
 
     def test_it_does_not_import_the_agent_machinery(self, tmp_path: Path) -> None:
         """What makes a call quick: the MCP client alone is about half a second."""
-        (tmp_path / "a.txt").write_text("hello\n")
+        (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
 
         imports = self._run(tmp_path, "-X", "importtime").stderr
 
@@ -986,9 +985,9 @@ class TestTheToolHostEntry:
         from domyn.agents.tools.builtin.backends.docker.backend import OPERATIONS_COMMAND
 
         assert OPERATIONS_COMMAND.endswith("-P /opt/domyn/tool_host.py")
-        dockerfile = (
-            Path(__file__).parents[2] / "docker" / "docker-backend.Dockerfile"
-        ).read_text()
+        dockerfile = (Path(__file__).parents[2] / "docker" / "docker-backend.Dockerfile").read_text(
+            encoding="utf-8"
+        )
         assert "/opt/domyn/tool_host.py" in dockerfile
 
 
@@ -1072,7 +1071,9 @@ class TestTheImage:
             "IMAGE_REPOSITORY": IMAGE_REPOSITORY,
             "LATEST_TAG": LATEST_TAG,
         }
-        workflow = (root / ".github" / "workflows" / "docker-backend-image.yml").read_text()
+        workflow = (root / ".github" / "workflows" / "docker-backend-image.yml").read_text(
+            encoding="utf-8"
+        )
         assert "ghcr.io/domynai" not in workflow and f":{LATEST_TAG}" not in workflow
 
     @pytest.mark.asyncio
@@ -1088,9 +1089,9 @@ class TestDefaults:
         assert {"pypi.org", "registry.npmjs.org"} <= set(REGISTRY_HOSTS)
 
     def test_the_image_is_made_with_what_a_project_and_the_tools_need(self) -> None:
-        dockerfile = (
-            Path(__file__).parents[2] / "docker" / "docker-backend.Dockerfile"
-        ).read_text()
+        dockerfile = (Path(__file__).parents[2] / "docker" / "docker-backend.Dockerfile").read_text(
+            encoding="utf-8"
+        )
         for wanted in (
             "git",
             "curl",
@@ -1187,12 +1188,12 @@ class TestToolsInTheContainer:
         )
 
         assert result.success, result.error
-        assert (make_docker.workspace / "made.txt").read_text() == "by-the-tool"
+        assert (make_docker.workspace / "made.txt").read_text(encoding="utf-8") == "by-the-tool"
         assert (await _sh(backend, "cat made.txt")).stdout.strip() == "by-the-tool"
 
     @pytest.mark.asyncio
     async def test_a_tool_and_a_command_can_both_edit_instructions(self, make_docker: Any) -> None:
-        (make_docker.workspace / "AGENTS.md").write_text("rules\n")
+        (make_docker.workspace / "AGENTS.md").write_text("rules\n", encoding="utf-8")
         backend = make_docker()
         workspace = Workspace.at(make_docker.workspace)
 
@@ -1202,7 +1203,9 @@ class TestToolsInTheContainer:
         )
 
         assert written.exit_code == 0 and appended.success, appended.error
-        assert (make_docker.workspace / "AGENTS.md").read_text() == "rules\nmore\nand more\n"
+        assert (make_docker.workspace / "AGENTS.md").read_text(
+            encoding="utf-8"
+        ) == "rules\nmore\nand more\n"
 
     @pytest.mark.asyncio
     async def test_domyn_runs_there_and_keeps_its_own_history(
@@ -1212,8 +1215,8 @@ class TestToolsInTheContainer:
         (the state folder's host path) is somewhere it can write, empty of the real home."""
         state = tmp_path / "state"
         state.mkdir()
-        (state / "credentials").write_text("not for the container")
-        (state / "config.yaml").write_text("version: '1.0'\n")
+        (state / "credentials").write_text("not for the container", encoding="utf-8")
+        (state / "config.yaml").write_text("version: '1.0'\n", encoding="utf-8")
         backend = make_docker(state_dir=state)
 
         version = await _sh(backend, "domyn --version")
@@ -1233,7 +1236,7 @@ class TestToolsInTheContainer:
         """Mounts are the boundary: a file of the host's outside them does not exist."""
         secret = tmp_path / "elsewhere" / "secret.txt"
         secret.parent.mkdir()
-        secret.write_text("not for the container")
+        secret.write_text("not for the container", encoding="utf-8")
         backend = make_docker()
         workspace = Workspace.at(make_docker.workspace)
 
@@ -1254,7 +1257,7 @@ class TestToolsInTheContainer:
     async def test_an_agent_can_edit_its_own_skill(self, make_docker: Any, tmp_path: Path) -> None:
         skills = tmp_path / "skills" / "mine"
         skills.mkdir(parents=True)
-        (skills / "SKILL.md").write_text("old\n")
+        (skills / "SKILL.md").write_text("old\n", encoding="utf-8")
         backend = make_docker(roots=(skills,))
         workspace = Workspace.at(make_docker.workspace, also=(skills,))
 
@@ -1263,18 +1266,17 @@ class TestToolsInTheContainer:
         )
 
         assert result.success, result.error
-        assert (skills / "SKILL.md").read_text() == "new\n"
+        assert (skills / "SKILL.md").read_text(encoding="utf-8") == "new\n"
 
     @pytest.mark.asyncio
     async def test_the_browser_opens_a_page_with_the_images_browser(self, make_docker: Any) -> None:
         built = BuiltinBundleConfig(
             name="x",
             bundles=["shell", "browser"],
-            workspace=str(make_docker.workspace),
             backend="docker",
             docker=DockerBackendOptions(image=TEST_IMAGE),
             browser={"allow_private_urls": True},  # type: ignore[arg-type]
-        ).build()
+        ).build(resource=LocalDirResource(id="w", paths=[str(make_docker.workspace)]))
         try:
             await _sh(
                 built.backend,
@@ -1300,7 +1302,9 @@ class TestARealContainer:
         result = await _sh(backend, "echo from-container > made.txt && pwd")
         assert result.exit_code == 0 and result.backend_error is None
         assert result.stdout.strip() == str(make_docker.workspace)
-        assert (make_docker.workspace / "made.txt").read_text().strip() == "from-container"
+        assert (make_docker.workspace / "made.txt").read_text(
+            encoding="utf-8"
+        ).strip() == "from-container"
         # Owned by the user who runs domyn, not by root.
         assert (make_docker.workspace / "made.txt").stat().st_uid == os.getuid()
 
@@ -1320,7 +1324,7 @@ class TestARealContainer:
         self, make_docker: Any, tmp_path: Path
     ) -> None:
         secret = tmp_path / "secret.txt"
-        secret.write_text("nope")
+        secret.write_text("nope", encoding="utf-8")
         backend = make_docker()
         result = await _sh(
             backend, f"cat {secret}; ls {Path.home()} 2>&1; ls /var/run/docker.sock 2>&1"
@@ -1356,7 +1360,7 @@ class TestARealContainer:
     async def test_only_what_runs_code_on_the_host_is_read_only(self, make_docker: Any) -> None:
         git = make_docker.workspace / ".git"
         (git / "hooks").mkdir(parents=True)
-        (git / "config").write_text("[core]\n")
+        (git / "config").write_text("[core]\n", encoding="utf-8")
         backend = make_docker()
         for command in ("touch .git/hooks/pre-commit", "echo x >> .git/config"):
             result = await _sh(backend, command)
@@ -1374,8 +1378,8 @@ class TestARealContainer:
     ) -> None:
         state = tmp_path / "home"
         state.mkdir()
-        (state / "config.yaml").write_text("backend: docker\n")
-        (state / "credentials").write_text("KEY=secret\n")
+        (state / "config.yaml").write_text("backend: docker\n", encoding="utf-8")
+        (state / "credentials").write_text("KEY=secret\n", encoding="utf-8")
         backend = make_docker(state_dir=state)
 
         read = await _sh(backend, f"cat {state}/config.yaml && echo $DOMYN_PROJECT_DIR")
@@ -1385,7 +1389,7 @@ class TestARealContainer:
         assert "backend: docker" in read.stdout and str(state) in read.stdout
         assert written.exit_code != 0 and "Read-only" in written.stderr
         assert creds.exit_code != 0 and "secret" not in creds.stdout
-        assert (state / "config.yaml").read_text() == "backend: docker\n"
+        assert (state / "config.yaml").read_text(encoding="utf-8") == "backend: docker\n"
 
     @pytest.mark.asyncio
     async def test_state_lives_across_calls(self, make_docker: Any) -> None:
@@ -1442,7 +1446,7 @@ class TestARealContainer:
         assert install.exit_code == 0, install.stderr
         result = await _sh(backend, "python -c 'import cowsay; print(cowsay.__name__)'")
         assert result.stdout.strip() == "cowsay"
-        recorded = backend._installs.requirements_path("c1").read_text()
+        recorded = backend._installs.requirements_path("c1").read_text(encoding="utf-8")
         assert "cowsay" in recorded
 
     @pytest.mark.asyncio
@@ -1458,7 +1462,7 @@ class TestARealContainer:
         backend = make_docker()
         install = await _sh(backend, "npm install -g --no-audit --no-fund cowsay", timeout=180)
         assert install.exit_code == 0, install.stderr
-        assert "cowsay@" in backend._installs.npm_globals_path("c1").read_text()
+        assert "cowsay@" in backend._installs.npm_globals_path("c1").read_text(encoding="utf-8")
         assert (await _sh(backend, "cowsay hi")).exit_code == 0
         # A new container for the same conversation brings them back.
         await backend.end_conversation("c1")
@@ -1629,11 +1633,11 @@ class TestSkillsReachTheContainer:
         skills = tmp_path / "skills"
         (skills / "demo").mkdir(parents=True)
         script = skills / "demo" / "run.py"
-        script.write_text("print('v1')")
+        script.write_text("print('v1')", encoding="utf-8")
         backend = make_docker(roots=(skills,))
         assert (await _sh(backend, f"python {script}")).stdout.strip() == "v1"
-        script.write_text("print('v2')")
-        (skills / "demo" / "new.py").write_text("print('new')")
+        script.write_text("print('v2')", encoding="utf-8")
+        (skills / "demo" / "new.py").write_text("print('new')", encoding="utf-8")
         assert (await _sh(backend, f"python {script}")).stdout.strip() == "v2"
         assert (await _sh(backend, f"python {skills}/demo/new.py")).stdout.strip() == "new"
 
@@ -1654,7 +1658,7 @@ class TestSkillsReachTheContainer:
         one, two = tmp_path / "one", tmp_path / "two"
         for folder in (one, two):
             folder.mkdir()
-        (two / "tool.py").write_text("print('two')")
+        (two / "tool.py").write_text("print('two')", encoding="utf-8")
         first = make_docker(roots=(one,))
         await _sh(first, "pip install --quiet cowsay")
         # The config changed and the agent was rebuilt with another skill folder.
@@ -1669,13 +1673,13 @@ class TestSkillsReachTheContainer:
     ) -> None:
         skills = tmp_path / "skills"
         skills.mkdir()
-        (skills / "a.py").write_text("print('old')")
+        (skills / "a.py").write_text("print('old')", encoding="utf-8")
         backend = make_docker(roots=(skills,))
         assert (await _sh(backend, f"python {skills}/a.py")).stdout.strip() == "old"
         # What `domyn setup` does: build beside, swap in.
         skills.rename(tmp_path / "skills-old")
         skills.mkdir()
-        (skills / "a.py").write_text("print('new')")
+        (skills / "a.py").write_text("print('new')", encoding="utf-8")
         assert (await _sh(backend, f"python {skills}/a.py")).stdout.strip() == "new"
 
     @pytest.mark.asyncio
@@ -1711,13 +1715,15 @@ class TestAStateFolderOutsideTheWorkspaceInAContainer:
             backend, f"echo a > {state}/processes/x && echo b > {state}/conversations/c1/y"
         )
         assert ok.exit_code == 0, ok.stderr
-        assert (state / "processes" / "x").read_text().strip() == "a"
-        assert (state / "conversations" / "c1" / "y").read_text().strip() == "b"
+        assert (state / "processes" / "x").read_text(encoding="utf-8").strip() == "a"
+        assert (state / "conversations" / "c1" / "y").read_text(encoding="utf-8").strip() == "b"
         # Beside them is the conversation's own scratch folder, never the real state.
         beside = await _sh(backend, f"echo no > {state}/elsewhere")
         assert beside.exit_code == 0, beside.stderr
         assert not (state / "elsewhere").exists()
-        assert (state / "conversations/c1/domyn-home/elsewhere").read_text().strip() == "no"
+        assert (state / "conversations/c1/domyn-home/elsewhere").read_text(
+            encoding="utf-8"
+        ).strip() == "no"
         assert not (make_docker.workspace / ".domyn").exists()
 
     @pytest.mark.asyncio
@@ -1729,7 +1735,7 @@ class TestAStateFolderOutsideTheWorkspaceInAContainer:
         backend = make_docker(state_dir=state)
         run = shell.build_run_command(backend)
         await run(command="pip install cowsay", conversation_id="c1", state={})
-        assert "cowsay" in (state / "conversations/c1/requirements.txt").read_text()
+        assert "cowsay" in (state / "conversations/c1/requirements.txt").read_text(encoding="utf-8")
         await backend.end_conversation("c1")
         again = await run(
             command="python -c 'import cowsay; print(\"py-ok\")'", conversation_id="c1", state={}
@@ -1792,11 +1798,13 @@ class TestShellToolsInTheContainer:
         state: dict[str, Any] = {}
         pip = await run(command="pip install cowsay", conversation_id="c1", state=state)
         assert "Successfully installed" in str(pip.data)
-        assert "cowsay" in backend._installs.requirements_path("c1").read_text()
+        assert "cowsay" in backend._installs.requirements_path("c1").read_text(encoding="utf-8")
         npm = await run(
             command="npm install -g --no-audit --no-fund is-odd", conversation_id="c1", state=state
         )
-        assert "is-odd@" in backend._installs.npm_globals_path("c1").read_text(), str(npm.data)
+        assert "is-odd@" in backend._installs.npm_globals_path("c1").read_text(encoding="utf-8"), (
+            str(npm.data)
+        )
         # The same conversation in a new container: both are back.
         await backend.end_conversation("c1")
         again = await run(

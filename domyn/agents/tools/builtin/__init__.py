@@ -41,6 +41,7 @@ from pydantic import Field as PydanticField
 
 from domyn.agents.llm.base import BaseLLMProvider
 from domyn.agents.logger import get_logger
+from domyn.agents.resources.base import Resource, ResourceError
 from domyn.agents.tools.builtin.backends import (
     BackendUnavailableError,
     CommandBackend,
@@ -267,10 +268,17 @@ class BuiltinBundleConfig(BaseModel):
     def build(
         self,
         *,
+        resource: Resource | None = None,
         extra_roots: Iterable[str | os.PathLike[str]] = (),
         llm_provider: BaseLLMProvider | None = None,
     ) -> BuiltinTools:
         """Build the bundle's tools.
+
+        With ``resource`` (an agent's ``tool_bundles: [{use, workspace}]``), the
+        resource's first root is the workspace and its other roots are reachable too;
+        a read-only resource makes the write tools refuse. Only a resource on this
+        machine can be a workspace (the loader checks, ``check_bundle_resource``).
+        Without one, the bundle's own ``workspace`` and ``extra_roots`` apply.
 
         ``extra_roots`` widens the workspace the same way the CLI's own
         ``skill_dirs`` does today (see ``Workspace.extra_roots``) — passed in
@@ -288,7 +296,20 @@ class BuiltinBundleConfig(BaseModel):
         ``llm_provider`` is the provider of the agent the bundle is built for,
         which decides whether ``files`` comes with ``read_image`` (see `bundle`).
         """
-        space = Workspace.at(self.workspace, also=[*self.extra_roots, *extra_roots])
+        if resource is None:
+            space = Workspace.at(self.workspace, also=[*self.extra_roots, *extra_roots])
+        else:
+            roots = resource.local_roots()
+            if not roots:
+                raise ResourceError(
+                    f"tool bundle {self.name!r}: resource {resource.id!r} ({resource.type}) "
+                    "is not a folder on this machine"
+                )
+            space = Workspace.at(
+                roots[0],
+                also=[*roots[1:], *self.extra_roots, *extra_roots],
+                read_only=resource.read_only,
+            )
         backend = build_backend(
             self.backend,
             space,
