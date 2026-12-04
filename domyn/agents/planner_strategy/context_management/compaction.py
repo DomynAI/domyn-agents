@@ -28,8 +28,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from domyn.agents.core import METADATA_TOOL_BATCH, BaseEvent, ExecutionEventType, Part
 from domyn.agents.llm.base import (
     LLMMessage,
-    TokenUsage,
     LLMToolCall,
+    TokenUsage,
     context_limit_from_error,
     reported_prompt_tokens,
 )
@@ -1665,7 +1665,10 @@ class Compactor(BaseModel):
         threshold = None
         lower_bound = window_is_lower_bound(getattr(agent, "llm_provider", None))
         if self.active and window is not None:
-            cap = self.policy.max_context_tokens
+            # The same cap `_budget` gives the threshold: under a strategy that lets
+            # the model compact (`caps_threshold` false) the policy's cap is the size
+            # the model is asked to keep under, not the threshold checked here.
+            cap = self._threshold_cap
             reserve = _reserve(self.policy, agent)
             floor = _threshold_floor(self.policy, agent, window, reserve)
             threshold = _threshold(window, reserve, floor, cap)
