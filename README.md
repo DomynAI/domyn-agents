@@ -91,7 +91,7 @@ Domyn Agents is also a full framework. You can build your own agents in Python o
 - **[Persistent memory](docs/docs/guides/conversations-and-memory.md)**: agents remember facts across conversations, in a markdown file you can edit.
 - **[Vision](docs/docs/cli/tools-and-approvals.md)**: with a model that supports vision, the agent can read images from the workspace or attached to a message.
 - **[Decision models](docs/docs/guides/decision-models.md)**: a small model answers typed questions with probabilities, for example to pick skills or judge approvals. Off unless configured.
-- **[A full framework](docs/docs/guides/tools.md)**: a Python library you can import into your own application. Agents, tools, hooks and memory managers are classes you can subclass, and a YAML config can reference a subclass by its `type`.
+- **[A full framework](docs/docs/guides/tools.md)**: a Python library you can import into your own application. Agents, tools and hooks are classes you can subclass and extend.
 
 ## Documentation
 
