@@ -45,7 +45,13 @@ from typing import Any, ClassVar
 import websockets
 import websockets.asyncio.client as ws_client
 
-from domyn.agents.core import BaseEvent, ExecutionEventType, InteractionContext, Part
+from domyn.agents.core import (
+    BaseEvent,
+    ExecutionEventType,
+    InteractionContext,
+    Part,
+    parse_relay_frame,
+)
 from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.logger import get_logger, url_origin
 from domyn.agents.runner.transport import RunnerTransport
@@ -403,9 +409,9 @@ class WebSocketTransport(RunnerTransport):
                 get_logger().debug(f"[WS transport] Connection closed detail: {exc}")
                 break
 
-            try:
-                event = BaseEvent.model_validate_json(raw)
-            except Exception:
+            # The platform relay wraps every frame in a RelayMessage envelope.
+            event = parse_relay_frame(raw)
+            if event is None:
                 get_logger().warning(f"[WS transport] Could not parse event (len={len(raw)})")
                 get_logger().debug(f"[WS transport] Unparseable event: {raw!r}")
                 continue

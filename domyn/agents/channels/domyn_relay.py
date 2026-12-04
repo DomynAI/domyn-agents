@@ -49,7 +49,7 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 from domyn.agents.channels.cursor_store import InMemoryCursorStore
-from domyn.agents.core import BaseEvent, ExecutionEventType, RelayMessage
+from domyn.agents.core import BaseEvent, ExecutionEventType, parse_relay_frame
 from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.integrations.utils import SeenWindow, resume_headers
 from domyn.agents.interfaces import CursorStore
@@ -75,22 +75,6 @@ def _backoff(attempt: int) -> float:
     """Full-jitter exponential backoff: uniform(0, min(cap, base * 2^attempt))."""
     cap = min(_RECONNECT_CAP_S, _RECONNECT_BASE_S * (2**attempt))
     return float(cap * random.random())
-
-
-def _parse_frame(raw: str | bytes) -> BaseEvent | None:
-    """Parse a relay wire frame into a BaseEvent.
-
-    Tries the ``RelayMessage`` envelope first (production relay), then raw
-    ``BaseEvent`` JSON (dev / test).  Returns ``None`` on failure.
-    """
-    try:
-        return RelayMessage.model_validate_json(raw).payload
-    except Exception:
-        pass
-    try:
-        return BaseEvent.model_validate_json(raw)
-    except Exception:
-        return None
 
 
 class DomynRelayChannel:
@@ -204,7 +188,7 @@ class DomynRelayChannel:
                     drain_task = asyncio.create_task(self._drain_loop(ws), name="relay-ws-drain")
                     try:
                         async for raw in ws:
-                            event = _parse_frame(raw)
+                            event = parse_relay_frame(raw)
                             if event is None:
                                 logger.debug(
                                     "DomynRelayChannel: dropping unparseable frame %.200s",

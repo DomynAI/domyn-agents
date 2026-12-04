@@ -89,7 +89,7 @@ If the caller's turn is cancelled, both transports signal the remote runner to s
 
 ### `websocket`
 
-Connects to the relay over WebSocket. The connection is opened for each step of the remote turn and closed after it, so no socket stays open between turns. On each connection, the transport also sends the conversation id and the last event it received, and drops any event it has already seen or that belongs to another turn.
+Connects to the relay over WebSocket. The connection is opened for each step of the remote turn and closed after it, so no socket stays open between turns. On each connection, the transport also sends the conversation id and the last event it received, and drops any event it has already seen or that belongs to another turn. A message from the relay is read either as a JSON envelope with the event under `payload`, as the Domyn platform relay sends it, or as the bare event.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
