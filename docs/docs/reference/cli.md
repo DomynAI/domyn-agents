@@ -118,7 +118,7 @@ Runs the setup wizard: provider, model and API key, standing instructions, built
 |---|---|
 | `--show` | Prints the active configuration and exits. |
 | `--project` | Sets up a [project](../cli/configuration.md#projects) instead of the default configuration, creating it if it does not exist. |
-| `--import` | Creates a new project from a folder made by `domyn export`, named after the folder unless `--project` gives a name. The wizard shows each exported setting and asks whether to keep it; when you do not keep the skills, it also offers the built-in skills the export does not include, unticked. It warns when the export was made by another version of domyn-agents, or does not say which. Cannot be combined with `--show`. |
+| `--import` | Creates a new project from a folder made by `domyn export`, named after the folder unless `--project` gives a name. The wizard shows each exported setting and asks whether to keep it; when you do not keep the skills, it also offers the built-in skills the export does not include, unticked. When the export runs code of its own (a tool's or hook's Python, a browser program it names), it lists the files and asks whether to import them, import the rest without them, or stop; what was left out is listed. It warns when the export was made by another version of domyn-agents, or does not say which. Cannot be combined with `--show`. |
 
 ## `domyn init`
 

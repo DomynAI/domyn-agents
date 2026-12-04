@@ -28,11 +28,19 @@ skill whose ``external_files`` lead out of it (`external_files_outside`), is
 refused before anything is copied: it would have this machine read, run or write
 what the export's author chose.
 
-**Code is not imported.** The export's ``tools`` and ``hooks`` entries that run a file
-of their own are not kept by the wizard, which writes the project's ``config.yaml``
-from its own questions, so their ``code/`` is not copied either, and the import names
-them (`ProjectImport.code_left_out`). A project that needs them gets them by a hand
-edit; a project imported is used by name, and trusted as it is (`select_project`).
+**Code is imported only on a yes.** A project imported is used by name, and trusted
+as it is (`select_project`): the code of its ``tools`` and ``hooks`` would run every
+time its agent starts, and a browser program it names (``browser.executable_path``,
+``browser.binary``) at every first browser call, never asked about again. So the
+import is where it is asked about, once: ``code/`` is copied with the rest, and before
+the wizard `domyn setup` lists every file the project would run (`ProjectImport.code`,
+from `export.executed_references`, as the project's own copies, so what is checked is
+what runs), warns that they run and must be checked, and asks. On a no, or with no
+terminal to ask on, the import is aborted and the project removed. A third answer
+imports the rest (`ProjectImport.drop_code`): every tool and hook that runs code is
+left out, with a tool a hook of that kind was shaping, and a browser program key, so
+the browser uses its default; the copies under ``code/`` nothing names any more are
+deleted.
 
 **The memory setting is imported, the memories are not.** An export keeps each
 agent's ``memory_manager``, its file named ``${DOMYN_PROJECT_DIR}/…`` or as the global
@@ -48,14 +56,15 @@ links and the files a domyn home keeps for its owner alone (`is_private`) are no
 nor the session's working state at the top (`StateFolders`).
 """
 
+import contextlib
 import functools
 import shutil
 import tempfile
-from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
+from pydantic import BaseModel, Field
 
 from domyn.agents.core.links import is_link
 from domyn.agents.interfaces.cli.config import (
@@ -66,34 +75,89 @@ from domyn.agents.interfaces.cli.export import (
     CODE_DIR,
     INFO_FILENAME,
     INFO_VERSION_KEY,
+    CodeReference,
     PrivatePlaces,
+    executed_references,
     external_files_outside,
     installed_version,
     is_private,
     paths_outside_project,
 )
-from domyn.agents.tools.builtin.session import StateFolders
+from domyn.agents.tools.builtin.session import PROJECT_DIR_VAR, StateFolders
 
 
 class ProjectImportError(Exception):
     """The export cannot be imported; nothing was written."""
 
 
-@dataclass
-class ProjectImport:
+class ProjectImport(BaseModel):
     source: Path
     """The export's folder, resolved."""
     config: dict[str, Any]
     """Its configuration, as exported: its paths name the project's files with
     ``${DOMYN_PROJECT_DIR}``, which the copy keeps true."""
-    copied: list[str] = field(default_factory=list)
+    copied: list[str] = Field(default_factory=list)
     """The top-level entries copied, by name, the same in the project as in the export."""
-    code_left_out: list[str] = field(default_factory=list)
-    """The export's ``tools`` and ``hooks`` entries that run code of their own, as
-    ``tool <name>`` / ``hook <name>``: not imported (`_copy_plan`)."""
-    info: dict[str, str] = field(default_factory=dict)
+    code: list[str] = Field(default_factory=list)
+    """What in the export's configuration runs code of its own (`executed_references`),
+    as ``tool 'name' code`` or ``tool bundle 'name' browser.binary``: the import goes
+    on only when the user accepts it."""
+    info: dict[str, str] = Field(default_factory=dict)
     """What the export's ``.info`` records (`export.export_info`), every value
     as text; empty when it has none (an export older than the file, or edited)."""
+
+    def drop_code(self, project: Path) -> list[str]:
+        """Leave out of the project everything that runs code of its own, and return
+        what was left out, one line each.
+
+        A top-level hook that runs a file goes, and so does its name from every agent;
+        a tool that runs a file goes, and so does one with a hook that does (written in
+        its ``hooks`` or named there), since that hook shapes its calls, its results or
+        whether it is approved, and the tool without it is not the tool the export
+        describes; its name goes from every agent. A browser ``executable_path`` or
+        ``binary`` goes, so the browser tools use their default program. The config in
+        ``project`` is written again, and the copies under ``code/`` that a dropped
+        entry named are deleted: nothing names them any more."""
+        config = self.config
+        refs = executed_references(config)
+        hooks = config.get("hooks") or []
+        code_hooks = {int(ref.keys[1]) for ref in refs if ref.keys[0] == "hooks"}
+        dropped_hooks = {_name_of(hooks[i]) for i in code_hooks}
+        if "hooks" in config:
+            config["hooks"] = [h for i, h in enumerate(hooks) if i not in code_hooks]
+
+        said: list[str] = []
+        dropped_tools: set[str] = set()
+        kept_tools: list[Any] = []
+        for i, entry in enumerate(config.get("tools") or []):
+            reason = _why_tool_runs_code(i, entry, refs, dropped_hooks)
+            if reason is None:
+                kept_tools.append(entry)
+            else:
+                dropped_tools.add(_name_of(entry))
+                said.append(f"tool {_name_of(entry)!r}{reason}")
+        if "tools" in config:
+            config["tools"] = kept_tools
+        said.extend(f"hook {name!r}" for name in sorted(dropped_hooks))
+
+        for ref in refs:
+            if ref.keys[0] == "tool_bundles":
+                _, bundle, _, key = ref.keys
+                del config["tool_bundles"][bundle]["browser"][key]
+                said.append(f"{ref.where} (the browser tools use their default)")
+
+        for agent in config.get("agents") or []:
+            if not isinstance(agent, dict):
+                continue
+            for key, dropped in (("tools", dropped_tools), ("hooks", dropped_hooks)):
+                if isinstance(agent.get(key), list):
+                    agent[key] = [x for x in agent[key] if _name_of(x) not in dropped]
+        (project / CONFIG_FILENAME).write_text(
+            yaml.safe_dump(config, sort_keys=False), encoding="utf-8"
+        )
+        _delete_code_copies(project, [ref.written for ref in refs])
+        self.code = []
+        return said
 
     @property
     def exported_with(self) -> str | None:
@@ -118,6 +182,54 @@ class ProjectImport:
                 "version wrote them, and may not match what this one expects."
             )
         return None
+
+
+def _name_of(entry: Any) -> str:
+    """A tool or hook as an agent or a tool names it: the name, or the entry's own."""
+    return str(entry.get("name")) if isinstance(entry, dict) else str(entry)
+
+
+def _why_tool_runs_code(
+    index: int, entry: Any, refs: list[CodeReference], dropped_hooks: set[str]
+) -> str | None:
+    """Why the tool at ``index`` runs code, as the end of a line, or ``None``."""
+    for ref in refs:
+        if ref.keys[:2] != ("tools", index):
+            continue
+        if ref.keys[2] == "hooks":
+            hook = entry["hooks"][ref.keys[3]]
+            return f", whose hook {_name_of(hook)!r} runs code"
+        return ""
+    hooks = entry.get("hooks") if isinstance(entry, dict) else None
+    for hook in hooks if isinstance(hooks, list) else []:
+        if isinstance(hook, str) and hook in dropped_hooks:
+            return f", whose hook {hook!r} runs code"
+    return None
+
+
+def _delete_code_copies(project: Path, written: list[Any]) -> None:
+    """Delete the files under the project's ``code/`` that ``written`` names, as
+    ``${DOMYN_PROJECT_DIR}/code/…``, and the folder when it is left empty. Anything
+    else is left where it is: a file in a skill's folder belongs to the skill."""
+    folder = project / CODE_DIR
+    if is_link(folder) or not folder.is_dir():
+        return
+    prefix = f"${{{PROJECT_DIR_VAR}}}/"
+    for value in written:
+        if not isinstance(value, str) or not value.startswith(prefix):
+            continue
+        relative = PurePosixPath(value.removeprefix(prefix))
+        if (
+            relative.parts[:1] != (CODE_DIR,)
+            or ".." in relative.parts
+            or "$" in value[len(prefix) :]
+        ):
+            continue
+        path = project.joinpath(*relative.parts)
+        if not is_link(path) and path.is_file():
+            path.unlink()
+    with contextlib.suppress(OSError):
+        folder.rmdir()  # only when empty
 
 
 def import_project(source: Path, project: Path) -> ProjectImport:
@@ -177,12 +289,7 @@ def import_project(source: Path, project: Path) -> ProjectImport:
         config=raw,
         info=_read_info(source),
         copied=[origin.name for origin in plan],
-        code_left_out=[
-            f"{section[:-1]} {entry.get('name')}"
-            for section in ("tools", "hooks")
-            for entry in raw.get(section) or []
-            if isinstance(entry, dict) and entry.get("path")
-        ],
+        code=[ref.where for ref in executed_references(raw)],
     )
 
 
@@ -220,15 +327,14 @@ def _copy_plan(source: Path, places: PrivatePlaces) -> list[Path]:
     """The export's top-level entries to copy, each to the same name in the project."""
     plan: list[Path] = []
     for child in sorted(source.iterdir()):
-        # `code/` is what the export's tools and hooks run, and setup writes neither
-        # back: copied, it would be code nothing names, waiting for a hand edit to run.
+        # `code/` is copied: what the export's tools and hooks run is asked about, in
+        # the project, before the wizard, and the import aborted on a no.
         # The manifest describes the export, not the project made from it. The
         # session's working state is no export's (`domyn export` writes none): one
         # put there by hand, or a project folder imported as an export, would bring
         # in another session's environments and logs.
         if child.name in (
             CONFIG_FILENAME,
-            CODE_DIR,
             INFO_FILENAME,
             *StateFolders,
         ) or _left_behind(child, places):
