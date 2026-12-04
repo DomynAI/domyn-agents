@@ -30,11 +30,12 @@ what the export's author chose.
 
 **Code is imported only on a yes.** A project imported is used by name, and trusted
 as it is (`select_project`): the code of its ``tools`` and ``hooks`` would run every
-time its agent starts, never asked about again. So the import is where it is asked
-about, once: ``code/`` is copied with the rest, and before the wizard `domyn setup`
-lists every file the project would run (`ProjectImport.code`, from
-`export.code_references`, as the project's own copies, so what is checked is what
-runs), warns that they run and must be checked, and asks. On a no, or with no
+time its agent starts, and a browser program it names (``browser.executable_path``,
+``browser.binary``) at every first browser call, never asked about again. So the
+import is where it is asked about, once: ``code/`` is copied with the rest, and before
+the wizard `domyn setup` lists every file the project would run (`ProjectImport.code`,
+from `export.executed_references`, as the project's own copies, so what is checked is
+what runs), warns that they run and must be checked, and asks. On a no, or with no
 terminal to ask on, the import is aborted and the project removed.
 
 **The memory setting is imported, the memories are not.** An export keeps each
@@ -69,7 +70,7 @@ from domyn.agents.interfaces.cli.export import (
     INFO_FILENAME,
     INFO_VERSION_KEY,
     PrivatePlaces,
-    code_references,
+    executed_references,
     external_files_outside,
     installed_version,
     is_private,
@@ -91,8 +92,9 @@ class ProjectImport(BaseModel):
     copied: list[str] = Field(default_factory=list)
     """The top-level entries copied, by name, the same in the project as in the export."""
     code: list[str] = Field(default_factory=list)
-    """What in the export's configuration runs code of its own (`code_references`),
-    as ``tool 'name' code``: the import goes on only when the user accepts it."""
+    """What in the export's configuration runs code of its own (`executed_references`),
+    as ``tool 'name' code`` or ``tool bundle 'name' browser.binary``: the import goes
+    on only when the user accepts it."""
     info: dict[str, str] = Field(default_factory=dict)
     """What the export's ``.info`` records (`export.export_info`), every value
     as text; empty when it has none (an export older than the file, or edited)."""
@@ -179,7 +181,7 @@ def import_project(source: Path, project: Path) -> ProjectImport:
         config=raw,
         info=_read_info(source),
         copied=[origin.name for origin in plan],
-        code=[ref.where for ref in code_references(raw)],
+        code=[ref.where for ref in executed_references(raw)],
     )
 
 

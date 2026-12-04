@@ -87,6 +87,7 @@ import sys
 import tempfile
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -1034,8 +1035,17 @@ def _copy_into(
     shutil.copy2(source, target, follow_symlinks=False)
 
 
+class CodeKind(StrEnum):
+    """What runs a file a config names, and so when it runs."""
+
+    PYTHON = "python"
+    """A Python file the loader runs when the agent is built (`code_references`)."""
+    PROGRAM = "program"
+    """A program a built-in tool starts, at its first call (`program_references`)."""
+
+
 class CodeReference(BaseModel):
-    """One place in a config that names a Python file the loader runs."""
+    """One place in a config that names a file this machine runs."""
 
     where: str
     """What names it, for a message: ``tool 'search' code``, ``tool 'search' func.path``."""
@@ -1044,6 +1054,7 @@ class CodeReference(BaseModel):
     keys: tuple[str | int, ...]
     """Where it is in the config, key by key (``("tools", 1, "func", "path")``), so
     the path can be rewritten in place (`set_in`)."""
+    kind: CodeKind = CodeKind.PYTHON
 
     def set_in(self, config: dict[str, Any], value: Any) -> None:
         """Write ``value`` where this reference is, in ``config``."""
@@ -1059,8 +1070,9 @@ def code_references(config: dict[str, Any]) -> list[CodeReference]:
     (`FunctionTool.from_config`), a hook's ``path`` (`HookFactory.from_config`), and
     a hook written whole in a tool's own ``hooks``.
 
-    The one list that the export, the code review of a project given by path, and the
-    import ask about: a key one of them missed would be code that runs unseen.
+    The Python the export copies into ``code/``; with `program_references`, what the
+    code review of a project given by path and the import ask about
+    (`executed_references`): a key one of them missed would be code that runs unseen.
     """
     found: list[CodeReference] = []
 
@@ -1090,6 +1102,50 @@ def code_references(config: dict[str, Any]) -> list[CodeReference]:
     return found
 
 
+def program_references(config: dict[str, Any]) -> list[CodeReference]:
+    """Every program ``config`` names for a built-in tool to start: a tool bundle's
+    browser ``executable_path``, and its ``binary`` when it is a path (`names_a_path`)
+    rather than a name looked up on ``PATH``.
+
+    The browser tools put them at the start of the command they run, at their first
+    call and with no approval asked, on this machine unless a container runs the
+    tools: code as much as a tool's ``path``. Never copied by an export (one outside
+    the project refuses it, `paths_outside_project`), so one inside it was written
+    there by hand."""
+    found: list[CodeReference] = []
+    for i, bundle in enumerate(config.get("tool_bundles") or []):
+        browser = bundle.get("browser") if isinstance(bundle, dict) else None
+        if not isinstance(browser, dict):
+            continue
+        for key in ("executable_path", "binary"):
+            written = browser.get(key)
+            if not written or (key == "binary" and not names_a_path(written)):
+                continue
+            found.append(
+                CodeReference(
+                    where=f"tool bundle {bundle.get('name')!r} browser.{key}",
+                    written=written,
+                    keys=("tool_bundles", i, "browser", key),
+                    kind=CodeKind.PROGRAM,
+                )
+            )
+    return found
+
+
+def names_a_path(binary: Any) -> bool:
+    """Whether a browser ``binary`` is a path rather than a program looked up on
+    ``PATH``: it has a separator, either one, or starts with ``~``."""
+    return isinstance(binary, str) and ("/" in binary or "\\" in binary or binary.startswith("~"))
+
+
+def executed_references(config: dict[str, Any]) -> list[CodeReference]:
+    """Every file ``config`` has this machine run: the Python the loader runs
+    (`code_references`) and the programs the built-in tools start
+    (`program_references`). What the import and the review of a project given by path
+    list and ask about."""
+    return code_references(config) + program_references(config)
+
+
 def config_paths(config: dict[str, Any]) -> list[tuple[str, Any]]:
     """Every value in ``config`` that names a file or folder, with where it is.
 
@@ -1098,7 +1154,7 @@ def config_paths(config: dict[str, Any]) -> list[tuple[str, Any]]:
     roots and browser, an OAuth provider's token store, a memory file, written or only read,
     other than the global memory (`is_global_memory`: the user's own, wherever the
     project runs). A browser
-    ``binary`` without a ``/`` is a program looked up on ``PATH``, not a path.
+    ``binary`` that is not a path (`names_a_path`) is a program looked up on ``PATH``.
     """
     found: list[tuple[str, Any]] = []
     for agent in config.get("agents") or []:
@@ -1129,15 +1185,7 @@ def config_paths(config: dict[str, Any]) -> list[tuple[str, Any]]:
         extra_roots = bundle.get("extra_roots")
         for root in extra_roots if isinstance(extra_roots, list) else []:
             found.append((f"tool bundle {name!r} extra_roots", root))
-        browser = bundle.get("browser")
-        if isinstance(browser, dict):
-            if browser.get("executable_path"):
-                found.append(
-                    (f"tool bundle {name!r} browser.executable_path", browser["executable_path"])
-                )
-            binary = browser.get("binary")
-            if isinstance(binary, str) and ("/" in binary or binary.startswith("~")):
-                found.append((f"tool bundle {name!r} browser.binary", binary))
+    found.extend((ref.where, ref.written) for ref in program_references(config))
     for oauth in config.get("oauth_providers") or []:
         if isinstance(oauth, dict) and oauth.get("storage_dir"):
             found.append(

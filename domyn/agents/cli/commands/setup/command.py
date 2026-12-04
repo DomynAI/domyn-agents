@@ -89,13 +89,13 @@ def _accept_code(imported: ProjectImport, folder: Path, theme: Theme) -> bool:
     name, and trusted as it is (`select_project`). The files listed are the project's
     copies, so what is checked is what runs. Their content is never shown: the user
     reads the files themselves."""
-    files = "".join(f"    {path}\n" for path in code_files(imported.config))
+    files = "".join(f"    {file.path}\n" for file in code_files(imported.config))
     console.print(
-        f"  The export runs Python code of its own ({', '.join(imported.code)}), from "
-        f"these files, now in the new project:\n{files}"
+        f"  The export runs code of its own ({', '.join(imported.code)}), from these "
+        f"files, now in the new project:\n{files}"
         "  Imported, they run with everything you can do on this machine, every time the "
-        "project's agent starts, without being asked about again. Check them carefully "
-        "before you accept.",
+        "project's agent starts or opens a browser, without being asked about again. "
+        "Check them carefully before you accept.",
         style=theme.style("warning"),
         highlight=False,
         markup=False,

@@ -15,8 +15,8 @@ from domyn.agents.interfaces.cli.config import (
     read_raw_config,
     use_project,
 )
-from domyn.agents.interfaces.cli.export import import_warnings
-from domyn.agents.interfaces.cli.project_trust import code_files, project_problems
+from domyn.agents.interfaces.cli.export import CodeKind, import_warnings
+from domyn.agents.interfaces.cli.project_trust import CodeFile, code_files, project_problems
 from domyn.agents.interfaces.cli.prompt import interactive_terminal
 from domyn.agents.interfaces.cli.select import select
 
@@ -131,23 +131,30 @@ def _review(folder: Path, console: Console, theme: Theme, *, runs_code: bool) ->
             console,
             theme,
             "warning",
-            f"The project {folder.as_posix()} runs code of its own when the agent starts, before any "
-            "approval is asked: Python with everything you can do on this machine.",
+            f"The project {folder.as_posix()} runs code of its own, before any approval is "
+            "asked: Python when the agent starts, a browser program at the first browser "
+            "call, each with everything you can do on this machine.",
         )
-        for path in code:
-            lines = (
-                [f"    {w}" for w in import_warnings(path, path.name)]
-                or ["    imports nothing beyond Python and domyn"]
-                if path.is_file()
-                else ["    does not exist"]
-            )
-            _say(console, theme, "meta", f"  {path.as_posix()}\n" + "\n".join(lines))
+        for file in code:
+            _say(console, theme, "meta", f"  {file.path.as_posix()}\n" + "\n".join(_about(file)))
         _confirm(
             console,
             theme,
             "Run this code?",
             "Not run: read the files above, then run the project from a terminal to confirm them.",
         )
+
+
+def _about(file: CodeFile) -> list[str]:
+    """What the review says under a file: what a Python file imports, what starts a
+    program, or that it is missing."""
+    if not file.path.is_file():
+        return ["    does not exist"]
+    if file.kind is CodeKind.PROGRAM:
+        return ["    a program the browser tools start, at their first call"]
+    return [f"    {w}" for w in import_warnings(file.path, file.path.name)] or [
+        "    imports nothing beyond Python and domyn"
+    ]
 
 
 def _confirm(console: Console, theme: Theme, question: str, refusal: str) -> None:

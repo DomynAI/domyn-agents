@@ -669,6 +669,36 @@ class TestTheCommand:
         # Nothing of the project is left.
         assert not project.exists()
 
+    @pytest.mark.parametrize("key", ["executable_path", "binary"])
+    def test_a_browser_program_it_ships_is_asked_about_too(
+        self,
+        exported: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        answers: list[str],
+        key: str,
+    ) -> None:
+        # Not Python, but the browser tools start it at their first call, unasked.
+        (exported / "code").mkdir(exist_ok=True)
+        (exported / "code" / "browser.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        config = yaml.safe_load((exported / cfg.CONFIG_FILENAME).read_text(encoding="utf-8"))
+        config["tool_bundles"] = [{"name": "b", "browser": {key: f"{P}/code/browser.sh"}}]
+        (exported / cfg.CONFIG_FILENAME).write_text(yaml.safe_dump(config), encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(setup_command, "interactive_terminal", lambda: True)
+        monkeypatch.setattr(setup_command, "run_setup", lambda *a, **k: None)
+        answers.append("n")
+
+        result = CliRunner().invoke(app, ["setup", "--import", str(exported)])
+
+        assert result.exit_code == 1, result.output
+        project = cfg.project_dir(exported.name)
+        unwrapped = "".join(result.output.split())
+        assert f"toolbundle'b'browser.{key}" in unwrapped
+        assert str(project.resolve() / "code" / "browser.sh") in unwrapped
+        assert "Importthiscode?" in unwrapped
+        assert not project.exists()
+
     def test_accepted_the_export_s_code_is_imported_whole(
         self, exported: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str]
     ) -> None:
