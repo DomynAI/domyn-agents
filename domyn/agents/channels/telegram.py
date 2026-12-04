@@ -609,9 +609,9 @@ async def _message_to_parts(bot: "telegram.Bot", message: "telegram.Message") ->
                 parts.append(Part(file=File(file_id=file_id, type=file_type)))
         except Exception as exc:
             logger.warning(
-                "TelegramChannel: failed to resolve file_id=%s: %s", file_id, type(exc).__name__
+                f"TelegramChannel: failed to resolve file_id={file_id}: {type(exc).__name__}"
             )
-            logger.debug("TelegramChannel: file resolution failure detail: %s", exc, exc_info=True)
+            logger.debug(f"TelegramChannel: file resolution failure detail: {exc}", exc_info=True)
 
     if caption:
         parts.append(Part(text=caption))

@@ -20,7 +20,7 @@ import httpx
 from domyn.agents.audio import Transcriber, TranscriptionError, resolve_transcriber
 from domyn.agents.core import FileType, Part
 from domyn.agents.core.user_agent import http_client
-from domyn.agents.logger import get_logger
+from domyn.agents.logger import get_logger, url_origin
 
 # Larger than any voice note (Telegram caps bot downloads at 20 MB, WhatsApp
 # audio at 16 MB), small enough that a stray attachment cannot fill memory.
@@ -43,12 +43,16 @@ def as_transcriber(value: Transcriber | Mapping[str, Any] | None) -> Transcriber
 
 
 async def download(url: str, headers: Mapping[str, str] | None = None) -> bytes:
-    """The bytes at ``url``, refusing anything over ``MAX_AUDIO_BYTES``."""
+    """The bytes at ``url``, refusing anything over ``MAX_AUDIO_BYTES``.
+
+    A failed status names the URL's origin only: httpx's own message has the whole
+    URL, and Telegram's carries the bot token."""
     async with (
         http_client(timeout=60.0, follow_redirects=True) as client,
         client.stream("GET", url, headers=dict(headers or {})) as response,
     ):
-        response.raise_for_status()
+        if response.is_error:
+            raise TranscriptionError(f"{url_origin(url)} answered {response.status_code}")
         chunks: list[bytes] = []
         size = 0
         async for chunk in response.aiter_bytes():

@@ -135,7 +135,7 @@ It ends with "Done.", "Stopped." or "Waiting for your approval.", and goes on in
 
 **When a turn fails** (the model times out, the provider refuses the request), the chat is told once, so nobody waits for an answer that will not come.
 
-The bot's token is part of every address Telegram's API is called at. The channel replaces it with `<token>` in the log lines of `httpx` and of the Telegram library.
+The bot's token is part of every address Telegram's API is called at. The channel replaces it with `<token>` in the log lines of `httpx` and of the Telegram library. A file sent to the bot reaches the agent as Telegram's `file_id`, never as its download address, which holds the token: a host that needs the file's bytes asks Telegram for them with `getFile`.
 
 ### Slack
 

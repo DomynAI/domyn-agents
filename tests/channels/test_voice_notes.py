@@ -5,6 +5,7 @@ longer has (`uri`, renamed `file_id`) and so never reached the agent at all.
 """
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -248,6 +249,28 @@ class TestTelegram:
         )
 
         assert result[1].text == _voice.FAILED
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_a_failed_download_logs_no_token(self, caplog: pytest.LogCaptureFixture):
+        from domyn.agents.channels.telegram import _file_url
+
+        respx.get(TG_FILE_URL).mock(return_value=httpx.Response(404))
+
+        async def get_file(file_id: str) -> Any:
+            return SimpleNamespace(file_path=TG_FILE_URL)
+
+        bot = SimpleNamespace(get_file=get_file)
+        parts = [Part(file=File(file_id="v1", type=FileType.AUDIO))]
+
+        with caplog.at_level(logging.DEBUG):
+            result = await transcribe_voice(
+                parts, FakeTranscriber(), resolve_url=lambda fid: _file_url(bot, fid)
+            )
+
+        assert result[1].text == _voice.FAILED
+        assert "answered 404" in caplog.text
+        assert TOKEN not in caplog.text
 
 
 class TestWhatsApp:
