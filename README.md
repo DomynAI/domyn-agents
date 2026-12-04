@@ -6,7 +6,7 @@
   <img src="docs/static/img/logo.svg" alt="Domyn" height="60">
 </picture>
 
-Build AI agents in Python or YAML, run them on any model, and work with them from the terminal.
+The agent harness that gets real work done on your computer, fast, safely and under your control.
 
 [![CI](https://github.com/domynai/domyn-agents/actions/workflows/ci.yml/badge.svg)](https://github.com/domynai/domyn-agents/actions/workflows/ci.yml)
 [![Coverage](https://github.com/domynai/domyn-agents/raw/coverage-badge/coverage-badge.svg)](https://github.com/domynai/domyn-agents/actions/workflows/ci.yml)
@@ -21,9 +21,9 @@ Build AI agents in Python or YAML, run them on any model, and work with them fro
 
 ---
 
-Domyn Agents is a powerful and extensible agent harness. It works with any model, from Domyn's, to other OSS models running in vLLM, or closed model providers. Domyn Agents is provided with an extensive cli for setup and configuration.
+Domyn Agents turns any AI model into an assistant that works for you. It is great for coding, research and automation, and for complex tasks with many steps. Getting started takes one command and a minute of setup, and it works with any model, from Domyn's own to open models and hosted APIs. Performance is top level: fast, accurate and dependable on real work, and it keeps costs low by using your model efficiently, even on long tasks.
 
-Domyn Agents also allows to build your own agents. Define them with the Python library or a YAML config, give them tools, let them hand work to each other, and require a person's approval for any tool that should not run unsupervised. `domyn run` runs the agents you build too.
+What sets it apart is that you stay in control. It is secure by design: it asks for your approval before it changes a file or runs a command, and what it runs is kept inside a container by default, away from your passwords, keys and personal files. It is enterprise grade and production ready, from your laptop to your company.
 
 <br>
 
@@ -75,7 +75,7 @@ The first time, a setup wizard asks for a provider, a model and an API key, and 
 
 Conversations are saved, and `domyn run --resume` picks one up where you left it. Type `/help` in a session to see its commands. See [Interactive sessions](docs/docs/cli/sessions.md).
 
-To build your own agents, in Python or in YAML, see the [documentation](https://domynai.github.io/domyn-agents/) or the [examples](examples/README.md).
+Domyn Agents is not only a CLI tool: it is a full-fledged framework. Build your own agents in Python or YAML, with your tools, sub-agents and approval rules, then run them with the same `domyn run` or embed them in your own application. See the [documentation](https://domynai.github.io/domyn-agents/) or the [examples](examples/README.md).
 
 ## Features
 
@@ -91,6 +91,7 @@ To build your own agents, in Python or in YAML, see the [documentation](https://
 - **[Persistent memory](docs/docs/guides/conversations-and-memory.md)**: agents remember facts across conversations, in a markdown file you can edit.
 - **[Vision](docs/docs/cli/tools-and-approvals.md)**: with a model that supports vision, the agent can read images from the workspace or attached to a message.
 - **[Decision models](docs/docs/guides/decision-models.md)**: a small model answers typed questions with probabilities, for example to pick skills or judge approvals. Off unless configured.
+- **[A full framework](docs/docs/guides/tools.md)**: a Python library you can import into your own application. Agents, tools, hooks and memory managers are classes you can use and subclass, and a subclass registers itself so a YAML config can name it.
 
 ## Documentation
 
