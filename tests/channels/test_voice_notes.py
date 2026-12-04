@@ -233,6 +233,22 @@ class TestTelegram:
 
         assert received[0][1].content[1].text == _voice.FAILED
 
+    @pytest.mark.asyncio
+    async def test_a_failed_get_file_at_download_is_a_failed_transcription(self):
+        from domyn.agents.channels.telegram import _file_url
+
+        async def get_file(file_id: str) -> Any:
+            raise httpx.ConnectError("unreachable")
+
+        bot = SimpleNamespace(get_file=get_file)
+        parts = [Part(file=File(file_id="v1", type=FileType.AUDIO))]
+
+        result = await transcribe_voice(
+            parts, FakeTranscriber(), resolve_url=lambda fid: _file_url(bot, fid)
+        )
+
+        assert result[1].text == _voice.FAILED
+
 
 class TestWhatsApp:
     @pytest.mark.asyncio
