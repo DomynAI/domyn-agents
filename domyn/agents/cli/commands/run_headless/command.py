@@ -131,8 +131,10 @@ START_FOLDER_NOTE = (
 
 DEFAULT_MAX_ITERATIONS = 1000
 DEFAULT_COMPACTION_MAX_TOKENS = 128_000
-"""The most a request reaches before it is compacted, unless ``--compaction-max-tokens``
-says otherwise: a model with a larger window compacts here all the same."""
+"""The size the model is asked to keep its context under, unless ``--compaction-max-tokens``
+says otherwise, however large the window: under the `agentic` strategy the cap is the usage
+line's, and the automatic compaction waits until a request would not fit the window
+(``CompactionStrategy.caps_threshold``)."""
 DEFAULT_COMPACTION_PRUNE_TARGET = 0.8
 """The share of the compaction threshold that dropping old tool outputs alone has to bring a
 request under, unless ``--compaction-prune-target`` says otherwise; above it, the older
@@ -369,8 +371,9 @@ def run_headless_command(
         "--compaction-max-tokens",
         min=1,
         help=(
-            "Compact once a request passes this many tokens, even when the window "
-            f"holds more (default: {DEFAULT_COMPACTION_MAX_TOKENS})"
+            "The context the model is asked to keep under, with compact_context, even "
+            "when the window holds more; it is compacted automatically only when a "
+            f"request would not fit the window (default: {DEFAULT_COMPACTION_MAX_TOKENS})"
         ),
     ),
     compaction_prune_target: float = typer.Option(

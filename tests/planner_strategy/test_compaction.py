@@ -38,6 +38,7 @@ from domyn.agents.planner_strategy.context_management.compaction import (
     CONTEXT_USAGE_METADATA_KEY,
     DEFAULT_RESERVE_TOKENS,
     SUMMARY_MARKER,
+    AgenticCompaction,
     Budget,
     CompactionConfig,
     CompactionOutcome,
@@ -600,6 +601,46 @@ class TestTheThresholdCap:
         compactor = build_compactor(CompactionConfig(max_context_tokens=128_000))
         assert compactor.policy.max_context_tokens == 128_000
         assert build_compactor(CompactionConfig()).policy.max_context_tokens is None
+
+
+class TestTheCapUnderAgenticCompaction:
+    """Under `agentic` the cap is what the model is asked to keep the context under: the
+    automatic compaction, which chooses nothing, waits until a request would not fit
+    the window."""
+
+    _agent = staticmethod(TestTheThresholdFloor._agent)
+
+    @staticmethod
+    def _agentic(cap: int) -> Compactor:
+        return Compactor(
+            strategy=AgenticCompaction(), policy=CompactionPolicy(max_context_tokens=cap)
+        )
+
+    def test_the_threshold_is_what_the_window_holds(self) -> None:
+        plan = self._agentic(128_000).assess(
+            [_msg("user", "hi")], self._agent(1_048_576, max_tokens=32_000)
+        )
+        assert plan.threshold_tokens == 1_048_576 - 32_000
+        assert plan.budget is not None
+        assert plan.budget.target_tokens == 128_000
+
+    def test_a_request_over_the_cap_is_not_compacted(self) -> None:
+        messages = _conversation(30)
+        agent = self._agent(1_048_576, max_tokens=1_000)
+
+        assert self._agentic(10_000).assess(messages, agent).needed is False
+
+    def test_a_request_the_window_cannot_hold_is(self) -> None:
+        messages = _conversation(30)
+        agent = self._agent(20_000, max_tokens=1_000)
+
+        assert self._agentic(10_000).assess(messages, agent).needed is True
+
+    def test_the_threshold_shown_is_the_one_checked(self) -> None:
+        usage = self._agentic(128_000).usage_metadata(
+            [_msg("user", "hi")], None, self._agent(1_048_576, max_tokens=32_000)
+        )
+        assert usage[CONTEXT_USAGE_METADATA_KEY]["threshold_tokens"] == 1_048_576 - 32_000
 
 
 class TestDoNotTrustTheWindowValue:

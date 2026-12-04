@@ -1,17 +1,20 @@
-"""The model chooses what to summarize: ``compact_context`` and ``AgenticCompaction``.
+"""The model chooses what to compact: ``compact_context`` and ``AgenticCompaction``.
 
-The model names a stretch by the numbers of its first and last message; the stretch
-is widened to whole tool calls and to the summaries beside it, summarized by the
-strategy's summarizer, the reasoning included, and recorded by event id, so every
-later rendering puts the summary back whatever the conversation has become.
+The model names the calls to compact by number: every response that called tools has
+one, shown on each of its results, and it never changes. Their outputs are pruned, or
+everything from the first call to the results of the last is summarized, with the
+summaries beside it, the reasoning included; either is recorded by event id, so every
+later rendering puts it back whatever the conversation has become.
 """
 
 # No `from __future__ import annotations`: builds real agents.
 import json
+import re
+from itertools import pairwise
 from typing import Any, ClassVar
 
 import pytest
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from domyn.agents.agents import Agent
 from domyn.agents.core import BaseEvent, ExecutionEventType, Part
@@ -26,10 +29,14 @@ from domyn.agents.planner_strategy import PlannerStrategyFactory
 from domyn.agents.planner_strategy.context_management.agentic import (
     COMPACT_CONTEXT,
     CompactionRefusedError,
+    call_numbers,
+    choose_calls,
     compact_context,
     describe_message,
+    numbered_responses,
     offered_compaction_tools,
     select_span,
+    with_call_numbers,
     with_usage_notice,
 )
 from domyn.agents.planner_strategy.context_management.budget import HeuristicEstimator
@@ -113,9 +120,25 @@ def _view() -> list[LLMMessage]:
     ]
 
 
-def _select(view: list[LLMMessage], first: int, last: int, **kwargs: Any) -> tuple[int, int]:
-    selection = select_span(view, first, last, limit=kwargs.pop("limit", len(view)), **kwargs)
-    return selection.begin, selection.end
+def _select(
+    view: list[LLMMessage],
+    first: int,
+    last: int,
+    *,
+    rendered: list[LLMMessage] | None = None,
+    record: CompactionRecord | None = None,
+    **kwargs: Any,
+) -> Any:
+    """``select_span`` for calls ``first`` to ``last``, numbered on ``rendered`` (the
+    conversation before any compaction is put back; ``view`` when not given)."""
+    chosen = choose_calls(numbered_responses(rendered or view), first, last, None)
+    return select_span(
+        view,
+        chosen,
+        record=record or CompactionRecord(),
+        limit=kwargs.pop("limit", len(view)),
+        **kwargs,
+    )
 
 
 # --- the record -----------------------------------------------------------------
@@ -264,44 +287,76 @@ class TestAbsorbingSummariesAlongside:
         assert view[4].reasoning_content is None, "the original was changed"
 
 
-# --- choosing the stretch -------------------------------------------------------
+# --- choosing the calls ----------------------------------------------------------
 
 
-class TestFindingTheStretch:
-    # In `_view()` the number the model counts is the position: the system prompt is 0.
+class TestNumberingTheCalls:
+    def test_each_response_that_called_tools_has_a_number(self) -> None:
+        responses = numbered_responses(_view())
 
-    def test_from_message_first_to_message_last(self) -> None:
-        assert _select(_view(), 1, 4) == (1, 5)
+        assert [r.number for r in responses] == [1, 2]
+        assert [r.call_ids for r in responses] == [["c1"], ["c2"]]
+        assert responses[0].sources == {"s1", "e1"}
+        assert responses[0].named() == "call 1 (look)"
 
-    def test_the_numbers_are_reported(self) -> None:
-        selection = select_span(_view(), 5, 8, limit=10)
+    def test_the_calls_of_one_response_share_it(self) -> None:
+        both = LLMMessage(
+            role="assistant",
+            tool_calls=[*_call("c1", "s1", "a").tool_calls, *_call("c2", "s1", "b").tool_calls],  # type: ignore[misc]
+            source_event_id="s1",
+        )
+        messages = [_user("q", "u1"), both, _result("c1", "e1", "a"), _result("c2", "e2", "b")]
 
-        assert (selection.first_number, selection.last_number) == (5, 8)
+        assert call_numbers(messages) == {"c1": 1, "c2": 1}
+        (response,) = numbered_responses(messages)
+        assert response.named() == "call 1 (look, look)"
+        assert response.sources == {"s1", "e1", "e2"}
 
-    def test_one_message_is_a_stretch(self) -> None:
-        assert _select(_view(), 4, 4) == (4, 5)
+
+class TestChoosingTheCalls:
+    def test_from_call_first_to_call_last(self) -> None:
+        chosen = choose_calls(numbered_responses(_view()), 1, 2, None)
+
+        assert [r.number for r in chosen.responses] == [1, 2]
+        assert chosen.warnings == []
+        assert chosen.named() == "call 1 (look) to call 2 (look)"
 
     def test_first_after_last_is_refused(self) -> None:
         with pytest.raises(CompactionRefusedError, match="comes after"):
-            _select(_view(), 4, 1)
+            choose_calls(numbered_responses(_view()), 2, 1, None)
 
-    def test_the_system_prompt_is_not_counted(self) -> None:
-        with pytest.raises(CompactionRefusedError, match="no message 0"):
-            _select(_view(), 0, 4)
+    def test_a_start_before_call_1_starts_there(self) -> None:
+        chosen = choose_calls(numbered_responses(_view()), 0, 1, None)
 
-    def test_without_a_system_prompt_the_first_message_is_1(self) -> None:
-        assert _select(_view()[1:], 1, 4) == (0, 4)
+        assert (chosen.first, chosen.last) == (1, 1)
+        (warning,) = chosen.warnings
+        assert "no call 0" in warning
 
-    def test_nothing_from_the_call_on_is_counted(self) -> None:
-        with pytest.raises(CompactionRefusedError, match="message 5") as refused:
-            _select(_view(), 1, 6, limit=6)
+    def test_a_range_wholly_before_call_1_is_refused(self) -> None:
+        with pytest.raises(CompactionRefusedError, match="no call 0"):
+            choose_calls(numbered_responses(_view()), 0, 0, None)
 
-        assert "second request" in str(refused.value)
+    def test_an_end_past_the_last_call_ends_there(self) -> None:
+        chosen = choose_calls(numbered_responses(_view()), 1, 7, None)
 
-    def test_the_recalled_memory_is_counted_but_never_summarized(self) -> None:
-        assert _select(_view(), 2, 5, injected=1) == (1, 5)
-        with pytest.raises(CompactionRefusedError, match="recalled memory"):
-            _select(_view(), 1, 5, injected=1)
+        assert (chosen.first, chosen.last) == (1, 2)
+        (warning,) = chosen.warnings
+        assert warning == "call 7 does not exist, so it ends at call 2 (look)"
+
+    def test_an_end_at_this_call_ends_before_it(self) -> None:
+        chosen = choose_calls(numbered_responses(_view()), 1, 2, own=2)
+
+        assert (chosen.first, chosen.last) == (1, 1)
+        (warning,) = chosen.warnings
+        assert warning == "call 2 is not before this one, so it ends at call 1 (look)"
+
+    def test_a_range_wholly_after_this_call_is_refused(self) -> None:
+        with pytest.raises(CompactionRefusedError, match="Only calls before this one"):
+            choose_calls(numbered_responses(_view()), 2, 2, own=2)
+
+    def test_without_an_earlier_call_it_is_refused(self) -> None:
+        with pytest.raises(CompactionRefusedError, match="no earlier call"):
+            choose_calls(numbered_responses(_view()), 1, 1, own=1)
 
     def test_a_message_is_described_in_a_few_words(self) -> None:
         view = _view()
@@ -313,59 +368,85 @@ class TestFindingTheStretch:
         assert describe_message(_summary_message("s", "x")) == "an earlier summary"
 
 
-class TestWideningToWholeCalls:
-    def test_a_start_on_a_result_goes_back_to_its_call(self) -> None:
-        assert _select(_view(), 3, 4) == (2, 5)
+class TestTheStretchOfASummary:
+    def test_from_the_first_call_to_the_last_result(self) -> None:
+        selection = _select(_view(), 1, 1)
 
-    def test_an_end_on_a_call_goes_on_to_its_result(self) -> None:
-        selection = select_span(_view(), 5, 6, limit=10)
+        assert (selection.begin, selection.end) == (2, 4)
+        assert (selection.first, selection.last) == (1, 1)
+        assert selection.event_ids == ["s1", "e1"]
 
-        assert (selection.begin, selection.end) == (5, 8)
-        assert (selection.first_number, selection.last_number) == (5, 7)
-        assert any("whole tool calls" in note for note in selection.notes)
+    def test_the_messages_between_calls_are_included(self) -> None:
+        selection = _select(_view(), 1, 2)
 
-    def test_the_latest_request_is_refused(self) -> None:
-        with pytest.raises(CompactionRefusedError, match=r"Message 9 .* latest request"):
-            _select(_view(), 5, 9)
+        # The answer and the second request between the two calls go too; the first
+        # request, before call 1, and the answer after call 2 stay.
+        assert (selection.begin, selection.end) == (2, 8)
+        assert selection.event_ids == ["s1", "e1", "a1", "u2", "s2", "e2"]
 
-    def test_more_requests_can_be_kept(self) -> None:
-        with pytest.raises(CompactionRefusedError, match="latest request"):
-            _select(_view(), 5, 8, keep_last_user_messages=2)
+    def test_over_the_latest_request_the_longer_side_is_taken(self) -> None:
+        view = [
+            *_view(),
+            _call("c3", "s3", "tests.py"),
+            _result("c3", "e3", "def test(): pass"),
+        ]
+
+        selection = _select(view, 2, 3)
+
+        # Call 2 and the answer after it (6..9) before the request, call 3 (10..12)
+        # after it: the before side is longer.
+        assert (selection.begin, selection.end) == (6, 9)
+        assert (selection.first, selection.last) == (2, 2)
+        (warning,) = selection.warnings
+        assert "'third request, the latest' is the user's latest request" in warning
+        assert "only the part before it" in warning
+        assert (
+            "a range cannot include the user's latest request, but the calls after it can "
+            "still be summarized with a range of their own"
+        ) in warning
+
+    def test_never_past_this_call(self) -> None:
+        selection = _select(_view(), 1, 2, limit=6)
+
+        assert selection.end <= 6
 
 
 class TestSummariesInTheStretch:
+    def _record(self) -> CompactionRecord:
+        return CompactionRecord(
+            summaries=[SummarySpan(id="x", text="about the parser", event_ids=["s1", "e1"])]
+        )
+
     def _view(self) -> list[LLMMessage]:
-        return [
-            LLMMessage(role="system", content="sys"),
-            _summary_message("about the parser", "x"),
-            _user("second request about the lexer", "u2"),
-            _assistant("The lexer is a stub too.", "a2"),
-            _user("third request about the tests", "u3"),
-            _assistant("The tests pass.", "a3"),
-            _user("fourth request, the latest", "u4"),
-        ]
+        return restore_summaries(_view(), self._record().summaries)
 
-    def test_a_summary_right_before_is_absorbed(self) -> None:
-        selection = select_span(self._view(), 2, 3, limit=7)
+    def test_a_call_already_summarized_alone_is_refused(self) -> None:
+        with pytest.raises(CompactionRefusedError, match="already in an earlier summary"):
+            _select(self._view(), 1, 1, rendered=_view(), record=self._record())
 
-        assert (selection.begin, selection.end) == (1, 4)
-        assert selection.event_ids == ["summary:x", "u2", "a2"]
-        assert any("summary next to it" in note for note in selection.notes)
+    def test_a_range_from_a_summarized_call_absorbs_its_summary(self) -> None:
+        view = self._view()
 
-    def test_a_summary_inside_is_absorbed(self) -> None:
-        selection = select_span(self._view(), 1, 3, limit=7)
+        selection = _select(view, 1, 2, rendered=_view(), record=self._record())
 
-        assert (selection.begin, selection.end) == (1, 4)
+        assert view[selection.begin].source_event_id == "summary:x"
+        assert selection.event_ids[0] == "summary:x"
+        assert (selection.first, selection.last) == (1, 2)
         assert any("folded" in note for note in selection.notes)
 
-    def test_a_summary_alone_is_refused(self) -> None:
-        with pytest.raises(CompactionRefusedError, match="already a summary"):
-            select_span(self._view(), 1, 1, limit=7)
+    def test_a_summary_right_before_is_absorbed(self) -> None:
+        rendered = [m for m in _view() if m.source_event_id not in ("a1", "u2")]
+        view = restore_summaries(rendered, self._record().summaries)
 
-    def test_a_stretch_with_a_summary_between_is_not_widened(self) -> None:
-        selection = select_span(self._view(), 4, 5, limit=7)
+        selection = _select(view, 2, 2, rendered=rendered, record=self._record())
 
-        assert (selection.begin, selection.end) == (4, 6)
+        assert selection.event_ids == ["summary:x", "s2", "e2"]
+        assert any("summary next to it" in note for note in selection.notes)
+
+    def test_a_range_with_messages_before_the_summary_is_not_widened(self) -> None:
+        selection = _select(self._view(), 2, 2, rendered=_view(), record=self._record())
+
+        assert selection.event_ids == ["s2", "e2"]
 
 
 # --- through a runner -----------------------------------------------------------
@@ -408,12 +489,17 @@ class _Script(BaseLLMProvider):
     model_name: str = "script"
     supported_structured_outputs: list[Any] | None = None
     reasoning_content_key: ClassVar[str | None] = "reasoning_content"
-    replies: list[LLMResponse] = Field(default_factory=list)
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    replies: list[LLMResponse | Exception] = Field(default_factory=list)
     requests: list[list[LLMMessage]] = Field(default_factory=list)
 
     async def generate(self, messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:
         self.requests.append([m.model_copy(deep=True) for m in messages])
-        return self.replies[len(self.requests) - 1]
+        reply = self.replies[len(self.requests) - 1]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
     async def generate_streaming(self, messages: list[LLMMessage], **kwargs: Any) -> Any:
         yield await self.generate(messages, **kwargs)
@@ -461,11 +547,20 @@ def _first_turn() -> list[LLMResponse]:
     ]
 
 
-def _compact_call(first: int, last: int, focus: str = "") -> LLMResponse:
+def _compact_call(
+    first: int,
+    last: int,
+    focus: str = "",
+    summarize: bool | None = True,
+    call_id: str = "k1",
+) -> LLMResponse:
+    """A ``compact_context`` call; ``summarize`` ``None`` leaves the argument out."""
     arguments: dict[str, Any] = {"first": first, "last": last, "reasoning": "free context"}
     if focus:
         arguments["focus"] = focus
-    return _calls(_tool_call("k1", "compact_context", arguments))
+    if summarize is not None:
+        arguments["summarize"] = summarize
+    return _calls(_tool_call(call_id, "compact_context", arguments))
 
 
 SUMMARIZED = "<summary>\nThe user asked for a.txt and b.txt; both were read.\n</summary>\n" + (
@@ -483,7 +578,7 @@ class TestTheToolThroughARunner:
         provider = _Script(
             replies=[
                 *_first_turn(),
-                _compact_call(1, 5),
+                _compact_call(1, 1),
                 _answer(SUMMARIZED),
                 _answer("Done."),
             ]
@@ -500,16 +595,83 @@ class TestTheToolThroughARunner:
         assert "now tidy up" in _texts(after), "the latest request was summarized"
         (end,) = [e for e in events if e.event_type == ExecutionEventType.TOOL_END]
         observation = str(end.action.observation)
-        assert "Summarized messages 1 to 5 (5 messages)" in observation
-        assert "from the user's message 'USER INPUT: list a and b'" in observation
-        assert "to your message 'Both files are long lists.'" in observation
+        assert "Summarized call 1 (look, look) (3 messages)" in observation
+        assert "every call keeps its number" in observation
+        assert re.search(r"About [\d,]+ tokens saved, \d+% of the context\.", observation)
+
+    @pytest.mark.asyncio
+    async def test_pruning_replaces_the_tool_outputs_and_keeps_the_messages(self) -> None:
+        provider = _Script(
+            replies=[
+                *_first_turn(),
+                # No `summarize`: pruning is the default.
+                _compact_call(1, 1, summarize=None),
+                _answer("Done."),
+                _answer("ok"),
+            ]
+        )
+        runner, agent = Runner(), _agent(provider)
+        await _turn(runner, agent, "list a and b", "pruned")
+
+        events = await _turn(runner, agent, "now tidy up", "pruned")
+        await _turn(runner, agent, "anything else?", "pruned")
+
+        assert len(provider.requests) == 5, "pruning asked a model"
+        for after in provider.requests[3:]:
+            assert "contents of a.txt" not in _texts(after)
+            assert "contents of b.txt" not in _texts(after)
+            assert "Both files are long lists." in _texts(after)
+            assert SUMMARY_MARKER not in _texts(after)
+            assert sum("output dropped" in str(m.content) for m in after) == 2
+        (end,) = [e for e in events if e.event_type == ExecutionEventType.TOOL_END]
+        observation = str(end.action.observation)
+        assert "Pruned 2 tool outputs of call 1 (look, look)" in observation
+        assert "Every call keeps its number." in observation
+        assert re.search(r"About [\d,]+ tokens saved, \d+% of the context\.", observation)
+
+    @pytest.mark.asyncio
+    async def test_pruning_calls_already_pruned_changes_nothing(self) -> None:
+        provider = _Script(
+            replies=[
+                *_first_turn(),
+                _compact_call(1, 1, summarize=False),
+                _compact_call(1, 1, summarize=False, call_id="k2"),
+                _answer("Done."),
+            ]
+        )
+        runner, agent = Runner(), _agent(provider)
+        await _turn(runner, agent, "list a and b", "nothing")
+
+        events = await _turn(runner, agent, "now tidy up", "nothing")
+
+        assert not [e for e in events if e.event_type == ExecutionEventType.TOOL_ERROR]
+        ends = [e for e in events if e.event_type == ExecutionEventType.TOOL_END]
+        assert "Nothing was pruned in call 1 (look, look)" in str(ends[1].action.observation)
+
+    @pytest.mark.asyncio
+    async def test_a_range_past_this_call_is_cut_and_the_model_told(self) -> None:
+        # Call 2 is the compaction itself.
+        provider = _Script(
+            replies=[*_first_turn(), _compact_call(1, 9), _answer(SUMMARIZED), _answer("Done.")]
+        )
+        runner, agent = Runner(), _agent(provider)
+        await _turn(runner, agent, "list a and b", "clamped")
+
+        events = await _turn(runner, agent, "now tidy up", "clamped")
+
+        assert not [e for e in events if e.event_type == ExecutionEventType.TOOL_ERROR]
+        (end,) = [e for e in events if e.event_type == ExecutionEventType.TOOL_END]
+        observation = str(end.action.observation)
+        assert "Summarized call 1 (look, look) (3 messages)" in observation
+        assert "Not the calls you named (1 to 9)" in observation
+        assert "call 9 is not before this one, so it ends at call 1 (look, look)" in observation
 
     @pytest.mark.asyncio
     async def test_later_turns_get_the_summary_back(self) -> None:
         provider = _Script(
             replies=[
                 *_first_turn(),
-                _compact_call(1, 5),
+                _compact_call(1, 1),
                 _answer(SUMMARIZED),
                 _answer("Done."),
                 _answer("Still here."),
@@ -534,7 +696,7 @@ class TestTheToolThroughARunner:
         provider = _Script(
             replies=[
                 *_first_turn(),
-                _compact_call(1, 5),
+                _compact_call(1, 1),
                 _answer(SUMMARIZED),
                 _answer("Done."),
                 _answer("Still here."),
@@ -556,7 +718,7 @@ class TestTheToolThroughARunner:
         provider = _Script(
             replies=[
                 *_first_turn(),
-                _compact_call(1, 5, focus="keep the file names"),
+                _compact_call(1, 1, focus="keep the file names"),
                 _answer(SUMMARIZED),
                 _answer("Done."),
             ]
@@ -581,23 +743,63 @@ class TestTheToolThroughARunner:
         assert not read_record(info.state, AGENT).summaries
 
     @pytest.mark.asyncio
-    async def test_a_failed_summary_records_nothing(self) -> None:
+    @pytest.mark.parametrize(
+        ("failure", "named"),
+        [(_answer(""), "ValueError"), (TimeoutError("slow"), "TimeoutError")],
+        ids=["empty summary", "timeout"],
+    )
+    async def test_a_failed_summary_falls_back_to_pruning_and_says_so(
+        self, failure: LLMResponse | Exception, named: str
+    ) -> None:
         provider = _Script(
-            replies=[
-                *_first_turn(),
-                _compact_call(1, 5),
-                _answer(""),
-                _answer("Fine."),
-            ]
+            replies=[*_first_turn(), _compact_call(1, 1), failure, _answer("Fine."), _answer("ok")]
         )
         runner, agent = Runner(), _agent(provider)
         await _turn(runner, agent, "list a and b", "failed")
 
         events = await _turn(runner, agent, "now tidy up", "failed")
+        await _turn(runner, agent, "anything else?", "failed")
+
+        assert not [e for e in events if e.event_type == ExecutionEventType.TOOL_ERROR]
+        (end,) = [e for e in events if e.event_type == ExecutionEventType.TOOL_END]
+        observation = str(end.action.observation)
+        assert f"the summary could not be written ({named})" in observation
+        assert "pruned instead" in observation
+        assert "Pruned 2 tool outputs of call 1 (look, look)" in observation
+        assert "Every call keeps its number." in observation
+        for after in provider.requests[4:]:
+            assert SUMMARY_MARKER not in _texts(after)
+            assert "contents of a.txt" not in _texts(after)
+            assert "Both files are long lists." in _texts(after)
+        info = await runner.conversation_manager.get_conversation("agentic", "u", "failed")
+        assert not read_record(info.state, AGENT).summaries
+
+    @pytest.mark.asyncio
+    async def test_a_failed_summary_with_nothing_to_prune_records_nothing(self) -> None:
+        provider = _Script(
+            replies=[
+                *_first_turn(),
+                _compact_call(1, 1, summarize=False),
+                _compact_call(1, 1, call_id="k2"),
+                TimeoutError("slow"),
+                _answer("Fine."),
+            ]
+        )
+        runner, agent = Runner(), _agent(provider)
+        await _turn(runner, agent, "list a and b", "nothing to prune")
+
+        events = await _turn(runner, agent, "now tidy up", "nothing to prune")
 
         (error,) = [e for e in events if e.event_type == ExecutionEventType.TOOL_ERROR]
-        assert "could not be written" in str(error.error_message or error.action.observation)
-        assert SUMMARY_MARKER not in _texts(provider.requests[-1])
+        message = str(error.error_message or error.action.observation)
+        assert "Nothing was compacted: the summary could not be written (TimeoutError)" in message
+        assert "none of the outputs of call 1 (look, look) is long enough" in message
+        info = await runner.conversation_manager.get_conversation(
+            "agentic", "u", "nothing to prune"
+        )
+        record = read_record(info.state, AGENT)
+        assert not record.summaries
+        assert len(record.pruned_event_ids) == 2, "the earlier pruning changed"
 
     @pytest.mark.asyncio
     async def test_two_calls_in_one_response_run_in_order_and_the_second_absorbs_the_first(
@@ -607,13 +809,13 @@ class TestTheToolThroughARunner:
             _tool_call(
                 "k1",
                 "compact_context",
-                {"first": 1, "last": 5, "reasoning": "r"},
+                {"first": 1, "last": 1, "summarize": True, "reasoning": "r"},
             ),
             _tool_call(
                 "k2",
                 "compact_context",
-                # Counted on the request: the first call's summary is not there yet.
-                {"first": 6, "last": 9, "reasoning": "r"},
+                # The numbers do not change with the first call's summary.
+                {"first": 1, "last": 2, "summarize": True, "reasoning": "r"},
             ),
         )
         provider = _Script(
@@ -636,7 +838,7 @@ class TestTheToolThroughARunner:
         # The second summary was written from a stretch holding the first.
         assert "About a and b." in _texts(provider.requests[6])
         ends = [e for e in events if e.event_type == ExecutionEventType.TOOL_END]
-        assert "summary next to it" in str(ends[1].action.observation)
+        assert "folded into the new one" in str(ends[1].action.observation)
         info = await runner.conversation_manager.get_conversation("agentic", "u", "two")
         (span,) = read_record(info.state, AGENT).summaries
         assert span.text == "About a, b and c."
@@ -711,11 +913,14 @@ class TestWhenTheToolIsOffered:
 # --- the usage line -----------------------------------------------------------
 
 
-def _plan(current: int, threshold: int = 10_000, needed: bool = False) -> CompactionPlan:
+def _plan(
+    current: int, threshold: int = 10_000, needed: bool = False, target: int | None = None
+) -> CompactionPlan:
     budget = Budget(
         context_window=threshold + 1_000,
         reserve_tokens=1_000,
         current_tokens=current,
+        target_tokens=target,
         estimator=HeuristicEstimator(),
     )
     return CompactionPlan(needed=needed, budget=budget)
@@ -754,6 +959,41 @@ class TestTheUsageLine:
 
         assert compactor.request_notice(_plan(9_000), []) is None
 
+    def test_with_a_target_it_counts_against_the_target(self) -> None:
+        compactor = Compactor(strategy=AgenticCompaction())
+
+        notice = compactor.request_notice(_plan(4_200, target=5_000), _OFFERED)
+
+        assert notice is not None
+        assert "about 4,200 tokens used, 84% of the 5,000 to keep the context under" in notice
+        assert "compacted" not in notice
+        assert compactor.request_notice(_plan(3_900, target=5_000), _OFFERED) is None
+
+    def test_past_the_target_it_keeps_saying_so(self) -> None:
+        compactor = Compactor(strategy=AgenticCompaction())
+
+        notice = compactor.request_notice(_plan(7_000, target=5_000), _OFFERED)
+
+        assert notice is not None
+        assert "140% of the 5,000" in notice
+
+    def test_a_target_above_the_threshold_is_the_threshold(self) -> None:
+        compactor = Compactor(strategy=AgenticCompaction())
+
+        notice = compactor.request_notice(_plan(8_500, target=50_000), _OFFERED)
+
+        assert notice is not None
+        assert "8,500 of 10,000 tokens (85%)" in notice
+
+    def test_it_reads_as_a_suggestion_against_short_stretches(self) -> None:
+        compactor = Compactor(strategy=AgenticCompaction())
+
+        for plan in (_plan(8_500), _plan(4_200, target=5_000)):
+            notice = compactor.request_notice(plan, _OFFERED)
+            assert notice is not None
+            assert "Call compact_context" not in notice
+            assert "would save few tokens is not worth compacting" in notice
+
     def test_not_under_another_strategy(self) -> None:
         assert Compactor().request_notice(_plan(9_000), _OFFERED) is None
 
@@ -788,6 +1028,102 @@ class TestTheUsageLine:
         second = provider.requests[1]
         assert sum("[Context usage" in str(m.content) for m in second) == 1
         assert "[Context usage" in str(second[-1].content)
+
+
+# --- the call numbers -----------------------------------------------------------
+
+
+class TestTheCallNumbers:
+    def test_each_result_carries_its_number_and_both_sizes(self) -> None:
+        estimator = HeuristicEstimator()
+        both = LLMMessage(
+            role="assistant",
+            content="reading both",
+            reasoning_content="I need a and b.",
+            tool_calls=[*_call("c1", "s1", "a").tool_calls, *_call("c2", "s1", "b").tool_calls],  # type: ignore[misc]
+            source_event_id="s1",
+        )
+        messages = [
+            LLMMessage(role="system", content="s"),
+            LLMMessage(role="user", content="list a and b"),
+            both,
+            _result("c1", "e1", "x" * 3_000),
+            _result("c2", "e2", [{"type": "text", "text": "y"}]),  # type: ignore[arg-type]
+            LLMMessage(role="assistant", content="done"),
+        ]
+        outputs = [estimator.estimate_messages([m]) for m in messages[3:5]]
+
+        out = with_call_numbers(list(messages), call_numbers(messages), estimator)
+
+        first = re.match(
+            r"\[call 1 · call ~([\d,]+) tokens · output ~([\d,]+) tokens\]\n", str(out[3].content)
+        )
+        assert first is not None
+        assert int(first.group(2).replace(",", "")) == outputs[0]
+        second = re.match(
+            r"\[call 1 · call ~([\d,]+) tokens · output ~([\d,]+) tokens\]",
+            out[4].content[0]["text"],
+        )  # type: ignore[index]
+        assert second is not None
+        assert int(second.group(2).replace(",", "")) == outputs[1]
+        # The two calls add up to their message: its text and reasoning on the first.
+        calls = int(first.group(1).replace(",", "")) + int(second.group(1).replace(",", ""))
+        assert calls == estimator.estimate_messages([both])
+        assert int(first.group(1).replace(",", "")) > int(second.group(1).replace(",", ""))
+        for index in (0, 1, 2, 5):
+            assert out[index] is messages[index], "a message other than a result was changed"
+        assert str(messages[3].content).startswith("xxx"), "the original was changed"
+
+    @pytest.mark.asyncio
+    async def test_the_numbers_are_the_ones_the_tool_reads_and_never_change(self) -> None:
+        provider = _Script(
+            replies=[
+                *_first_turn(),
+                _calls(_tool_call("c3", "look", {"path": "c.txt", "reasoning": "look at c"})),
+                _compact_call(1, 1),
+                _answer(SUMMARIZED),
+                _answer("Done."),
+            ]
+        )
+        runner, agent = Runner(), _agent(provider)
+        await _turn(runner, agent, "list a and b", "tagged")
+
+        await _turn(runner, agent, "now read c and tidy up", "tagged")
+
+        request = provider.requests[3]
+        results = [m for m in request if m.role == "tool"]
+        assert [str(m.content)[: len("[call 1 · ")] for m in results] == ["[call 1 · "] * 2 + [
+            "[call 2 · "
+        ]
+        assert all(m.role == "tool" or "[call" not in str(m.content) for m in request)
+        assert "[call" not in _texts(provider.requests[4]), "the summarizer read the tags"
+        after = provider.requests[5]
+        assert SUMMARY_MARKER in _texts(after)
+        tagged = [str(m.content).split("]")[0] for m in after if m.role == "tool"]
+        # Call 2 keeps its number once call 1 is summarized; 3 is the compaction.
+        assert [tag.split(" · ")[0] for tag in tagged] == ["[call 2", "[call 3"]
+
+    @pytest.mark.asyncio
+    async def test_a_request_starts_as_the_one_before_it(self) -> None:
+        # What a provider caches is the start of a request: the tags of the messages
+        # already sent must not change when more are added.
+        provider = _Script(replies=[*_first_turn(), _answer("Fine.")])
+        runner, agent = Runner(), _agent(provider)
+        await _turn(runner, agent, "list a and b", "cached")
+
+        await _turn(runner, agent, "anything else?", "cached")
+
+        for earlier, later in pairwise(provider.requests):
+            assert [m.model_dump() for m in later[: len(earlier)]] == [
+                m.model_dump() for m in earlier
+            ]
+
+    @pytest.mark.asyncio
+    async def test_not_under_another_strategy(self) -> None:
+        provider = _Script(replies=[*_first_turn()])
+        await _turn(Runner(), _agent(provider, {"strategy": "two_phase"}), "list a and b", "x")
+
+        assert all("[call" not in _texts(request) for request in provider.requests)
 
 
 # --- configuration --------------------------------------------------------------

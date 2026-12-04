@@ -72,7 +72,11 @@ from domyn.agents.planner_strategy.context_injection import (
     turn_context_messages,
     with_skills,
 )
-from domyn.agents.planner_strategy.context_management.agentic import with_usage_notice
+from domyn.agents.planner_strategy.context_management.agentic import (
+    call_numbers,
+    with_call_numbers,
+    with_usage_notice,
+)
 from domyn.agents.planner_strategy.context_management.compaction import (
     Compactor,
     compaction_key,
@@ -759,6 +763,10 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
             turn_context = await turn_context_messages(agent, interaction_context)
             # A copy of the agent called alongside another keeps its own.
             record = compaction_key(agent.name, interaction_context)
+            # The calls are numbered before what was compacted is put back, so a call
+            # keeps its number once it is pruned or summarized.
+            offers_tools = self.compactor.offers_model_tools(tool_defs)
+            numbers = call_numbers(messages) if offers_tools else {}
             messages = self.compactor.replay(messages, interaction_context.state, record)
             # Before compacting: the current request estimated over twice the window is
             # refused unsent, an earlier message that size is left out and the turn goes
@@ -794,19 +802,23 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                 yield compaction_done
             conversation = messages
             messages = insert_turn_context(list(conversation), turn_context)
-            # How full the context is, at the end of this request alone, for a
-            # strategy that lets the model compact (`agentic`): never stored, so it
-            # neither piles up in the history nor stays once the context is smaller,
-            # and last, after everything a provider caches.
-            notice = self.compactor.request_notice(compaction_plan, tool_defs)
-            if notice:
-                messages = with_usage_notice(messages, notice)
 
             # The context measurement for LLM_START metadata: a front-end has no
-            # other way to know it without rebuilding the context itself.
+            # other way to know it without rebuilding the context itself. Taken
+            # before the numbers and the usage line below, as `assess` takes it: the
+            # provider counts them, so the correction its count gives carries them.
             usage_metadata = self.compactor.usage_metadata(
                 messages, tool_defs, agent, interaction_context.state, turn_context, key=record
             )
+            # For a strategy that lets the model compact (`agentic`), the numbers it
+            # names calls by, and how full the context is, at the end of this request
+            # alone. Neither is stored, so they never pile up in the history, and the
+            # usage line goes once the context is smaller.
+            if offers_tools:
+                messages = with_call_numbers(messages, numbers, self.compactor.estimator)
+            notice = self.compactor.request_notice(compaction_plan, tool_defs)
+            if notice:
+                messages = with_usage_notice(messages, notice)
 
             # ── LLM invocation ────────────────────────────────────────────────
             response: LLMResponse | None = None

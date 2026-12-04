@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from domyn.agents.core import METADATA_TOOL_BATCH, BaseEvent, ExecutionEventType, Part
 from domyn.agents.llm.base import (
     LLMMessage,
+    LLMToolCall,
     TokenUsage,
     context_limit_from_error,
     reported_prompt_tokens,
@@ -182,7 +183,10 @@ class CompactionPolicy(BaseModel):
             "`None`, the default, leaves it to the window. A model with a window far "
             "larger than the context it works well in, or is cheap to send, compacts "
             "where this says. It applies only when the window is known: without one "
-            "nothing is compacted before a rejection, as before."
+            "nothing is compacted before a rejection, as before. Under a strategy that "
+            "lets the model compact (`agentic`), it is the size the model is asked to "
+            "keep the context under, and the automatic compaction waits for what the "
+            "window holds (`CompactionStrategy.caps_threshold`)."
         ),
     )
     keep_recent_tokens: int = Field(
@@ -544,6 +548,10 @@ class Budget(BaseModel):
     whose threshold is half the request whatever the reserve."""
     max_context_tokens: int | None = None
     """The most the threshold may be (``CompactionPolicy.max_context_tokens``)."""
+    target_tokens: int | None = None
+    """The size the model is asked to keep the request under, when the strategy lets it
+    compact and leaves ``CompactionPolicy.max_context_tokens`` out of the threshold
+    (``CompactionStrategy.caps_threshold``). Read by the usage line only."""
     estimator: Any
 
     @property
@@ -988,6 +996,12 @@ class CompactionStrategy(ABC, BaseModel):
     a compaction that will not happen — and the reader would plan their work
     around an imaginary threshold."""
 
+    caps_threshold: ClassVar[bool] = True
+    """Whether ``CompactionPolicy.max_context_tokens`` lowers the threshold this
+    strategy compacts at. ``AgenticCompaction`` says no: the model is asked to keep the
+    context under the cap and compacts it itself, so the automatic compaction, which
+    chooses nothing, waits until a request would not fit the window."""
+
     @abstractmethod
     async def compact(
         self,
@@ -1204,9 +1218,15 @@ class Compactor(BaseModel):
             threshold_floor_tokens=(
                 _threshold_floor(self.policy, agent, window, reserve) if window is not None else 0
             ),
-            max_context_tokens=self.policy.max_context_tokens,
+            max_context_tokens=self._threshold_cap,
+            target_tokens=None if self.strategy.caps_threshold else self.policy.max_context_tokens,
             estimator=self.estimator,
         )
+
+    @property
+    def _threshold_cap(self) -> int | None:
+        """``CompactionPolicy.max_context_tokens`` when it lowers the threshold."""
+        return self.policy.max_context_tokens if self.strategy.caps_threshold else None
 
     def observe(
         self,
@@ -1327,12 +1347,16 @@ class Compactor(BaseModel):
         """The strategy's line on the context's usage, when it offered the model a tool
         to act on it in this request (``tool_defs``): a line pointing to a tool the
         model does not have would only mislead it."""
-        if not self.active:
-            return None
-        offered = {(definition.get("function") or {}).get("name") for definition in tool_defs or []}
-        if not any(tool.name in offered for tool in self.strategy.model_tools()):
+        if not self.offers_model_tools(tool_defs):
             return None
         return self.strategy.request_notice(plan)
+
+    def offers_model_tools(self, tool_defs: list[dict[str, Any]] | None) -> bool:
+        """Whether a tool of the strategy (``model_tools``) is among ``tool_defs``."""
+        if not self.active:
+            return False
+        offered = {(definition.get("function") or {}).get("name") for definition in tool_defs or []}
+        return any(tool.name in offered for tool in self.strategy.model_tools())
 
     async def apply(
         self,
@@ -1641,7 +1665,10 @@ class Compactor(BaseModel):
         threshold = None
         lower_bound = window_is_lower_bound(getattr(agent, "llm_provider", None))
         if self.active and window is not None:
-            cap = self.policy.max_context_tokens
+            # The same cap `_budget` gives the threshold: under a strategy that lets
+            # the model compact (`caps_threshold` false) the policy's cap is the size
+            # the model is asked to keep under, not the threshold checked here.
+            cap = self._threshold_cap
             reserve = _reserve(self.policy, agent)
             floor = _threshold_floor(self.policy, agent, window, reserve)
             threshold = _threshold(window, reserve, floor, cap)
@@ -2186,6 +2213,15 @@ class ConversationSummarizer(BaseModel):
             "history the next summary has to keep."
         ),
     )
+    max_chars_per_call: int = Field(
+        default=500,
+        gt=0,
+        description=(
+            "Cap on the arguments of each tool call fed to the summarizer, so the "
+            "paths, commands and values a call names reach the summary while a "
+            "long one (a file's whole content) does not fill the message's cap."
+        ),
+    )
     max_transcript_chars: int = Field(
         default=120_000,
         gt=0,
@@ -2200,7 +2236,7 @@ class ConversationSummarizer(BaseModel):
     )
 
     focus_preamble: str = (
-        "\n\nThe agent asked that the summary keep, in particular, what follows. "
+        "\n\nThe agent asked that the summary to preserve, in particular, what follows. "
         "It is a request about what to keep, not part of the conversation:\n"
     )
     """Put after the transcript before the agent's own ``focus``, when it gives one."""
@@ -2327,7 +2363,7 @@ class ConversationSummarizer(BaseModel):
         reads = self.reasoning is not SummaryReasoning.IGNORE
         reasoning = (message.reasoning_content or "").strip() if reads else ""
         if message.tool_calls:
-            names = ", ".join(call.function.name for call in message.tool_calls)
+            names = ", ".join(self._render_call(call) for call in message.tool_calls)
             # The short thoughts are never a message's text: they are only in each
             # call's `reasoning` argument, and without them a call reaches the
             # summary with no reason behind it. They are read when the message
@@ -2356,6 +2392,21 @@ class ConversationSummarizer(BaseModel):
             body = body[: self.max_chars_per_message] + " …(truncated)"
         who = message.name or message.role
         return f"{who}: {body}"
+
+    def _render_call(self, call: LLMToolCall) -> str:
+        """``name(arguments)``, the arguments as the model wrote them but for its
+        short thought, which `_render` reads on its own, cut at `max_chars_per_call`."""
+        raw = call.function.arguments or ""
+        try:
+            arguments = json.loads(raw or "{}")
+        except json.JSONDecodeError:
+            arguments = None
+        if isinstance(arguments, dict):
+            arguments.pop("reasoning", None)
+            raw = json.dumps(arguments, ensure_ascii=False) if arguments else ""
+        if len(raw) > self.max_chars_per_call:
+            raw = raw[: self.max_chars_per_call] + " …(truncated)"
+        return f"{call.function.name}({raw})"
 
 
 class TwoPhaseCompaction(CompactionStrategy):
@@ -2563,10 +2614,20 @@ class TwoPhaseCompaction(CompactionStrategy):
 USAGE_NOTICE = (
     "[Context usage, written automatically, not by the user: about {current:,} of "
     "{threshold:,} tokens ({share}%) used before the conversation is compacted "
-    "automatically. To choose yourself what is summarized, call compact_context on a "
-    "stretch you no longer need word for word.]"
+    "automatically. If earlier work is done and you no longer need it word for word, "
+    "compact_context lets you choose yourself what to compact. A short stretch that "
+    "would save few tokens is not worth compacting.]"
 )
 """What `AgenticCompaction` adds at the end of a request near the threshold."""
+
+TARGET_USAGE_NOTICE = (
+    "[Context usage, written automatically, not by the user: about {current:,} tokens "
+    "used, {share}% of the {target:,} to keep the context under. If earlier work is "
+    "done and you no longer need it word for word, compact_context can free room. A "
+    "short stretch that would save few tokens is not worth compacting.]"
+)
+"""The same, when ``CompactionPolicy.max_context_tokens`` sets a size below the
+threshold for the model to keep the context under (``Budget.target_tokens``)."""
 
 
 class AgenticCompaction(CompactionStrategy):
@@ -2576,7 +2637,10 @@ class AgenticCompaction(CompactionStrategy):
     Offers the tool (``model_tools``) and, once a request reaches
     ``usage_notice_share`` of the threshold, a line saying so at its end
     (``request_notice``), since the model has no other way to know how full its
-    context is. The summary is written by ``summarizer``, as the automatic path
+    context is: a suggestion, not an order. ``CompactionPolicy.max_context_tokens`` does not lower the threshold
+    here (``caps_threshold``): it is the size the line asks the model to keep the
+    context under, and ``fallback`` compacts only once a request would not fit the
+    window. The summary is written by ``summarizer``, as the automatic path
     writes it, the reasoning included: the model chooses the stretch but does not
     see the reasoning of the messages in it. The summaries it makes are recorded like
     any other and put back by ``Compactor.replay`` whatever the strategy, so changing
@@ -2635,18 +2699,26 @@ class AgenticCompaction(CompactionStrategy):
 
         return [COMPACT_CONTEXT]
 
+    caps_threshold: ClassVar[bool] = False
+
     def request_notice(self, plan: CompactionPlan) -> str | None:
-        """The usage line, from ``usage_notice_share`` of the threshold. None when a
-        compaction is about to run on this very request: it will say what it did."""
+        """The usage line, from ``usage_notice_share`` of the size to keep the context
+        under: ``Budget.target_tokens`` when it is below the threshold, else the
+        threshold. None when a compaction is about to run on this very request: it will
+        say what it did."""
         if plan.needed or plan.budget is None:
             return None
         threshold = plan.budget.threshold_tokens
+        target = plan.budget.target_tokens
         current = plan.budget.current_tokens
-        if threshold <= 0 or current < self.usage_notice_share * threshold:
+        on_target = target is not None and 0 < target < threshold
+        size = target if on_target and target is not None else threshold
+        if size <= 0 or current < self.usage_notice_share * size:
             return None
-        return USAGE_NOTICE.format(
-            current=current, threshold=threshold, share=round(100 * current / threshold)
-        )
+        share = round(100 * current / size)
+        if on_target:
+            return TARGET_USAGE_NOTICE.format(current=current, target=size, share=share)
+        return USAGE_NOTICE.format(current=current, threshold=size, share=share)
 
 
 def absorb_adjacent_summaries(messages: list[LLMMessage], begin: int, end: int) -> tuple[int, int]:
