@@ -35,6 +35,7 @@ from domyn.agents.planner_strategy import HeuristicEstimator, ToolUseContextMana
 from domyn.agents.planner_strategy.context_management.compaction import (
     CONTEXT_USAGE_METADATA_KEY,
     DEFAULT_RESERVE_TOKENS,
+    SUMMARY_MARKER,
     Budget,
     CompactionConfig,
     CompactionOutcome,
@@ -1126,3 +1127,64 @@ class TestTheReserveAfterTheShare:
         agent = self._agent(context_window=262_144)
         _adopt_window(agent, 100_000)
         assert agent.llm_provider.max_reply_tokens == 50_000
+
+
+class TestALargeOlderRequestCanBeSummarized:
+    """Kept whole in the head or in the tail, an older paste was out of every phase's
+    reach, and the conversation stayed over the limit for good."""
+
+    def test_it_is_not_pulled_into_the_tail(self) -> None:
+        messages = [
+            _msg("system", "sys"),
+            _msg("user", "hello"),
+            _msg("assistant", "hi"),
+            _msg("user", _long(30_000)),
+            _msg("assistant", "read it"),
+            _msg("user", "and now?"),
+        ]
+        split = TokenBudgetSplitter().split(
+            messages,
+            policy=CompactionPolicy(keep_recent_tokens=1_000),
+            estimator=HeuristicEstimator(),
+        )
+        assert split.tail == messages[4:]
+        assert messages[3] in split.middle
+
+    def test_the_last_message_is_kept_whatever_its_size(self) -> None:
+        messages = [_msg("system", "sys"), _msg("user", "hello"), _msg("user", _long(30_000))]
+        split = TokenBudgetSplitter().split(
+            messages,
+            policy=CompactionPolicy(keep_recent_tokens=1_000),
+            estimator=HeuristicEstimator(),
+        )
+        assert split.tail == messages[2:]
+
+    def test_a_large_first_message_is_not_protected(self) -> None:
+        messages = [_msg("system", "sys"), _msg("user", _long(30_000)), _msg("user", "and?")]
+        split = TokenBudgetSplitter().split(
+            messages,
+            policy=CompactionPolicy(keep_recent_tokens=1_000, protect_first_n=1),
+            estimator=HeuristicEstimator(),
+        )
+        assert split.head == messages[:1]
+
+
+class TestTheSizeOfTheCurrentRequest:
+    def test_is_counted_as_the_threshold_is(self) -> None:
+        """Estimated alone, prose the provider counts at 0.6 of the estimate looked over
+        the threshold, and the CLI blamed the message instead of pointing to /clear."""
+        request = _msg("user", "word " * 12_000)
+        messages = [_msg("system", "sys"), request]
+        estimated = int(HeuristicEstimator().estimate_messages(messages))
+        budget = Budget(
+            context_window=24_000,
+            reserve_tokens=4_000,
+            current_tokens=int(estimated * 0.6),
+            message_tokens=estimated,
+            correction_tokens=int(estimated * 0.6) - estimated,
+            correction_base_tokens=estimated,
+            estimator=HeuristicEstimator(),
+        )
+        assert estimated > budget.threshold_tokens, "the fixture must look over on estimate"
+
+        assert _active()._request_tokens(messages, budget) <= budget.threshold_tokens

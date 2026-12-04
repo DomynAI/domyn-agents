@@ -26,8 +26,8 @@ The estimate counts three characters per token, rounding up, plus a small allowa
 
 The conversation is split in three parts:
 
-- **The head**: the system prompt and the conversation's first message. Never summarized, since it frames the whole conversation.
-- **The tail**: the most recent messages, about `keep_recent_tokens` (20,000 by default) worth, and never more than half the room the conversation has under the threshold, so that a small window can still be compacted. Never compacted, since it is what the agent is working on.
+- **The head**: the system prompt and the conversation's first message. Never summarized, since it frames the whole conversation, unless that message alone is larger than the tail: a pasted document is no framing.
+- **The tail**: the most recent messages, about `keep_recent_tokens` (20,000 by default) worth, and never more than half the room the conversation has under the threshold, so that a small window can still be compacted. Never compacted, since it is what the agent is working on. An earlier message from the user larger than the whole tail stays out of it, so it can be summarized; the last message is always in it.
 - **The middle**: everything in between, which is what gets shortened.
 
 The cut never separates a tool call from its result, which providers would reject.
@@ -35,7 +35,7 @@ The cut never separates a tool call from its result, which providers would rejec
 Compaction happens in two phases:
 
 1. **Pruning.** Each tool output before the tail longer than 200 characters is replaced with a note saying what it was, such as `[fetch_report output dropped to save context — 3 lines. Read it again with read_tool_result(result_id="event_…")]`, with the exit code when the output had one. The agent can read the output again with that call, since the conversation keeps it whole. A sub-agent's task or report, pruned the same way, has no tool output to read and its note gives no call. It needs no model call, and in an agent conversation tool outputs are usually most of the text.
-2. **Summarizing.** If the request is still over the threshold, or over the share of it `prune_target` sets (below), the agent's model is asked to summarize the middle: what was done in it, what the user said there, what was established and what was tried and failed. It lists no open points or next steps, which the steps after it may already have settled, and does not restate the task, which the first and latest messages keep. The summary replaces the middle, as one message starting with `[The earlier conversation has been summarized to save context. This summary replaces it; it was written automatically, not by the user.]`. When the model's reasoning is sent back to it, the same request also summarizes the reasoning of the middle, and that summary opens the reasoning of the first assistant message after it (the `reasoning` option below). The user's latest message is never summarized, wherever the tail begins. If the summary fails, the pruning is kept.
+2. **Summarizing.** If the request is still over the threshold, or over the share of it `prune_target` sets (below), the agent's model is asked to summarize the middle: what was done in it, what the user said there, what was established and what was tried and failed. It lists no open points or next steps, which the steps after it may already have settled, and does not restate the task, which the first and latest messages keep. The summary replaces the middle, as one message starting with `[The earlier conversation has been summarized to save context. This summary replaces it; it was written automatically, not by the user.]`. When the model's reasoning is sent back to it, the same request also summarizes the reasoning of the middle, and that summary opens the reasoning of the first assistant message after it (the `reasoning` option below). The model reads the user's messages and an earlier summary whole, and every other message up to its first 2,000 characters; what it is sent stays under the threshold, so the oldest messages are left out first, and the one that crosses it is cut to its start and end; an earlier summary takes at most half of it, so newer messages always have room; when none fits, nothing is summarized. The user's latest message is never summarized, wherever the tail begins. If the summary fails, or is no shorter than what it would replace, the pruning is kept; in the second case the same part is not summarized again while it stays the same.
 
 With `prune_target` at 1, the default, a pruning that leaves the request just under the threshold is enough, and over a long task the next requests cross it again and compact again, each dropping a few more outputs. A lower `prune_target`, such as 0.8, summarizes whenever pruning leaves less than a fifth of the threshold free, so each compaction leaves room for more turns.
 
@@ -140,7 +140,7 @@ An unknown `strategy` name falls back to `two_phase`, with a warning in the log.
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `enabled` | `bool` | `True` | `False` turns automatic compaction off. |
-| `protect_first_n` | `int` | `1` | Messages after the system prompt that are never compacted. |
+| `protect_first_n` | `int` | `1` | Messages after the system prompt that are never compacted, unless larger than the verbatim tail. |
 | `keep_last_user_messages` | `int` | `1` | The latest user messages a summary never replaces, the model's included. |
 | `prune_tool_results_over_chars` | `int` | `200` | Tool outputs at or below this length are never pruned. |
 | `keep_recent_tool_results` | `int` | `3` | For a [compaction on request](#compacting-on-request): how many of the latest results it leaves alone. |
