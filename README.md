@@ -6,7 +6,7 @@
   <img src="docs/static/img/logo.svg" alt="Domyn" height="60">
 </picture>
 
-The agent harness that gets real work done on your computer, fast, safely and under your control.
+A fast and secure agent harness that gets real work done on your computer, with you in control.
 
 [![CI](https://github.com/domynai/domyn-agents/actions/workflows/ci.yml/badge.svg)](https://github.com/domynai/domyn-agents/actions/workflows/ci.yml)
 [![Coverage](https://github.com/domynai/domyn-agents/raw/coverage-badge/coverage-badge.svg)](https://github.com/domynai/domyn-agents/actions/workflows/ci.yml)
@@ -21,9 +21,9 @@ The agent harness that gets real work done on your computer, fast, safely and un
 
 ---
 
-Domyn Agents turns any AI model into an assistant that works for you. It is great for coding, research and automation, and for complex tasks with many steps. Getting started takes one command and a minute of setup, and it works with any model, from Domyn's own to open models and hosted APIs. Performance is top level: fast, accurate and dependable on real work, and it keeps costs low by using your model efficiently, even on long tasks.
+Domyn Agents turns any AI model into an assistant that works on your computer. It is great for coding, research, automation and complex tasks with many steps. Setup takes one command and about a minute, and it works with Domyn's models, open models and hosted APIs. It delivers high performance on real work, and it keeps costs low on long tasks by shortening the conversation automatically before it outgrows the model.
 
-What sets it apart is that you stay in control. It is secure by design: it asks for your approval before it changes a file or runs a command, and what it runs is kept inside a container by default, away from your passwords, keys and personal files. It is enterprise grade and production ready, from your laptop to your company.
+Domyn Agents is secure by design and leaves you in control. It asks for your approval before it executes a dangerous command, and it runs commands in a container by default, away from your credentials and personal files. It is enterprise grade and production ready, and the same configuration runs on a laptop and in a company deployment.
 
 <br>
 
@@ -75,7 +75,7 @@ The first time, a setup wizard asks for a provider, a model and an API key, and 
 
 Conversations are saved, and `domyn run --resume` picks one up where you left it. Type `/help` in a session to see its commands. See [Interactive sessions](docs/docs/cli/sessions.md).
 
-Domyn Agents is not only a CLI tool: it is a full-fledged framework. Build your own agents in Python or YAML, with your tools, sub-agents and approval rules, then run them with the same `domyn run` or embed them in your own application. See the [documentation](https://domynai.github.io/domyn-agents/) or the [examples](examples/README.md).
+Domyn Agents is also a full framework. You can build your own agents in Python or YAML, with your own tools, sub-agents and approval rules, and run them with `domyn run` or embed them in your application. Refer to the [documentation](https://domynai.github.io/domyn-agents/) or the [examples](examples/README.md).
 
 ## Features
 
@@ -91,7 +91,7 @@ Domyn Agents is not only a CLI tool: it is a full-fledged framework. Build your 
 - **[Persistent memory](docs/docs/guides/conversations-and-memory.md)**: agents remember facts across conversations, in a markdown file you can edit.
 - **[Vision](docs/docs/cli/tools-and-approvals.md)**: with a model that supports vision, the agent can read images from the workspace or attached to a message.
 - **[Decision models](docs/docs/guides/decision-models.md)**: a small model answers typed questions with probabilities, for example to pick skills or judge approvals. Off unless configured.
-- **[A full framework](docs/docs/guides/tools.md)**: a Python library you can import into your own application. Agents, tools, hooks and memory managers are classes you can use and subclass, and a subclass registers itself so a YAML config can name it.
+- **[A full framework](docs/docs/guides/tools.md)**: a Python library you can import into your own application. Agents, tools, hooks and memory managers are classes you can subclass, and a YAML config can reference a subclass by its `type`.
 
 ## Documentation
 
