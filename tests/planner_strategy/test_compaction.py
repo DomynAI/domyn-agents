@@ -1133,9 +1133,8 @@ class TestTheReserveAfterTheShare:
 
 
 class TestAMessageNoWindowHolds:
-    """A pasted text larger than the window a rejection states: no compaction shortens a
-    request, so it was sent again, rejected, and carried by every later request of the
-    conversation."""
+    """A pasted text larger than the window: no compaction shortens a request, so it
+    was sent anyway, rejected, and carried by every later request of the conversation."""
 
     @staticmethod
     def _pasted(chars: int) -> list[LLMMessage]:
@@ -1146,6 +1145,25 @@ class TestAMessageNoWindowHolds:
             _msg("user", _long(chars), source_event_id="paste"),
         ]
 
+    def test_only_a_request_over_the_window_on_its_own_is_found(self) -> None:
+        found = _active().oversized_requests(self._pasted(40_000), _Agent(5_000))
+        assert list(found) == ["paste"]
+        assert found["paste"] >= 10_000
+
+    def test_what_every_request_carries_counts(self) -> None:
+        """A request that fits alone, not with the tool definitions sent beside it."""
+        messages = self._pasted(12_000)
+        tools = [{"type": "function", "function": {"name": "t", "description": "x" * 3_000}}]
+        assert _active().oversized_requests(messages, _Agent(2_250)) == {}
+        assert list(_active().oversized_requests(messages, _Agent(2_250), tools)) == ["paste"]
+
+    def test_a_message_estimated_a_little_over_the_window_goes_out(self) -> None:
+        """Prose costs as little as half its estimate: only a rejection proves it too long."""
+        compactor = _active()
+        messages = self._pasted(16_500)
+        agent = _Agent(5_000)
+        assert compactor.oversized_requests(messages, agent) == {}
+
     def test_against_a_window_a_rejection_stated_the_estimate_is_enough(self) -> None:
         found = _active().oversized_requests(self._pasted(16_500), _Agent(None), window=5_000)
         assert list(found) == ["paste"]
@@ -1153,10 +1171,13 @@ class TestAMessageNoWindowHolds:
     def test_over_the_window_without_any_message_none_is_to_blame(self) -> None:
         """Tool definitions alone over the window: every message would be found."""
         tools = [{"type": "function", "function": {"name": "t", "description": "x" * 30_000}}]
-        assert (
-            _active().oversized_requests(self._pasted(300), _Agent(5_000), tools, window=5_000)
-            == {}
-        )
+        assert _active().oversized_requests(self._pasted(300), _Agent(5_000), tools) == {}
+
+    def test_over_the_window_but_not_twice_it_no_message_is_to_blame(self) -> None:
+        """Measured against twice the window, a message beside them was blamed, and its
+        refusal read as a request smaller than the window."""
+        tools = [{"type": "function", "function": {"name": "t", "description": "x" * 22_500}}]
+        assert _active().oversized_requests(self._pasted(9_000), _Agent(5_000), tools) == {}
 
     def test_against_half_a_rejected_request_a_message_counts_alone(self) -> None:
         """What every request carries is part of the half: added again, a greeting
@@ -1187,7 +1208,7 @@ class TestAMessageNoWindowHolds:
     def test_without_a_window_or_a_strategy_nothing_is_found(self) -> None:
         assert _active().oversized_requests(self._pasted(30_000), _Agent(None)) == {}
         inert = Compactor(strategy=NoOpCompaction())
-        assert inert.oversized_requests(self._pasted(30_000), _Agent(5_000), window=5_000) == {}
+        assert inert.oversized_requests(self._pasted(30_000), _Agent(5_000)) == {}
 
     def test_a_message_left_out_is_not_left_out_again(self) -> None:
         """Its note over what the window leaves: picked again, nothing changed and the
@@ -1214,8 +1235,9 @@ class TestAMessageNoWindowHolds:
         compactor = _active()
         state: dict[str, Any] = {}
         messages = self._pasted(30_000)
-        found = compactor.oversized_requests(messages, _Agent(5_000), window=5_000)
-        compactor.exclude(messages, found, state, "A")
+        compactor.exclude(
+            messages, compactor.oversized_requests(messages, _Agent(5_000)), state, "A"
+        )
 
         later = [*self._pasted(30_000), _msg("user", "what happened?", source_event_id="q")]
         replayed = compactor.replay(later, state, "A")
@@ -1428,19 +1450,35 @@ class TestASubAgentsReportTooLong:
     """A caller without STOP reads a sub-agent's report as a user message: taken for its
     request, a report over the window ended the caller's turn."""
 
+    @pytest.mark.parametrize(
+        "window",
+        # Unknown, a rejection tells; known, it is left out before sending.
+        [None, 3_000],
+        ids=["rejected", "before sending"],
+    )
     @pytest.mark.parametrize("planner", ["tool_use", "tool_use_thought"])
     @pytest.mark.asyncio
-    async def test_is_left_out_and_the_caller_answers(self, planner: str) -> None:
-        main = _Script(replies=[("Reader", '{"task": "read the logs"}'), "Done."], seen=[])
+    async def test_is_left_out_and_the_caller_answers(
+        self, planner: str, window: int | None
+    ) -> None:
+        main = _Script(
+            replies=[("Reader", '{"task": "read the logs"}'), "Done."],
+            seen=[],
+            context_window=window,
+        )
+        question = "what do the logs say?"
         reader = _scripted("Reader", _Script(replies=["log " * 6_000], seen=[]), planner)
         root = _scripted("Main", main, planner, [reader])
 
-        events = await _run(root, "what do the logs say?")
+        events = await _run(root, question)
 
         assert not [e for e in events if e.error_code == "RequestTooLong"]
         answers = [e for e in events if e.event_type == ExecutionEventType.RESPONSE]
         assert answers and answers[-1].author == "Main"
         assert "what do the logs say?" in " ".join(str(m.content) for m in main.seen[-1])
+        if window:
+            # About 8k tokens, over twice the window: never sent.
+            assert len(main.seen) == 2
 
     @pytest.mark.parametrize("planner", ["tool_use", "tool_use_thought"])
     @pytest.mark.asyncio

@@ -1631,10 +1631,17 @@ class Compactor(BaseModel):
         window_stated: bool = True,
     ) -> dict[str, int]:
         """The requests over ``window``, by event id, with their estimated tokens (no
-        correction). Each is counted together with what every request carries (system
-        prompt, turn context, tool definitions) when ``window_stated``; alone when the
-        window is a stand-in."""
-        if not self.active or window is None:
+        correction); without ``window``, over twice the agent's context window. Each is
+        counted together with what every request carries (system prompt, turn context,
+        tool definitions) when ``window_stated``; alone when ``window`` is half a rejected
+        request, which already holds all that."""
+        context_window = window if window is not None else _context_window(agent)
+        limit = window
+        if window is None and context_window is not None:
+            # The estimate counts prose at up to about twice its tokens: only past twice
+            # the window is a message surely over it.
+            limit = 2 * context_window
+        if not self.active or limit is None or context_window is None:
             return {}
         fixed = 0
         if window_stated:
@@ -1644,14 +1651,14 @@ class Compactor(BaseModel):
             fixed += int(self.estimator.estimate_messages(turn_context or []))
             fixed += int(self.estimator.estimate_tool_definitions(tool_defs or []))
             # Over the window by themselves: no message is to blame.
-            if fixed >= window:
+            if fixed >= context_window:
                 return {}
         found: dict[str, int] = {}
         for message in messages:
             if not message.source_event_id or not _is_request(message):
                 continue
             tokens = int(self.estimator.estimate_messages([message]))
-            if fixed + tokens > window:
+            if fixed + tokens > limit:
                 found[message.source_event_id] = tokens
         return found
 

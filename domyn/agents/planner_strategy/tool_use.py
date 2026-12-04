@@ -756,6 +756,22 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
             # A copy of the agent called alongside another keeps its own.
             record = compaction_key(agent.name, interaction_context)
             messages = self.compactor.replay(messages, interaction_context.state, record)
+            # Before compacting: the current request estimated over twice the window is
+            # refused unsent, an earlier message that size is left out and the turn goes
+            # on. A summary would buy nothing.
+            messages, outcome = self.compactor.exclude_oversized(
+                messages,
+                agent,
+                tool_defs,
+                turn_context,
+                interaction_context.state,
+                record,
+                own_requests=_own_request_ids(interaction_context, agent.name),
+            )
+            if outcome is not None:
+                yield outcome
+                if outcome.event_type == ExecutionEventType.ERROR_OCCURRED:
+                    break
             compaction_plan = self.compactor.assess(
                 messages,
                 agent,
@@ -1016,6 +1032,25 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                         )
                     )
                     if recovery is not None:
+                        # The window the rejection stated is the agent's now: a message
+                        # over twice it is left out before compacting for it.
+                        _, outcome = self.compactor.exclude_oversized(
+                            conversation,
+                            agent,
+                            tool_defs,
+                            turn_context,
+                            interaction_context.state,
+                            record,
+                            rejected=True,
+                            own_requests=_own_request_ids(interaction_context, agent.name),
+                        )
+                        if outcome is not None:
+                            yield outcome
+                            if outcome.event_type == ExecutionEventType.ERROR_OCCURRED:
+                                break
+                            # The same step again, without it.
+                            iteration -= 1
+                            continue
                         if not overflow_retried:
                             overflow_retried = True
                             logger.warning(

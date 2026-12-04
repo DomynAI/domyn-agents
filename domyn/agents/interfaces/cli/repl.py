@@ -106,6 +106,9 @@ from domyn.agents.planner_strategy.context_management.budget import (
     CONTEXT_USAGE_METADATA_KEY,
     ContextUsage,
 )
+from domyn.agents.planner_strategy.context_management.compaction import (
+    REQUEST_TOO_LONG,
+)
 from domyn.agents.runner import PushResult, Runner
 from domyn.agents.skills import LocalDirSkillSource, SkillNotFoundError, SkillsRuntime
 from domyn.agents.skills.integration import attach_skills
@@ -414,6 +417,9 @@ class Repl:
         # never have to care whether the caller passed a relative path.
         self._config_file = config_file.resolve() if config_file is not None else None
         self._state = SessionState()
+        # The agent whose request was refused as over its window, unsent: after the turn,
+        # say where that window is declared.
+        self._refused_agent: str | None = None
         # What the last session left, with `-v` set on top like `/verbose` would; saved
         # whole, by `save`, whenever one of them changes.
         self._prefs = CliState.load()
@@ -1396,11 +1402,50 @@ class Repl:
                 style=self._theme.style("accent"),
                 highlight=False,
             )
+        hint = self._declared_window_hint(self._refused_agent) if self._refused_agent else None
+        self._refused_agent = None
+        if hint:
+            self._console.print(f"  {hint}", style=self._theme.style("meta"), highlight=False)
         shown = context_view.indicator(self._state.last_usage)
         if shown is None:
             return
         text, style_name = shown
         self._console.print(f"  {text}", style=self._theme.style(style_name), highlight=False)
+
+    def _declared_window_hint(self, agent_name: str) -> str | None:
+        """The line saying where the window of ``agent_name`` is declared, so it can be
+        raised; ``None`` when the config does not declare it, or a rejection lowered it."""
+        provider = getattr(self._agent_named(agent_name), "llm_provider", None)
+        window = getattr(provider, "context_window", None)
+        if not isinstance(window, int):
+            return None
+        entries = (self._config or {}).get("llm_providers") or []
+        name = getattr(provider, "name", None)
+        entry = next((e for e in entries if isinstance(e, dict) and e.get("name") == name), {})
+        declared_key = next((k for k in ("context_window", "max_model_len") if entry.get(k)), None)
+        # Not declared here, or a rejection stated a smaller window and capped it: raising
+        # the declaration would not lift that.
+        if declared_key is None or entry[declared_key] != window:
+            return None
+        config_file = self._config_file or config_path()
+        return (
+            f"The window, {window:,} tokens, is `{declared_key}` in {config_file}: "
+            "if the model takes more, raise it there."
+        )
+
+    def _agent_named(self, name: str) -> Any:
+        """The agent of the tree called ``name``, ``None`` when none is."""
+        pending, seen = [self._agent], set()
+        while pending:
+            agent = pending.pop()
+            if getattr(agent, "name", None) == name:
+                return agent
+            if id(agent) not in seen:
+                seen.add(id(agent))
+                pending.extend(
+                    a for a in getattr(agent, "sub_agents", None) or [] if not isinstance(a, str)
+                )
+        return None
 
     def _record_usage(self, event: BaseEvent) -> None:
         """Collect the context measurement, or a model call's cost, if the event carries one.
@@ -1417,6 +1462,12 @@ class Repl:
         """
         metadata = event.metadata or {}
         usage = self._state.last_usage
+        if event.error_code == REQUEST_TOO_LONG:
+            # After a rejection the window in use is the one the rejection stated, not the
+            # config's: no hint about where it is declared.
+            if not metadata.get("rejected"):
+                self._refused_agent = event.author or getattr(self._agent, "name", "")
+            return
         if event.event_type is ExecutionEventType.CONTEXT_COMPACTED:
             saved = metadata.get("tokens_saved")
             if usage is not None and isinstance(saved, int) and saved > 0:
