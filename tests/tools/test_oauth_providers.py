@@ -14,7 +14,7 @@ import pytest
 from key_value.aio.stores.filetree import FileTreeStore
 from key_value.aio.stores.memory import MemoryStore
 from mcp.client.auth import AuthorizationCodeResult
-from mcp.client.auth.exceptions import OAuthTokenError
+from mcp.client.auth.exceptions import OAuthFlowError, OAuthTokenError
 from mcp.shared.auth import OAuthMetadata, OAuthToken
 from pydantic import ValidationError
 
@@ -325,13 +325,12 @@ class _RedirectReachedError(Exception):
     """Raised in place of opening a browser: the flow got past discovery."""
 
 
-@pytest.mark.asyncio
-async def test_a_root_issuer_advertised_with_its_trailing_slash_does_not_fail_discovery():
-    """Google's protected resource metadata advertises "https://accounts.google.com/" while its
-    authorization server metadata names "https://accounts.google.com" as issuer: the flow must
-    reach the authorization redirect instead of failing with an issuer mismatch."""
-    mcp_url = "https://gmailmcp.googleapis.com/mcp/v1"
-    issuer = "https://accounts.google.com"
+async def _discover(advertised: str, metadata_issuer: str) -> str:
+    """Runs the 401-triggered flow against a resource whose PRM advertises `advertised` and whose
+    authorization server metadata names `metadata_issuer`; returns the authorization URL the flow
+    reached, or raises what discovery raised."""
+    mcp_url = "https://mcp.example.com/mcp"
+    host = advertised.rstrip("/")
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         url = str(request.url)
@@ -341,15 +340,15 @@ async def test_a_root_issuer_advertised_with_its_trailing_slash_does_not_fail_di
             )
         if "/.well-known/oauth-protected-resource" in url:
             return httpx2.Response(
-                200, json={"resource": mcp_url, "authorization_servers": [f"{issuer}/"]}
+                200, json={"resource": mcp_url, "authorization_servers": [advertised]}
             )
-        if url.startswith(f"{issuer}/.well-known/"):
+        if url.startswith(f"{host}/.well-known/"):
             return httpx2.Response(
                 200,
                 json={
-                    "issuer": issuer,
-                    "authorization_endpoint": f"{issuer}/o/oauth2/v2/auth",
-                    "token_endpoint": "https://oauth2.googleapis.com/token",
+                    "issuer": metadata_issuer,
+                    "authorization_endpoint": f"{host}/authorize",
+                    "token_endpoint": f"{host}/token",
                     "response_types_supported": ["code"],
                     "code_challenge_methods_supported": ["S256"],
                 },
@@ -369,24 +368,38 @@ async def test_a_root_issuer_advertised_with_its_trailing_slash_does_not_fail_di
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler), auth=provider) as client:
         with pytest.raises(_RedirectReachedError) as exc_info:
             await client.post(mcp_url, json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    return str(exc_info.value)
 
-    assert str(exc_info.value).startswith(f"{issuer}/o/oauth2/v2/auth?")
 
-
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("advertised", "selected"),
+    ("advertised", "metadata_issuer"),
     [
+        # Google: PRM with the slash, metadata without it.
         ("https://accounts.google.com/", "https://accounts.google.com"),
-        ("https://accounts.google.com", "https://accounts.google.com"),
-        ("https://auth.example.com/realms/acme/", "https://auth.example.com/realms/acme/"),
-        ("https://auth.example.com/realms/acme", "https://auth.example.com/realms/acme"),
+        # Auth0: the issuer really ends in the slash, in PRM and metadata alike.
+        ("https://tenant.auth0.com/", "https://tenant.auth0.com/"),
+        ("https://auth.example.com", "https://auth.example.com"),
+        ("https://auth.example.com", "https://auth.example.com/"),
     ],
 )
-def test_only_the_root_trailing_slash_of_the_authorization_server_is_dropped(advertised, selected):
-    provider = build_oauth_provider(
-        OAuthProviderConfig(name="p", type="in_memory"), "https://mcp.example.com/mcp"
-    )
+async def test_a_root_issuer_with_or_without_its_trailing_slash_passes_discovery(
+    advertised, metadata_issuer
+):
+    authorization_url = await _discover(advertised, metadata_issuer)
 
-    assert (
-        provider._select_authorization_server([advertised, "https://other.example.com"]) == selected
-    )
+    assert authorization_url.startswith(f"{advertised.rstrip('/')}/authorize?")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("advertised", "metadata_issuer"),
+    [
+        ("https://auth.example.com/", "https://evil.example.com"),
+        # Only a root issuer's slash is forgiven, as in the SDK's `issuers_match`.
+        ("https://auth.example.com/realms/acme/", "https://auth.example.com/realms/acme"),
+    ],
+)
+async def test_any_other_issuer_mismatch_still_fails_discovery(advertised, metadata_issuer):
+    with pytest.raises(OAuthFlowError, match="issuer mismatch"):
+        await _discover(advertised, metadata_issuer)

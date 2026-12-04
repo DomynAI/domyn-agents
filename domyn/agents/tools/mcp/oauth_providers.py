@@ -454,25 +454,24 @@ _mcp_oauth2.get_client_metadata_scopes = _patched_get_client_metadata_scopes  # 
 # §3.3), so the 401-triggered flow fails with "Authorization server metadata
 # issuer mismatch" before any authorization. The SDK already treats the two
 # forms as the same issuer elsewhere (`issuers_match`: on the no-PRM path and
-# for stored client credentials), just not on this one; dropping the slash
-# where the authorization server is selected is the extension point it offers.
-# Patched on the base class rather than on `OAuth` so every provider gets it,
-# agents-service's own `OAuthClientProvider` subclass included.
+# for stored client credentials), just not on this one, so the check itself
+# is relaxed to `issuers_match`. The advertised value is left as it is: a
+# server whose issuer does end in the slash (Auth0's) still matches exactly.
+# Patching the check rather than `_select_authorization_server` also covers
+# the providers that override the selection (the SDK's client-credentials
+# ones), since every flow goes through it.
 
-_original_select_authorization_server = _mcp_oauth2.OAuthClientProvider._select_authorization_server
-
-
-def _patched_select_authorization_server(self: OAuthClientProvider, advertised: list[str]) -> str:
-    selected = _original_select_authorization_server(self, advertised)
-    parsed = urlparse(selected)
-    if parsed.path == "/" and not parsed.query and not parsed.fragment:
-        return f"{parsed.scheme}://{parsed.netloc}"
-    return selected
+_original_validate_metadata_issuer = _mcp_oauth_utils.validate_metadata_issuer
 
 
-_mcp_oauth2.OAuthClientProvider._select_authorization_server = (  # type: ignore[method-assign]
-    _patched_select_authorization_server
-)
+def _patched_validate_metadata_issuer(oauth_metadata: OAuthMetadata, expected_issuer: str) -> None:
+    if _mcp_oauth_utils.issuers_match(str(oauth_metadata.issuer), expected_issuer):
+        return
+    _original_validate_metadata_issuer(oauth_metadata, expected_issuer)
+
+
+_mcp_oauth_utils.validate_metadata_issuer = _patched_validate_metadata_issuer
+_mcp_oauth2.validate_metadata_issuer = _patched_validate_metadata_issuer  # type: ignore[attr-defined]
 
 
 # --- Serialize concurrent authorization round trips sharing a callback port -
