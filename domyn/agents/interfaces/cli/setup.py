@@ -48,6 +48,7 @@ from domyn.agents.interfaces.cli.config import (
     AUTO_CONTEXT_WINDOW,
     DECISION_LEVEL_BLURB,
     DECISION_LEVELS,
+    DEFAULT_CONTEXT_WINDOW,
     DEFAULT_DECISION_KEY_ENV,
     LOCAL_SKILLS_DIRS,
     MEMORY_DECIDER_BLURB,
@@ -650,7 +651,8 @@ def _ask_context_window(console: Console, theme: Theme, current: int | None) -> 
         raw = _ask(
             console,
             theme,
-            f"Context window (tokens, empty = {AUTO_CONTEXT_WINDOW})",
+            f"Context window (tokens, empty = {AUTO_CONTEXT_WINDOW}: the provider's, "
+            f"else {DEFAULT_CONTEXT_WINDOW:,} assumed)",
             display,
             default=AUTO_CONTEXT_WINDOW,
         )

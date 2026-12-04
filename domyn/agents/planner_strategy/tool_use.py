@@ -35,6 +35,7 @@ from pydantic import field_validator, model_validator
 from domyn.agents.core import (
     AGENT_ERROR_CODE,
     AGENT_ERROR_MESSAGE,
+    ANSWER_CUT_METADATA_KEY,
     METADATA_FORWARD_VERBATIM,
     METADATA_FORWARD_VERBATIM_SOURCE_ID,
     METADATA_FORWARD_VERBATIM_SOURCE_KEY,
@@ -60,8 +61,10 @@ from domyn.agents.llm.base import (
     context_limit_from_error,
     is_context_overflow,
     is_transient,
+    may_be_context_overflow,
     token_usage_metadata,
 )
+from domyn.agents.llm.context_window import doubt_assumed_window
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.base import BasePlannerStrategy
 from domyn.agents.planner_strategy.context_injection import (
@@ -73,6 +76,7 @@ from domyn.agents.planner_strategy.context_management.agentic import with_usage_
 from domyn.agents.planner_strategy.context_management.compaction import (
     Compactor,
     compaction_key,
+    window_from_cut_answer,
 )
 from domyn.agents.planner_strategy.context_management.tool_use import ToolUseContextManager
 from domyn.agents.planner_strategy.utils import (
@@ -780,7 +784,9 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                 state=interaction_context.state,
                 key=record,
             )
-            if compaction_plan.needed:
+            if compaction_plan.needed and not self.compactor.waits_for_rejection(
+                messages, agent, tool_defs, turn_context, compaction_plan.budget
+            ):
                 yield self.compactor.start_event(compaction_plan, agent.name)
                 messages, compaction_done = await self.compactor.run(
                     messages, compaction_plan, interaction_context.state, agent.name, record
@@ -1111,6 +1117,10 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                             break
                         iteration -= 1
                         continue
+                    if may_be_context_overflow(e):
+                        # Maybe too long in words we do not read: an assumed window that
+                        # was a lower bound is a limit again, and compacts.
+                        doubt_assumed_window(getattr(agent, "llm_provider", None))
                     logger.error(f"LLM generation failed: {type(e).__name__}")
                     logger.debug(
                         f"LLM generation failed: {e}",
@@ -1127,14 +1137,27 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                     )
                     break
 
+            # An answer cut because the request filled a window nobody reported: the
+            # front-end says so, with the window to declare. Read before `observe`
+            # raises the assumed window to it.
+            cut_at = window_from_cut_answer(getattr(agent, "llm_provider", None), response)
             # What the provider counted for this request: the base the next one is
             # measured from (see `Compactor.observe`).
-            self.compactor.observe(
+            counted = self.compactor.observe(
                 getattr(response, "usage", None),
                 usage_metadata,
                 interaction_context.state,
                 record,
                 getattr(agent, "llm_provider", None),
+            )
+            # The request measured again, now that the count is its correction: what a
+            # front-end shows is the size the model took, against the window after it.
+            measured = (
+                self.compactor.usage_metadata(
+                    messages, tool_defs, agent, interaction_context.state, turn_context, key=record
+                )
+                if counted
+                else {}
             )
 
             # With thought, reasoning is normally carried by the action it produced,
@@ -1154,7 +1177,9 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                 author=agent.name,
                 content=[Part(text="LLM response received", thought=final_thought)],
                 is_partial=False,
-                metadata=token_usage_metadata(token_usage),
+                metadata=token_usage_metadata(token_usage)
+                | measured
+                | ({ANSWER_CUT_METADATA_KEY: cut_at} if cut_at else {}),
             )
 
             if gave_up_on_malformed_json:

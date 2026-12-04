@@ -11,6 +11,7 @@ import pytest
 from domyn.agents.llm.base import (
     context_limit_from_error,
     is_context_overflow,
+    may_be_context_overflow,
     reported_prompt_tokens,
 )
 
@@ -64,6 +65,22 @@ def test_vllms_encoder_budget_is_neither_overflow_nor_a_window() -> None:
     )
     assert is_context_overflow(error) is False
     assert context_limit_from_error(error) is None
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "maybe"),
+    [
+        (413, "", True),
+        (400, "Request exceeds the input limit of this deployment", True),
+        (400, "Invalid 'tool_choice': no function named 'x'", False),
+        (429, "token limit per minute exceeded", False),
+    ],
+    ids=["413", "400-size", "400-argument", "rate-limit"],
+)
+def test_a_rejection_may_be_too_long_only_when_it_speaks_of_size(
+    status: int, body: str, maybe: bool
+) -> None:
+    assert may_be_context_overflow(_rejection(status, body)) is maybe
 
 
 def test_only_a_rejected_request_counts() -> None:

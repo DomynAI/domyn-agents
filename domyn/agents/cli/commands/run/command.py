@@ -39,6 +39,7 @@ from domyn.agents.interfaces.cli.prompt import interactive_terminal
 from domyn.agents.interfaces.cli.repl import APPLICATION_NAME, USER_ID, Repl
 from domyn.agents.interfaces.cli.setup import run_setup
 from domyn.agents.interfaces.cli.update_check import update_notice
+from domyn.agents.llm.context_window import has_assumed_window
 from domyn.agents.loader import load_application_from_file
 from domyn.agents.logger import get_logger
 from domyn.agents.skills import (
@@ -322,7 +323,17 @@ async def start_session(
     # default. An explicit file is left to the runner, which asks per turn and
     # assumes nothing — as for any agent built outside the CLI.
     if config_file is not None and config_file.resolve() == config_path().resolve():
-        await apply_context_window(getattr(agent, "llm_provider", None))
+        provider = getattr(agent, "llm_provider", None)
+        await apply_context_window(provider)
+        if show_status and provider is not None and has_assumed_window(provider):
+            console.print(
+                f"  Context window not reported by the provider: {provider.context_window:,} "
+                f"tokens assumed. Set `context_window` on the provider{_where(config_file)}, "
+                "or an answer can be cut off at the model's limit.\n",
+                style=theme.style("meta"),
+                highlight=False,
+                markup=False,
+            )
 
     # Outside the status block: a listed skill that is not there is a warning, not
     # decoration, so `--no-banner` and a one-shot prompt still say it.

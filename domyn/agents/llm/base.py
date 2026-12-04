@@ -8,7 +8,7 @@ from enum import StrEnum, auto
 from typing import Any, ClassVar
 
 import httpx
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from domyn.agents.core import TOKEN_USAGE_METADATA_KEY
 from domyn.agents.llm.context_window import (
@@ -331,6 +331,22 @@ def is_context_overflow(error: BaseException) -> bool:
     return body is not None and bool(_CONTEXT_OVERFLOW.search(body))
 
 
+_SIZE_WORDS = re.compile(
+    r"token|length|context|exceed|too long|too large|limit|size", re.IGNORECASE
+)
+"""Words a "too long" in any wording uses, and an invalid argument does not."""
+
+
+def may_be_context_overflow(error: BaseException) -> bool:
+    """Whether a rejection may be a prompt too long in words `is_context_overflow` does
+    not read: a 413, or a 400 whose body speaks of size."""
+    response = getattr(error, "response", None)
+    if getattr(response, "status_code", None) == 413:
+        return True
+    body = _rejection_body(error)
+    return body is not None and bool(_SIZE_WORDS.search(body))
+
+
 _CONTEXT_LIMIT = (
     re.compile(r"maximum context length is (\d+) tokens", re.IGNORECASE),
     re.compile(r"maximum context length \((\d+)\)", re.IGNORECASE),
@@ -550,6 +566,12 @@ class BaseLLMProvider(BaseModel, ABC):
             "context-window policy is inert without it."
         ),
     )
+    _assumed_window: int | None = PrivateAttr(default=None)
+    """The window a host assumed for it (`assume_context_window`): assumed while
+    ``context_window`` is still that."""
+    _window_is_lower_bound: bool = PrivateAttr(default=False)
+    """The assumed window was raised to a request the model took (`raise_assumed_window`):
+    the real one is at least that."""
 
     max_reply_keys: ClassVar[tuple[str, ...]] = ("max_tokens", "max_completion_tokens")
     """The request keys that carry the reply's ceiling (``max_reply_tokens``): the

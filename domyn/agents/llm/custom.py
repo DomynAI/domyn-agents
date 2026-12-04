@@ -295,6 +295,7 @@ class CustomLLMProvider(BaseLLMProvider):
                 usage=usage,
                 generated_tokens=token_count,
                 execution_time=time.time() - start,
+                finish_reason=finish_reason,
             )
 
         log_inference_response(

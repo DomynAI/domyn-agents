@@ -333,6 +333,10 @@ METADATA_STEERING = "steering"
 # ``cache_write_tokens``, ``reasoning_tokens`` when reported, plus ``requests``
 # (retries within one LLM_END are summed). Absent when the provider reported none.
 TOKEN_USAGE_METADATA_KEY = "token_usage"
+# Set on LLM_END by the tool-use planners when the server cut an answer at a window the
+# provider does not report: that window, as prompt plus answer
+# (``window_from_cut_answer``, ``context_management/compaction.py``).
+ANSWER_CUT_METADATA_KEY = "answer_cut_at_window"
 # Generic agent-side failure surfaced through ERROR_OCCURRED events.
 AGENT_ERROR_CODE = "AGENT_ERROR"
 AGENT_ERROR_MESSAGE = "The agent encountered an error while responding."

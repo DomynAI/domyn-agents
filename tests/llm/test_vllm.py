@@ -636,6 +636,22 @@ class TestVLLMGenerateStreaming:
 
     @pytest.mark.asyncio
     @respx.mock
+    async def test_the_closing_chunk_says_why_the_answer_ended(self) -> None:
+        """The usage and the finish reason together tell an answer cut by the window."""
+        cut = {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}
+        usage = {"choices": [], "usage": {"prompt_tokens": 85, "completion_tokens": 18}}
+        body = _sse(_delta_chunk(content="Hello"), cut, usage)
+        respx.post(VLLM_URL).mock(return_value=httpx.Response(200, content=body))
+
+        chunks = [
+            r
+            async for r in self.provider.generate_streaming([LLMMessage(role="user", content="Hi")])
+        ]
+
+        assert chunks[-1].truncated and chunks[-1].usage == usage["usage"]
+
+    @pytest.mark.asyncio
+    @respx.mock
     async def test_streaming_usage_travels_with_the_tool_calls(self) -> None:
         """With tool calls the last chunk is the one carrying them: the usage
         goes there, not after it, where a consumer would take it for the answer."""

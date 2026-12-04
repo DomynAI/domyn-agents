@@ -63,7 +63,12 @@ from typing import TYPE_CHECKING, Any
 
 from rich.text import Text
 
-from domyn.agents.core import METADATA_TOOL_BATCH, BaseEvent, ExecutionEventType
+from domyn.agents.core import (
+    ANSWER_CUT_METADATA_KEY,
+    METADATA_TOOL_BATCH,
+    BaseEvent,
+    ExecutionEventType,
+)
 from domyn.agents.interfaces.cli.calls import as_written, summary
 from domyn.agents.interfaces.cli.markdown import MarkdownStream, render_markdown
 from domyn.agents.memory.managers.base import MemoryAsset
@@ -294,6 +299,7 @@ class EventRenderer:
             # showing the thinking does not mean showing every lifecycle event.
             self._render_thoughts(event)
             self._render_lifecycle(event)
+            self._render_answer_cut(event)
         elif kind is ExecutionEventType.TOOL_START:
             self._render_tool_start(event)
         elif kind is ExecutionEventType.TOOL_END:
@@ -427,6 +433,26 @@ class EventRenderer:
             if value == "deny":
                 return "decision_deny"
         return "decision"
+
+    def _render_answer_cut(self, event: BaseEvent) -> None:
+        """An answer cut because the request filled a window the provider does not
+        report: said under it, with the window to declare so the conversation is
+        compacted before that happens again."""
+        window = (event.metadata or {}).get(ANSWER_CUT_METADATA_KEY)
+        if not isinstance(window, int):
+            return
+        self._work(
+            f"answer cut off: the conversation probably filled the model's context window "
+            f"({_thousands(window)} tokens), which its provider does not report",
+            "warning",
+        )
+        self._work(
+            f"set `context_window: {window}` on the provider in the configuration "
+            "(/config shows the file) to compact before that happens, unless a limit on "
+            "the answer's length cut it",
+            "warning",
+            detail=True,
+        )
 
     def _render_compacted(self, event: BaseEvent) -> None:
         """How it went, with the numbers.
