@@ -659,8 +659,8 @@ class TestTheCommand:
         # Listed as the project's own copies, the ones that would run. Long paths
         # wrap, so they are looked for with every space taken out.
         unwrapped = "".join(result.output.split())
-        assert f"{project.resolve()}/code/run.py" in unwrapped
-        assert f"{project.resolve()}/skills/helper.py" in unwrapped
+        assert str(project.resolve() / "code" / "run.py") in unwrapped
+        assert str(project.resolve() / "skills" / "helper.py") in unwrapped
         assert "Checkthemcarefully" in unwrapped
         assert ("Importthiscode?" in unwrapped) is terminal
         assert "Importaborted" in unwrapped
