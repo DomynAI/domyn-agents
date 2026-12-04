@@ -36,7 +36,11 @@ import is where it is asked about, once: ``code/`` is copied with the rest, and 
 the wizard `domyn setup` lists every file the project would run (`ProjectImport.code`,
 from `export.executed_references`, as the project's own copies, so what is checked is
 what runs), warns that they run and must be checked, and asks. On a no, or with no
-terminal to ask on, the import is aborted and the project removed.
+terminal to ask on, the import is aborted and the project removed. A third answer
+imports the rest (`ProjectImport.drop_code`): every tool and hook that runs code is
+left out, with a tool a hook of that kind was shaping, and a browser program key, so
+the browser uses its default; the copies under ``code/`` nothing names any more are
+deleted.
 
 **The memory setting is imported, the memories are not.** An export keeps each
 agent's ``memory_manager``, its file named ``${DOMYN_PROJECT_DIR}/…`` or as the global
@@ -52,6 +56,7 @@ links and the files a domyn home keeps for its owner alone (`is_private`) are no
 nor the session's working state at the top (`StateFolders`).
 """
 
+import contextlib
 import functools
 import shutil
 import tempfile
@@ -67,8 +72,10 @@ from domyn.agents.interfaces.cli.config import (
     read_raw_config,
 )
 from domyn.agents.interfaces.cli.export import (
+    CODE_DIR,
     INFO_FILENAME,
     INFO_VERSION_KEY,
+    CodeReference,
     PrivatePlaces,
     executed_references,
     external_files_outside,
@@ -76,7 +83,7 @@ from domyn.agents.interfaces.cli.export import (
     is_private,
     paths_outside_project,
 )
-from domyn.agents.tools.builtin.session import StateFolders
+from domyn.agents.tools.builtin.session import PROJECT_DIR_VAR, StateFolders
 
 
 class ProjectImportError(Exception):
@@ -98,6 +105,59 @@ class ProjectImport(BaseModel):
     info: dict[str, str] = Field(default_factory=dict)
     """What the export's ``.info`` records (`export.export_info`), every value
     as text; empty when it has none (an export older than the file, or edited)."""
+
+    def drop_code(self, project: Path) -> list[str]:
+        """Leave out of the project everything that runs code of its own, and return
+        what was left out, one line each.
+
+        A top-level hook that runs a file goes, and so does its name from every agent;
+        a tool that runs a file goes, and so does one with a hook that does (written in
+        its ``hooks`` or named there), since that hook shapes its calls, its results or
+        whether it is approved, and the tool without it is not the tool the export
+        describes; its name goes from every agent. A browser ``executable_path`` or
+        ``binary`` goes, so the browser tools use their default program. The config in
+        ``project`` is written again, and the copies under ``code/`` that a dropped
+        entry named are deleted: nothing names them any more."""
+        config = self.config
+        refs = executed_references(config)
+        hooks = config.get("hooks") or []
+        code_hooks = {int(ref.keys[1]) for ref in refs if ref.keys[0] == "hooks"}
+        dropped_hooks = {_name_of(hooks[i]) for i in code_hooks}
+        if "hooks" in config:
+            config["hooks"] = [h for i, h in enumerate(hooks) if i not in code_hooks]
+
+        said: list[str] = []
+        dropped_tools: set[str] = set()
+        kept_tools: list[Any] = []
+        for i, entry in enumerate(config.get("tools") or []):
+            reason = _why_tool_runs_code(i, entry, refs, dropped_hooks)
+            if reason is None:
+                kept_tools.append(entry)
+            else:
+                dropped_tools.add(_name_of(entry))
+                said.append(f"tool {_name_of(entry)!r}{reason}")
+        if "tools" in config:
+            config["tools"] = kept_tools
+        said.extend(f"hook {name!r}" for name in sorted(dropped_hooks))
+
+        for ref in refs:
+            if ref.keys[0] == "tool_bundles":
+                _, bundle, _, key = ref.keys
+                del config["tool_bundles"][bundle]["browser"][key]
+                said.append(f"{ref.where} (the browser tools use their default)")
+
+        for agent in config.get("agents") or []:
+            if not isinstance(agent, dict):
+                continue
+            for key, dropped in (("tools", dropped_tools), ("hooks", dropped_hooks)):
+                if isinstance(agent.get(key), list):
+                    agent[key] = [x for x in agent[key] if _name_of(x) not in dropped]
+        (project / CONFIG_FILENAME).write_text(
+            yaml.safe_dump(config, sort_keys=False), encoding="utf-8"
+        )
+        _delete_code_copies(project, [ref.written for ref in refs])
+        self.code = []
+        return said
 
     @property
     def exported_with(self) -> str | None:
@@ -122,6 +182,54 @@ class ProjectImport(BaseModel):
                 "version wrote them, and may not match what this one expects."
             )
         return None
+
+
+def _name_of(entry: Any) -> str:
+    """A tool or hook as an agent or a tool names it: the name, or the entry's own."""
+    return str(entry.get("name")) if isinstance(entry, dict) else str(entry)
+
+
+def _why_tool_runs_code(
+    index: int, entry: Any, refs: list[CodeReference], dropped_hooks: set[str]
+) -> str | None:
+    """Why the tool at ``index`` runs code, as the end of a line, or ``None``."""
+    for ref in refs:
+        if ref.keys[:2] != ("tools", index):
+            continue
+        if ref.keys[2] == "hooks":
+            hook = entry["hooks"][ref.keys[3]]
+            return f", whose hook {_name_of(hook)!r} runs code"
+        return ""
+    hooks = entry.get("hooks") if isinstance(entry, dict) else None
+    for hook in hooks if isinstance(hooks, list) else []:
+        if isinstance(hook, str) and hook in dropped_hooks:
+            return f", whose hook {hook!r} runs code"
+    return None
+
+
+def _delete_code_copies(project: Path, written: list[Any]) -> None:
+    """Delete the files under the project's ``code/`` that ``written`` names, as
+    ``${DOMYN_PROJECT_DIR}/code/…``, and the folder when it is left empty. Anything
+    else is left where it is: a file in a skill's folder belongs to the skill."""
+    folder = project / CODE_DIR
+    if is_link(folder) or not folder.is_dir():
+        return
+    prefix = f"${{{PROJECT_DIR_VAR}}}/"
+    for value in written:
+        if not isinstance(value, str) or not value.startswith(prefix):
+            continue
+        relative = PurePosixPath(value.removeprefix(prefix))
+        if (
+            relative.parts[:1] != (CODE_DIR,)
+            or ".." in relative.parts
+            or "$" in value[len(prefix) :]
+        ):
+            continue
+        path = project.joinpath(*relative.parts)
+        if not is_link(path) and path.is_file():
+            path.unlink()
+    with contextlib.suppress(OSError):
+        folder.rmdir()  # only when empty
 
 
 def import_project(source: Path, project: Path) -> ProjectImport:

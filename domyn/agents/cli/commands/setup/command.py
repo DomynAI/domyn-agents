@@ -1,13 +1,14 @@
 """``domyn setup`` — configure the provider, model and default agent."""
 
 import shutil
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, NoReturn
 
 import typer
 from rich.console import Console
 
-from domyn.agents.cli.project import ProjectOption, ask_yes, select_project
+from domyn.agents.cli.project import ProjectOption, select_project
 from domyn.agents.interfaces.cli import Theme
 from domyn.agents.interfaces.cli.config import (
     ProjectError,
@@ -22,6 +23,7 @@ from domyn.agents.interfaces.cli.project_import import (
 )
 from domyn.agents.interfaces.cli.project_trust import code_files
 from domyn.agents.interfaces.cli.prompt import interactive_terminal
+from domyn.agents.interfaces.cli.select import select
 from domyn.agents.interfaces.cli.setup import render_config, run_setup
 
 console = Console()
@@ -81,9 +83,28 @@ def _fail(message: str, theme: Theme) -> NoReturn:
     raise typer.Exit(1)
 
 
-def _accept_code(imported: ProjectImport, folder: Path, theme: Theme) -> bool:
+class CodeChoice(StrEnum):
+    """What to do with the code an export runs."""
+
+    ABORT = "no"
+    WITH = "yes"
+    WITHOUT = "without it"
+
+
+_CODE_CHOICES: dict[str, str] = {
+    CodeChoice.ABORT: "stop: nothing is imported",
+    CodeChoice.WITH: "import the project with this code, which then runs unasked",
+    CodeChoice.WITHOUT: (
+        "import the rest: the tools and hooks that run code are left out, and the "
+        "browser tools use their default program"
+    ),
+}
+
+
+def _decide_code(imported: ProjectImport, theme: Theme) -> CodeChoice:
     """List the files the imported project would run, warn that they run and must be
-    checked, and ask: no unless the user says yes, and no without a terminal to ask on.
+    checked, and ask whether to import them, the rest without them, or nothing: nothing
+    unless the user says otherwise, and without a terminal to ask on.
 
     Asked here, once, because it is never asked again: a project imported is used by
     name, and trusted as it is (`select_project`). The files listed are the project's
@@ -95,14 +116,28 @@ def _accept_code(imported: ProjectImport, folder: Path, theme: Theme) -> bool:
         f"files, now in the new project:\n{files}"
         "  Imported, they run with everything you can do on this machine, every time the "
         "project's agent starts or opens a browser, without being asked about again. "
-        "Check them carefully before you accept.",
+        "Check them carefully before you accept, or import the project without them.",
         style=theme.style("warning"),
         highlight=False,
         markup=False,
     )
     if not interactive_terminal():
-        return False
-    return ask_yes(console, theme, "Import this code?")
+        return CodeChoice.ABORT
+    answer = select(
+        console,
+        theme,
+        "Import this code?",
+        [str(choice) for choice in CodeChoice],
+        current=CodeChoice.ABORT,
+        descriptions=_CODE_CHOICES,
+        aliases={
+            "n": CodeChoice.ABORT.value,
+            "y": CodeChoice.WITH.value,
+            "w": CodeChoice.WITHOUT.value,
+        },
+        max_tries=3,
+    )
+    return CodeChoice(answer) if answer is not None else CodeChoice.ABORT
 
 
 def _import_and_set_up(source: Path, project: str | None, theme: Theme) -> None:
@@ -132,13 +167,27 @@ def _import_and_set_up(source: Path, project: str | None, theme: Theme) -> None:
             highlight=False,
             markup=False,
         )
-    if imported.code and not _accept_code(imported, folder, theme):
+    choice = _decide_code(imported, theme) if imported.code else CodeChoice.WITH
+    if choice is CodeChoice.ABORT:
         shutil.rmtree(folder, ignore_errors=True)
         _fail(
             f"Import aborted: the code of {source} was not accepted, and nothing was "
             "imported. Check the files listed above, then import again from a terminal "
-            "and accept them.",
+            "and accept them, or import the project without them.",
             theme,
+        )
+    if choice is CodeChoice.WITHOUT:
+        try:
+            left_out = imported.drop_code(folder)
+        except OSError as exc:
+            shutil.rmtree(folder, ignore_errors=True)
+            _fail(f"Cannot import {source} without its code: {exc}", theme)
+        console.print(
+            "  Imported without its code. Left out:\n"
+            + "".join(f"    {line}\n" for line in left_out),
+            style=theme.style("meta"),
+            highlight=False,
+            markup=False,
         )
 
     if run_setup(console, theme, imported.config, imported=imported) is None:

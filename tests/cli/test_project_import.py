@@ -1,5 +1,6 @@
 """``domyn setup --project <name> --import <dir>``: a new project started from an export."""
 
+import asyncio
 import importlib.metadata
 import io
 import platform
@@ -12,6 +13,7 @@ import yaml
 from rich.console import Console
 from typer.testing import CliRunner
 
+from domyn.agents import load_application_from_file
 from domyn.agents.cli.cli import app
 from domyn.agents.cli.commands.setup import command as setup_command
 from domyn.agents.interfaces.cli import Theme
@@ -21,7 +23,11 @@ from domyn.agents.interfaces.cli import project_import as import_mod
 from domyn.agents.interfaces.cli import select as select_mod
 from domyn.agents.interfaces.cli import setup as cli_setup
 from domyn.agents.interfaces.cli.export import export_configuration
-from domyn.agents.interfaces.cli.project_import import ProjectImportError, import_project
+from domyn.agents.interfaces.cli.project_import import (
+    ProjectImport,
+    ProjectImportError,
+    import_project,
+)
 from domyn.agents.interfaces.cli.prompt import GoBack
 from domyn.agents.skills.catalog import install_skills, list_builtin_skills
 from domyn.agents.tools.builtin.session import StateFolders
@@ -699,6 +705,37 @@ class TestTheCommand:
         assert "Importthiscode?" in unwrapped
         assert not project.exists()
 
+    def test_without_its_code_the_rest_is_imported(
+        self, exported: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str]
+    ) -> None:
+        _carry_code(exported)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(cli_setup, "_keep", _keep_but())
+        monkeypatch.setattr(setup_command, "interactive_terminal", lambda: True)
+        answers.append("w")
+
+        result = CliRunner().invoke(app, ["setup", "--import", str(exported)])
+
+        assert result.exit_code == 0, result.output
+        project = cfg.project_dir(exported.name)
+        saved = yaml.safe_load((project / cfg.CONFIG_FILENAME).read_text(encoding="utf-8"))
+        # Every tool runs code, its own or a hook's; the REST hook runs none and stays.
+        assert saved["tools"] == []
+        assert [h["name"] for h in saved["hooks"]] == ["audit"]
+        assert saved["agents"][0]["tools"] == []
+        assert saved["agents"][0]["hooks"] == []
+        # The copies nothing names any more are gone; a skill's file stays with it.
+        assert not (project / "code").exists()
+        assert (project / "skills" / "helper.py").is_file()
+        said = "".join(result.output.split())
+        assert "Importedwithoutitscode" in said
+        assert "tool'remote',whosehook'check'runscode" in said
+        assert "hook'log'" in said
+        # What is left loads.
+        monkeypatch.setenv(cfg.PROJECT_DIR_VAR, str(project))
+        agent = asyncio.run(load_application_from_file(str(project / cfg.CONFIG_FILENAME)))
+        assert agent.name == "Writer"
+
     def test_accepted_the_export_s_code_is_imported_whole(
         self, exported: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str]
     ) -> None:
@@ -917,3 +954,73 @@ class TestTheCommand:
         assert result.exit_code == 1
         assert "--import cannot be combined with --show" in result.output
         assert not cfg.projects_dir().exists()
+
+
+class TestDroppingTheCode:
+    """`ProjectImport.drop_code`: what runs code goes, with everything naming it."""
+
+    def _project(self, tmp_path: Path) -> tuple[ProjectImport, Path]:
+        project = tmp_path / "project"
+        (project / "code").mkdir(parents=True)
+        (project / "code" / "a.py").write_text("x = 1\n", encoding="utf-8")
+        (project / "code" / "notes.txt").write_text("kept\n", encoding="utf-8")
+        (project / "skills").mkdir()
+        (project / "skills" / "d.py").write_text("x = 1\n", encoding="utf-8")
+        rest = {"name": "r", "type": "updater", "trigger": "pre_tool_call", "url": "http://h"}
+        config: dict[str, Any] = {
+            "tools": [
+                {"name": "a", "type": "function", "path": f"{P}/code/a.py"},
+                {"name": "b", "type": "mcp", "server_url": "http://m", "hooks": ["g"]},
+                {"name": "c", "type": "mcp", "server_url": "http://m", "hooks": ["r"]},
+                {
+                    "name": "d",
+                    "type": "function",
+                    "func": {"name": "d", "path": f"{P}/skills/d.py"},
+                },
+            ],
+            "hooks": [
+                {"name": "g", "type": "updater", "trigger": "pre_tool_call", "path": f"{P}/g.py"},
+                rest,
+            ],
+            "tool_bundles": [
+                {
+                    "name": "web",
+                    "browser": {"executable_path": f"{P}/code/b.sh", "allowed_domains": ["x.io"]},
+                }
+            ],
+            "agents": [{"name": "A", "tools": ["a", "b", "c", "d"], "hooks": ["g", "r"]}],
+        }
+        imported = ProjectImport(source=tmp_path, config=config, code=["…"])
+        return imported, project
+
+    def test_what_runs_code_goes_with_its_names(self, tmp_path: Path) -> None:
+        imported, project = self._project(tmp_path)
+
+        said = imported.drop_code(project)
+
+        config = imported.config
+        assert [t["name"] for t in config["tools"]] == ["c"]
+        assert [h["name"] for h in config["hooks"]] == ["r"]
+        assert config["agents"][0]["tools"] == ["c"]
+        assert config["agents"][0]["hooks"] == ["r"]
+        assert config["tool_bundles"][0]["browser"] == {"allowed_domains": ["x.io"]}
+        assert said == [
+            "tool 'a'",
+            "tool 'b', whose hook 'g' runs code",
+            "tool 'd'",
+            "hook 'g'",
+            "tool bundle 'web' browser.executable_path (the browser tools use their default)",
+        ]
+        assert imported.code == []
+        # Written as it is now.
+        written = yaml.safe_load((project / cfg.CONFIG_FILENAME).read_text(encoding="utf-8"))
+        assert written == config
+
+    def test_only_the_copies_it_named_in_code_are_deleted(self, tmp_path: Path) -> None:
+        imported, project = self._project(tmp_path)
+
+        imported.drop_code(project)
+
+        assert not (project / "code" / "a.py").exists()
+        assert (project / "code" / "notes.txt").is_file()
+        assert (project / "skills" / "d.py").is_file()
