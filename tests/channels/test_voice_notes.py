@@ -253,8 +253,11 @@ class TestTelegram:
     @pytest.mark.asyncio
     @respx.mock
     async def test_a_failed_download_logs_no_token(self, caplog: pytest.LogCaptureFixture):
+        from domyn.agents.channels import TelegramChannel
         from domyn.agents.channels.telegram import _file_url
 
+        # The channel hides its token from httpx's request log.
+        TelegramChannel(token=TOKEN)
         respx.get(TG_FILE_URL).mock(return_value=httpx.Response(404))
 
         async def get_file(file_id: str) -> Any:
