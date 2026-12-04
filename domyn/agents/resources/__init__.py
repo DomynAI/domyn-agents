@@ -1,0 +1,29 @@
+"""Resources: places files live, declared once in a configuration and named by id.
+
+See :mod:`domyn.agents.resources.base` for the interface and
+:mod:`domyn.agents.resources.config` for what a configuration's ``resources:``
+must satisfy when it loads. Two types ship here, ``local_dir`` and ``remote_fs`` (over ``fsspec``); an application
+registers a type of its own by subclassing :class:`Resource`.
+"""
+
+from domyn.agents.resources.base import (
+    MountSpec,
+    Resource,
+    ResourceEntry,
+    ResourceError,
+    relative_path,
+    resolve_resource,
+)
+from domyn.agents.resources.local import LocalDirResource
+from domyn.agents.resources.remote import RemoteFsResource
+
+__all__ = [
+    "LocalDirResource",
+    "MountSpec",
+    "RemoteFsResource",
+    "Resource",
+    "ResourceEntry",
+    "ResourceError",
+    "relative_path",
+    "resolve_resource",
+]
