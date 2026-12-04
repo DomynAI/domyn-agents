@@ -6,12 +6,13 @@ audio ``Part`` is followed by a text ``Part`` with its transcription, or, when
 there is none, with a line saying why, so the agent can tell the user rather
 than answer something else; the audio itself stays attached.
 
-Each channel downloads its files its own way (Telegram puts the token in the
-URL, WhatsApp and Slack want it as a header), so it passes the headers; the
-rest is the same for all of them.
+Each channel downloads its files its own way (WhatsApp and Slack want the token
+as a header; Telegram's ``file_id`` is turned into a URL, which carries the
+token, only when the audio is downloaded), so it passes the headers or a
+resolver; the rest is the same for all of them.
 """
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 import httpx
@@ -69,25 +70,33 @@ async def transcribe_voice(
     parts: list[Part],
     transcriber: Transcriber | None,
     headers: Mapping[str, str] | None = None,
+    resolve_url: Callable[[str], Awaitable[str]] | None = None,
 ) -> list[Part]:
     """``parts`` with a text ``Part`` after every audio one: its transcription,
-    or why there is none. Other parts pass through unchanged."""
+    or why there is none. Other parts pass through unchanged.
+
+    ``resolve_url`` turns a file's ``file_id`` into the URL to download; without
+    it the ``file_id`` is the URL."""
     out: list[Part] = []
     for part in parts:
         out.append(part)
         if part.file is None or part.file.type != FileType.AUDIO:
             continue
-        out.append(await _transcribe_one(part.file.file_id, transcriber, headers))
+        out.append(await _transcribe_one(part.file.file_id, transcriber, headers, resolve_url))
     return out
 
 
 async def _transcribe_one(
-    url: str, transcriber: Transcriber | None, headers: Mapping[str, str] | None
+    file_id: str,
+    transcriber: Transcriber | None,
+    headers: Mapping[str, str] | None,
+    resolve_url: Callable[[str], Awaitable[str]] | None,
 ) -> Part:
     if transcriber is None:
         return Part(text=NO_TRANSCRIBER)
     logger = get_logger()
     try:
+        url = await resolve_url(file_id) if resolve_url is not None else file_id
         audio = await download(url, headers)
         transcript = await transcriber.transcribe(audio, filename=_filename(url))
     except (TranscriptionError, httpx.HTTPError) as exc:

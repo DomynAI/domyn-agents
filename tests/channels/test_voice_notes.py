@@ -116,25 +116,60 @@ class TestTranscribeVoice:
         assert _voice.as_transcriber(None) is None
 
 
+TOKEN = "123456:SECRET-bot-token"
+TG_FILE_URL = f"https://api.telegram.test/file/bot{TOKEN}/voice/file_7.oga"
+
+
+def tg_message(**media: Any) -> SimpleNamespace:
+    fields: dict[str, Any] = {
+        "chat_id": 42, "caption": None, "text": None, "photo": None,
+        "voice": None, "audio": None, "document": None,
+    }  # fmt: skip
+    fields.update(media)
+    return SimpleNamespace(**fields)
+
+
+async def receive_one(
+    channel: Any, message: SimpleNamespace, served_later: bool = True
+) -> list[tuple[str, BaseEvent]]:
+    """What ``receive()`` yields for one incoming message, with a fake bot whose
+    ``getFile`` answers as python-telegram-bot does: the token in the URL. With
+    ``served_later`` off, the file is served when the message arrives and no longer
+    when it is downloaded."""
+
+    class FakeBot:
+        def __init__(self, token: str) -> None:
+            self.calls = 0
+            self.resolutions = 0
+
+        async def get_updates(self, **kwargs: Any) -> list[Any]:
+            self.calls += 1
+            if self.calls > 1:
+                await channel.close()
+                return []
+            return [SimpleNamespace(update_id=1, message=message)]
+
+        async def get_file(self, file_id: str) -> Any:
+            self.resolutions += 1
+            served = served_later or self.resolutions == 1
+            return SimpleNamespace(file_path=TG_FILE_URL if served else None)
+
+    with patch("telegram.Bot", FakeBot):
+        return [item async for item in channel.receive()]
+
+
 class TestTelegram:
     @pytest.mark.asyncio
-    async def test_a_voice_note_becomes_a_file_part(self):
+    async def test_a_voice_note_becomes_a_file_part_with_telegrams_id(self):
         from domyn.agents.channels.telegram import _message_to_parts
 
         async def get_file(file_id: str) -> Any:
-            return SimpleNamespace(file_path=f"https://api.telegram.test/file/bot/{file_id}.oga")
+            return SimpleNamespace(file_path=TG_FILE_URL)
 
         bot = SimpleNamespace(get_file=get_file)
-        message = SimpleNamespace(
-            caption=None, text=None, photo=None, voice=SimpleNamespace(file_id="v1"),
-            audio=None, document=None,
-        )  # fmt: skip
+        message = tg_message(voice=SimpleNamespace(file_id="v1"))
         parts = await _message_to_parts(bot, message)  # type: ignore[arg-type]
-        assert parts == [
-            Part(
-                file=File(file_id="https://api.telegram.test/file/bot/v1.oga", type=FileType.AUDIO)
-            )
-        ]
+        assert parts == [Part(file=File(file_id="v1", type=FileType.AUDIO))]
 
     @pytest.mark.asyncio
     async def test_a_file_telegram_will_not_serve_is_skipped(self):
@@ -143,47 +178,60 @@ class TestTelegram:
         async def get_file(file_id: str) -> Any:
             return SimpleNamespace(file_path=None)
 
-        message = SimpleNamespace(
-            caption="hello", text=None, photo=None, voice=SimpleNamespace(file_id="v1"),
-            audio=None, document=None,
-        )  # fmt: skip
+        message = tg_message(caption="hello", voice=SimpleNamespace(file_id="v1"))
         parts = await _message_to_parts(SimpleNamespace(get_file=get_file), message)  # type: ignore[arg-type]
         assert parts == [Part(text="hello")]
 
     @pytest.mark.asyncio
     @respx.mock
-    async def test_receive_yields_the_transcription(self):
+    async def test_receive_yields_the_transcription_and_no_token(self):
         from domyn.agents.channels import TelegramChannel
 
-        url = "https://api.telegram.test/file/botTOKEN/voice.oga"
-        respx.get(url).mock(return_value=httpx.Response(200, content=b"OggS"))
-        channel = TelegramChannel(token="TOKEN", transcriber=FakeTranscriber())
+        respx.get(TG_FILE_URL).mock(return_value=httpx.Response(200, content=b"OggS"))
+        transcriber = FakeTranscriber()
+        channel = TelegramChannel(token=TOKEN, transcriber=transcriber)
 
-        class FakeBot:
-            def __init__(self, token: str) -> None:
-                self.calls = 0
-
-            async def get_updates(self, **kwargs: Any) -> list[Any]:
-                self.calls += 1
-                if self.calls > 1:
-                    await channel.close()
-                    return []
-                message = SimpleNamespace(
-                    chat_id=42, caption=None, text=None, photo=None,
-                    voice=SimpleNamespace(file_id="v1"), audio=None, document=None,
-                )  # fmt: skip
-                return [SimpleNamespace(update_id=1, message=message)]
-
-            async def get_file(self, file_id: str) -> Any:
-                return SimpleNamespace(file_path=url)
-
-        with patch("telegram.Bot", FakeBot):
-            received = [item async for item in channel.receive()]
+        received = await receive_one(channel, tg_message(voice=SimpleNamespace(file_id="v1")))
 
         assert len(received) == 1
         conversation_id, event = received[0]
         assert conversation_id == "42"
+        assert event.content[0].file == File(file_id="v1", type=FileType.AUDIO)
         assert event.content[1].text == "[Voice message, transcribed] Domani alle dieci."
+        assert transcriber.calls == [(b"OggS", "file_7.oga")]
+        assert TOKEN not in event.model_dump_json()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("media", "file_type"),
+        [
+            ({"photo": [SimpleNamespace(file_id="small"), SimpleNamespace(file_id="p1")]}, FileType.IMAGE),
+            ({"document": SimpleNamespace(file_id="p1")}, FileType.DOCUMENT),
+            ({"audio": SimpleNamespace(file_id="p1")}, FileType.AUDIO),
+        ],
+    )  # fmt: skip
+    async def test_no_attachment_puts_the_token_in_the_event(self, media, file_type):
+        from domyn.agents.channels import TelegramChannel
+
+        channel = TelegramChannel(token=TOKEN)
+
+        received = await receive_one(channel, tg_message(caption="look", **media))
+
+        event = received[0][1]
+        assert event.content[0].file == File(file_id="p1", type=file_type)
+        assert TOKEN not in event.model_dump_json()
+
+    @pytest.mark.asyncio
+    async def test_a_url_telegram_no_longer_gives_is_a_failed_transcription(self):
+        from domyn.agents.channels import TelegramChannel
+
+        channel = TelegramChannel(token=TOKEN, transcriber=FakeTranscriber())
+
+        received = await receive_one(
+            channel, tg_message(voice=SimpleNamespace(file_id="v1")), served_later=False
+        )
+
+        assert received[0][1].content[1].text == _voice.FAILED
 
 
 class TestWhatsApp:

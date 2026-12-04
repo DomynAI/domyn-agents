@@ -20,10 +20,15 @@ How it works
 ------------
 * ``receive()`` polls ``getUpdates`` (long-poll) and yields one ``AGENT_START``
   per incoming message.  Text messages become a text ``Part``; photos, voice
-  notes, audio and documents are resolved via ``getFile`` and attached as a
-  ``Part(file=File(file_id=..., type=...))`` (caption, if any, is kept as text).
+  notes, audio and documents are attached as a
+  ``Part(file=File(file_id=..., type=...))`` holding Telegram's own ``file_id``
+  (caption, if any, is kept as text), never the download URL ``getFile`` gives,
+  which carries the bot token and would reach the history, the hooks and every
+  client of the events; a host that needs the bytes resolves the id with
+  ``getFile``. A file Telegram will not serve (over 20 MB) is left out.
   A voice note or audio file is also transcribed into a text ``Part`` after it,
-  when a ``transcriber`` is given (see ``channels/_voice.py``).
+  when a ``transcriber`` is given (see ``channels/_voice.py``): only then is the
+  URL asked for, and used for that download alone.
 * ``send_event()`` / ``send_event_priority()`` call ``sendMessage`` /
   ``sendPhoto`` / ``sendAudio`` / ``sendDocument`` depending on whether the
   RESPONSE event's content contains a ``Part.file``, when the event type is
@@ -61,8 +66,9 @@ Limitations
 -----------
 * Only one attachment per message is forwarded (Telegram media groups /
   albums are not reassembled).
-* Outbound files are sent by URL (``File.file_id``); Telegram will fetch it
-  server-side, so the URI must be publicly reachable.
+* Outbound files are sent by ``File.file_id``: a Telegram ``file_id`` (a file
+  received earlier) or a URL, which Telegram fetches server-side, so it must be
+  publicly reachable.
 * No webhook support: long polling only.
 * In a group chat, anyone in the group can press an approval button.
 * No rate limiting, and no retry on send (a failed getUpdates is retried after 5 s).
@@ -74,7 +80,7 @@ import uuid
 from collections.abc import AsyncGenerator, Mapping
 from typing import TYPE_CHECKING, Any
 
-from domyn.agents.audio import Transcriber
+from domyn.agents.audio import Transcriber, TranscriptionError
 from domyn.agents.channels._parts import extract_file, extract_text
 from domyn.agents.channels._voice import as_transcriber, transcribe_voice
 from domyn.agents.core import BaseEvent, ExecutionEventType, File, FileType, Part
@@ -189,8 +195,10 @@ class TelegramChannel:
                 parts = await _message_to_parts(bot, message)
                 if not parts:
                     continue
-                # The file URL carries the bot token: no header needed.
-                parts = await transcribe_voice(parts, self.transcriber)
+                # The download URL carries the bot token: asked for only now.
+                parts = await transcribe_voice(
+                    parts, self.transcriber, resolve_url=lambda fid: _file_url(bot, fid)
+                )
 
                 chat_id = str(message.chat_id)
                 conversation_id = chat_id  # one conversation per chat
@@ -564,8 +572,9 @@ async def _reply_to_button(bot: "telegram.Bot", query: Any, text: str) -> None:
 async def _message_to_parts(bot: "telegram.Bot", message: "telegram.Message") -> list[Part]:
     """Convert a Telegram message into a list of Parts (text + at most one file).
 
-    Handles photos (largest size), voice notes, audio and documents by
-    resolving the ``file_id`` via ``getFile`` to obtain a downloadable URL.
+    Handles photos (largest size), voice notes, audio and documents. The ``File``
+    holds Telegram's ``file_id``, never the URL ``getFile`` gives, which carries the
+    bot token; ``getFile`` is asked only to leave out a file Telegram will not serve.
     """
     parts: list[Part] = []
     caption = getattr(message, "caption", None) or getattr(message, "text", None)
@@ -597,7 +606,7 @@ async def _message_to_parts(bot: "telegram.Bot", message: "telegram.Message") ->
             # Telegram leaves file_path empty for a file it will not serve
             # (over the 20 MB bot download limit).
             if tg_file.file_path:
-                parts.append(Part(file=File(file_id=tg_file.file_path, type=file_type)))
+                parts.append(Part(file=File(file_id=file_id, type=file_type)))
         except Exception as exc:
             logger.warning(
                 "TelegramChannel: failed to resolve file_id=%s: %s", file_id, type(exc).__name__
@@ -608,6 +617,19 @@ async def _message_to_parts(bot: "telegram.Bot", message: "telegram.Message") ->
         parts.append(Part(text=caption))
 
     return parts
+
+
+async def _file_url(bot: "telegram.Bot", file_id: str) -> str:
+    """The URL to download a file from. It carries the bot token: use it, never keep it."""
+    try:
+        tg_file = await bot.get_file(file_id)
+    except Exception as exc:
+        logger.warning(f"TelegramChannel: could not resolve a file: {type(exc).__name__}")
+        logger.debug(f"TelegramChannel: file resolution failure detail: {exc}")
+        raise TranscriptionError("Telegram did not give the file's URL") from exc
+    if not tg_file.file_path:
+        raise TranscriptionError("Telegram does not serve this file")
+    return str(tg_file.file_path)
 
 
 async def _send_file(
