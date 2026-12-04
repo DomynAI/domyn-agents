@@ -75,7 +75,7 @@ The first time, a setup wizard asks for a provider, a model and an API key, and 
 
 Conversations are saved, and `domyn run --resume` picks one up where you left it. Type `/help` in a session to see its commands. See [Interactive sessions](docs/docs/cli/sessions.md).
 
-Domyn Agents is also a full framework. You can build your own agents in Python or YAML, with your own tools, sub-agents and approval rules, and run them with `domyn run` or embed them in your application. Refer to the [documentation](https://domynai.github.io/domyn-agents/) or the [examples](examples/README.md).
+Besides the CLI, Domyn Agents is a full framework. You can build your own agents in Python or YAML, with your own tools, sub-agents and approval rules, and run them with `domyn run` or embed them in your application. Refer to the [documentation](https://domynai.github.io/domyn-agents/) or the [examples](examples/README.md).
 
 ## Features
 
