@@ -25,12 +25,13 @@ Other options:
 
 | Option | What it does |
 |---|---|
+| `--skills <path>` | Loads the [skills](../guides/skills.md) in a folder (or one skill's folder or `.md` file) besides the configuration's, for this session only. Repeat it for several. A skill of the same name in that folder wins over the configuration's, and the agent's file tools can open its files. Not with a Python agent file. |
 | `--expand-skills` | Gives the model every [skill](../guides/skills.md) in full up front, instead of an index it reads from on demand. Uses more of the context window. |
 | `--skill-sections` | Lists each skill's sections in the index. Uses more of the context window. |
 | `--verbose`, `-v` | Shows the internal events: model calls, hooks, agent handoffs. Turns [`/verbose`](#commands) on, and like `/verbose` it is remembered: later sessions start with it on until you turn it off with `/verbose`. |
 | `--no-banner` | Skips the startup banner. |
 
-Which skills and [standing instructions](../guides/standing-instructions.md) a session reads is not an option: it is in the configuration, and `domyn setup` asks about it (see [Configuring the CLI](configuration.md)).
+Which skills and [standing instructions](../guides/standing-instructions.md) a session reads is in the configuration, and `domyn setup` asks about it (see [Configuring the CLI](configuration.md)). `--skills` adds folders for one session without changing the configuration; instructions have no option.
 
 ## During a session
 

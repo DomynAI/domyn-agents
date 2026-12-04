@@ -19,17 +19,20 @@ from domyn.agents.agents import Agent
 from domyn.agents.cli.cli_dependencies import install_cli_requirements_here
 from domyn.agents.cli.project import ProjectOption, select_project
 from domyn.agents.interfaces.cli import Theme, conversations, render_banner
+from domyn.agents.interfaces.cli import config as cli_config
 from domyn.agents.interfaces.cli.config import (
     active_project,
     apply_context_window,
     config_path,
     current_settings_from,
+    home_dir,
     is_configuration_v1_usable,
     is_skill_autodiscovery,
     project_location,
     read_raw_config,
     resolve_instruction_dirs,
     skill_workspace_roots,
+    takes_extra_skills,
     unique_paths,
 )
 from domyn.agents.interfaces.cli.prompt import interactive_terminal
@@ -249,6 +252,7 @@ async def start_session(
     auto_approve: bool = False,
     single_turn: bool = False,
     steering: bool = True,
+    extra_skills: tuple[Path, ...] = (),
 ) -> int:
     """Print the status line, then hand over to the REPL.
 
@@ -307,7 +311,7 @@ async def start_session(
             style=theme.style("meta"),
             highlight=False,
         )
-        if _lacks_chosen_skills(config, config_file):
+        if _lacks_chosen_skills(config, config_file) and not extra_skills:
             console.print(
                 "  No skills chosen: run `domyn setup` to pick the built-in ones.\n",
                 style=theme.style("meta"),
@@ -487,7 +491,9 @@ _MISSING_SHOWN = 5
 def _missing_skills_warning(agent: Agent, index: SkillIndex | None = None) -> str | None:
     """The warning for what the root agent's skills list names but is not there, or ``None``.
 
-    Three things, all a check of what the config names:
+    Three things, all a check of what the config and ``--skills`` name. A ``--skills``
+    path that is missing or a link is refused before the session starts
+    (`run_command`), so of those only the ``external_files`` check applies here:
 
     * a listed **path** that goes through a symbolic link (`listed_path_is_linked`: the
       path itself, or for a relative one a folder on the way to it). The loader follows
@@ -648,17 +654,26 @@ def _project_of_conversation(conversation_id: str, theme: Theme) -> str | None:
     return name
 
 
-def _run_command_for(file: Path | None, agent_name: str | None) -> str:
+def _run_command_for(
+    file: Path | None, agent_name: str | None, extra_skills: tuple[Path, ...] = ()
+) -> str:
     """The command that opens this same agent again, for the resume hint.
 
     A conversation id alone is not enough for a session started from a file:
     `domyn run --resume <id>` would reopen it with the configured agent instead.
+    Nor for one started with `--skills`: the folders are not saved anywhere, so
+    without them the conversation would reopen without the skills it used.
+
+    Paths are written with forward slashes: Windows takes them as well, and a
+    backslash would make `shlex.quote` wrap every Windows path in quotes.
     """
-    if file is None:
-        return "domyn run"
-    command = f"domyn run {shlex.quote(str(file))}"
-    if agent_name:
-        command += f" --agent-name {shlex.quote(agent_name)}"
+    command = "domyn run"
+    if file is not None:
+        command += f" {shlex.quote(file.as_posix())}"
+        if agent_name:
+            command += f" --agent-name {shlex.quote(agent_name)}"
+    for path in extra_skills:
+        command += f" --skills {shlex.quote(path.as_posix())}"
     return command
 
 
@@ -680,10 +695,7 @@ def _looks_like_agent_file(value: Path) -> bool:
 
 
 async def resolve_agent_from_file(
-    path: Path,
-    theme: Theme,
-    *,
-    allow_setup: bool,
+    path: Path, theme: Theme, *, allow_setup: bool, extra_skills: tuple[Path, ...] = ()
 ) -> tuple[Agent, dict[str, Any]] | None:
     """Load an agent from a ``ConfigurationV1`` YAML file, applying the skill
     directories its agents declare (``skills.source``) the same way regardless of
@@ -692,6 +704,9 @@ async def resolve_agent_from_file(
     ``allow_setup`` gates the interactive wizard — exclusive to the saved
     default config. A file the user named explicitly is a mistake to report
     if it's missing or incomplete, not something to interactively build.
+
+    ``extra_skills`` are the ``--skills`` folders: the file tools reach them as they
+    reach the ones the config declares.
 
     Returns ``None`` when the file can't be used, so the caller can exit
     quietly instead of raising at them.
@@ -721,9 +736,14 @@ async def resolve_agent_from_file(
     # The skill directories become reachable by the agent's built-in file
     # tools, so it can edit a skill it has been told about. Writing still
     # needs approval. Passed in rather than declared in the YAML — see
-    # `ConfigurationV1.from_dict`'s `extra_workspace_roots`.
+    # `ConfigurationV1.from_dict`'s `extra_workspace_roots`. The `--skills` folders
+    # too, and here: the tools close over the workspace they are built with, so it
+    # cannot be widened once the agent is loaded. Only when they will be loaded as
+    # skills: a root with another kind of skill source ignores them.
+    if not takes_extra_skills(raw):
+        extra_skills = ()
     config_skill_dirs = skill_workspace_roots(raw)
-    skill_dirs = unique_paths(config_skill_dirs)
+    skill_dirs = unique_paths([*extra_skills, *config_skill_dirs])
     try:
         agent = await load_application_from_file(
             str(path),
@@ -743,40 +763,56 @@ async def resolve_agent_from_file(
 @dataclass(frozen=True)
 class SessionOptions:
     """What the command line adds to the configuration's agent. Kept, so the agent can
-    be rebuilt the same way when ``config.yaml`` changes mid-session."""
+    be rebuilt the same way when ``config.yaml`` changes mid-session.
+
+    ``extra_skills`` (``--skills``) is read twice: by the loader, which builds the file
+    tools able to reach those folders (`resolve_agent_from_file`, `load_session_agent`),
+    and by `configure_session_agent`, which adds them to the skills loaded."""
 
     expand_skills: bool = False
     skill_sections: bool = False
+    extra_skills: tuple[Path, ...] = ()
 
 
 def configure_session_agent(
-    agent: Any, options: SessionOptions, *, warn: Callable[[str], None] | None = None
+    agent: Any,
+    options: SessionOptions,
+    *,
+    warn: Callable[[str], None] | None = None,
 ) -> Any:
-    """Apply the session's options to the root agent: its skill paths through
-    `unique_paths`, the skill selector flags, and the standing instructions.
+    """Apply the session's options to the root agent: its skill paths, the `--skills`
+    folders first, through `unique_paths` (a runtime built from them when it has none),
+    the skill selector flags, and the standing instructions.
     The one place this happens, at startup and on every reload."""
-    # The main agent's skill paths go through `unique_paths` (duplicates) and
-    # the runtime takes --expand-skills / --skill-sections, so a new one is attached
-    # to the agent.
     declared_skills = getattr(agent, "skills", None)
     existing_skills = declared_skills if isinstance(declared_skills, SkillsRuntime) else None
     updated_skill_runtime = existing_skills
     if existing_skills:
         if isinstance(existing_skills.source, LocalDirSkillSource):
             skill_runtime_params: dict[str, LocalDirSkillSource | SkillSelector | bool] = {
-                "source": LocalDirSkillSource(paths=unique_paths(existing_skills.source.paths))
+                "source": LocalDirSkillSource(
+                    paths=unique_paths([*options.extra_skills, *existing_skills.source.paths])
+                )
             }
             if options.expand_skills:
                 skill_runtime_params["selector"] = AllSkillsSelector()
             if options.skill_sections:
                 skill_runtime_params["index_sections"] = True
             updated_skill_runtime = existing_skills.model_copy(update=skill_runtime_params)
-        elif (options.expand_skills or options.skill_sections) and warn is not None:
+        elif (
+            options.expand_skills or options.skill_sections or options.extra_skills
+        ) and warn is not None:
             # An agent can have only one type of skill source.
             warn(
                 "The main agent already has a skill source that is not a local directory. "
-                "--expand-skills and --skill-sections will be ignored."
+                "--expand-skills, --skill-sections and --skills will be ignored."
             )
+    elif options.extra_skills:
+        updated_skill_runtime = build_skills_runtime(
+            list(options.extra_skills),
+            expand_all=options.expand_skills,
+            index_sections=options.skill_sections,
+        )
 
     if updated_skill_runtime:
         agent = attach_skills(agent, updated_skill_runtime)
@@ -804,7 +840,8 @@ async def load_session_agent(path: Path, options: SessionOptions) -> tuple[Agent
         raise ValueError("not a configuration: the top level is not a mapping")
     if not is_configuration_v1_usable(raw):
         raise ValueError("incomplete: its agent has no usable model")
-    skill_dirs = unique_paths(skill_workspace_roots(raw))
+    extra_skills = options.extra_skills if takes_extra_skills(raw) else ()
+    skill_dirs = unique_paths([*extra_skills, *skill_workspace_roots(raw)])
     agent = await load_application_from_file(
         str(path),
         extra_workspace_roots=[str(d) for d in skill_dirs],
@@ -828,6 +865,12 @@ def run_command(
         "--agent-name",
         "-a",
         help="Variable name of the agent to run (auto-detected if omitted)",
+    ),
+    skills: list[Path] | None = typer.Option(
+        None,
+        "--skills",
+        exists=True,
+        help="Specify additional skill folders to load",
     ),
     expand_skills: bool = typer.Option(
         False,
@@ -868,6 +911,23 @@ def run_command(
     if file is not None and prompt is None and not _looks_like_agent_file(file):
         prompt, file = str(file), None
 
+    if skills and file is not None and file.suffix.lower() not in (".yaml", ".yml"):
+        console.print(
+            "  --skills needs a YAML configuration",
+            style=theme.style("error"),
+            highlight=False,
+        )
+        raise typer.Exit(1)
+
+    linked = [path for path in skills or () if listed_path_is_linked(path.expanduser())]
+    if linked:
+        console.print(
+            "  --skills does not follow symbolic links: "
+            + ", ".join(path.as_posix() for path in linked),
+            style=theme.style("error"),
+            highlight=False,
+        )
+        raise typer.Exit(1)
     # `--resume` takes its id as the next word rather than as an option value.
     # Typer builds `is_flag` itself and mis-parses an option declared to take an
     # optional one: `--resume --no-banner` resolved the id to "--no-banner".
@@ -885,6 +945,41 @@ def run_command(
     # Before anything reads a path: the config, the history `--resume` opens and the
     # default instructions all come from the project's folder.
     select_project(project, console, theme, runs_code=True)
+
+    # A `--skills` folder becomes a root of the file tools, which read without asking.
+    # One that holds the home folder, or overlaps a domyn home (credentials, approvals,
+    # history), would open all of that to the agent: it is left out, with a warning, and
+    # the session starts with the others. After `select_project`, since with `--project`
+    # the active home is the project's folder. `GLOBAL_DIR` is read from the module so
+    # the tests' redirect applies.
+    home = Path.home().resolve()
+    domyn_homes = sorted({cli_config.GLOBAL_DIR.expanduser().resolve(), home_dir().resolve()})
+    safe_skills: list[Path] = []
+    for path in skills or ():
+        folder = path.expanduser().resolve()
+        if folder == Path(folder.anchor) or folder == home or folder in home.parents:
+            exposed: str | None = "it holds the whole home folder"
+        else:
+            exposed = next(
+                (
+                    f"it overlaps {domyn_home}, which holds credentials, approvals and history"
+                    for domyn_home in domyn_homes
+                    if domyn_home == folder
+                    or domyn_home in folder.parents
+                    or folder in domyn_home.parents
+                ),
+                None,
+            )
+        if exposed is None:
+            safe_skills.append(path)
+            continue
+        console.print(
+            f"  --skills {path.as_posix()} is not loaded: the agent's file tools could read"
+            f" everything in it without asking, and {exposed}",
+            style=theme.style("warning"),
+            highlight=False,
+        )
+    skills = safe_skills
 
     # Drawn first, before the agent is even resolved: on a fresh install the next
     # thing on screen is the setup wizard, and starting that with no branding at
@@ -911,13 +1006,16 @@ def run_command(
     if interactive_terminal():
         install_cli_requirements_here()
 
+    options = SessionOptions(
+        expand_skills=expand_skills,
+        skill_sections=skill_sections,
+        extra_skills=tuple(skills or ()),
+    )
     try:
         if file is None:
             resolved = asyncio.run(
                 resolve_agent_from_file(
-                    config_path(),
-                    theme,
-                    allow_setup=True,
+                    config_path(), theme, allow_setup=True, extra_skills=options.extra_skills
                 )
             )
             if resolved is None:
@@ -929,9 +1027,7 @@ def run_command(
             if path.suffix in (".yaml", ".yml"):
                 resolved = asyncio.run(
                     resolve_agent_from_file(
-                        path,
-                        theme,
-                        allow_setup=False,
+                        path, theme, allow_setup=False, extra_skills=options.extra_skills
                     )
                 )
                 if resolved is None:
@@ -943,7 +1039,6 @@ def run_command(
                 all_agents = collect_all_agents(module)
                 agent = find_main_agent(all_agents, agent_name)
 
-        options = SessionOptions(expand_skills=expand_skills, skill_sections=skill_sections)
         agent = configure_session_agent(
             agent,
             options,
@@ -962,7 +1057,7 @@ def run_command(
                 config_file=config_file,
                 resume=resume_id if resume else None,
                 resuming=resume,
-                run_command=_run_command_for(file, agent_name),
+                run_command=_run_command_for(file, agent_name, options.extra_skills),
                 # Rebuilt from the file whenever it changes, with the same options.
                 reload=(
                     functools.partial(load_session_agent, config_file, options)
@@ -970,6 +1065,7 @@ def run_command(
                     else None
                 ),
                 voice=voice,
+                extra_skills=options.extra_skills,
             )
         )
         raise typer.Exit(exit_code)

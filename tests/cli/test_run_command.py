@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import shlex
 import types
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -441,6 +442,7 @@ class TestRunCommandExtendsTheAgentsSkills:
         agent: Agent,
         monkeypatch: pytest.MonkeyPatch,
         *,
+        skills: list[Path] | None = None,
         expand_skills: bool = False,
         skill_sections: bool = False,
     ) -> Agent:
@@ -465,6 +467,7 @@ class TestRunCommandExtendsTheAgentsSkills:
                 file=None,
                 prompt=None,
                 agent_name=None,
+                skills=skills,
                 expand_skills=expand_skills,
                 skill_sections=skill_sections,
                 verbose=False,
@@ -605,6 +608,420 @@ class TestRunCommandExtendsTheAgentsSkills:
         assert ran.skills is runtime
 
 
+class TestTheSkillsFlag:
+    """`domyn run --skills <path>`: folders added to the root agent's skills for one
+    session. That the file tools can open them is the loader's half, tested in
+    `test_run_dispatch.py`; here, the skill list and what is refused."""
+
+    _run = TestRunCommandExtendsTheAgentsSkills._run
+    _skills_dir = staticmethod(TestRunCommandExtendsTheAgentsSkills._skills_dir)
+
+    def test_they_go_before_the_configured_ones(
+        self, llm_provider: BaseLLMProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """First, so a skill of the same name in a `--skills` folder wins."""
+        from domyn.agents.skills import LocalDirSkillSource, SkillsRuntime
+
+        configured = self._skills_dir(tmp_path, "configured")
+        extra = self._skills_dir(tmp_path, "extra")
+        runtime = SkillsRuntime(source=LocalDirSkillSource(paths=[configured]))
+        agent = Agent(
+            name="A", description="d", instruction="i", llm_provider=llm_provider, skills=runtime
+        )
+
+        ran = self._run(agent, monkeypatch, skills=[extra])
+
+        assert ran.skills is not None
+        assert ran.skills.source.paths == [extra, configured]  # type: ignore[attr-defined]
+        # The agent's own runtime is copied, not extended in place.
+        assert runtime.source.paths == [configured]  # type: ignore[attr-defined]
+
+    def test_one_the_config_already_lists_is_listed_once(
+        self, llm_provider: BaseLLMProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from domyn.agents.skills import LocalDirSkillSource, SkillsRuntime
+
+        configured = self._skills_dir(tmp_path, "configured")
+        agent = Agent(
+            name="A",
+            description="d",
+            instruction="i",
+            llm_provider=llm_provider,
+            skills=SkillsRuntime(source=LocalDirSkillSource(paths=[configured])),
+        )
+
+        ran = self._run(agent, monkeypatch, skills=[configured])
+
+        assert ran.skills is not None
+        assert ran.skills.source.paths == [configured]  # type: ignore[attr-defined]
+
+    def test_a_config_without_skills_gets_them(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from domyn.agents.skills import IndexSelector, LocalDirSkillSource
+
+        extra = self._skills_dir(tmp_path, "extra")
+        assert agent.skills is None
+
+        ran = self._run(agent, monkeypatch, skills=[extra])
+
+        assert ran.skills is not None
+        assert isinstance(ran.skills.source, LocalDirSkillSource)
+        assert ran.skills.source.paths == [extra]
+        assert isinstance(ran.skills.selector, IndexSelector)
+        view = [t for t in ran.tools if t.name == "skill_view"]
+        assert len(view) == 1
+        assert "body of extra" in asyncio.run(view[0]._actual_callable(name="extra"))  # type: ignore[attr-defined]
+
+    def test_a_config_without_skills_still_takes_the_other_flags(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With no runtime to copy, `--expand-skills` and `--skill-sections` go to the
+        one built from the `--skills` folders."""
+        from domyn.agents.skills import AllSkillsSelector
+
+        extra = self._skills_dir(tmp_path, "extra")
+
+        ran = self._run(agent, monkeypatch, skills=[extra], expand_skills=True, skill_sections=True)
+
+        assert ran.skills is not None
+        assert isinstance(ran.skills.selector, AllSkillsSelector)
+        assert ran.skills.index_sections is True
+
+    def test_another_source_is_kept_and_the_flag_is_said_to_be_ignored(
+        self, llm_provider: BaseLLMProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An agent has one skill source: an in-memory one is not swapped for the folders."""
+        from domyn.agents.cli.commands.run import command
+        from domyn.agents.skills import InMemorySkillSource, SkillsRuntime
+
+        buffer = io.StringIO()
+        monkeypatch.setattr(command, "console", Console(file=buffer, width=200))
+        extra = self._skills_dir(tmp_path, "extra")
+        runtime = SkillsRuntime(source=InMemorySkillSource(skills={"s": SKILL.format(name="s")}))
+        agent = Agent(
+            name="A", description="d", instruction="i", llm_provider=llm_provider, skills=runtime
+        )
+
+        ran = self._run(agent, monkeypatch, skills=[extra])
+
+        assert ran.skills is runtime
+        assert "--skills" in buffer.getvalue()
+        assert "will be ignored" in buffer.getvalue()
+
+
+class TestTheResumeHint:
+    """The command printed on exit reopens the same session: the `--skills` folders
+    are saved nowhere, so without them the conversation would come back without
+    the skills it used."""
+
+    def test_without_skills_it_is_the_plain_command(self) -> None:
+        from domyn.agents.cli.commands.run.command import _run_command_for
+
+        assert _run_command_for(None, None) == "domyn run"
+        assert (
+            _run_command_for(Path("my agent.py"), "Main")
+            == "domyn run 'my agent.py' --agent-name Main"
+        )
+
+    def test_it_keeps_every_skills_folder_quoted(self) -> None:
+        from domyn.agents.cli.commands.run.command import _run_command_for
+
+        skills = (Path("team skills"), Path("/opt/skills"))
+
+        assert (
+            _run_command_for(None, None, skills)
+            == "domyn run --skills 'team skills' --skills /opt/skills"
+        )
+        assert (
+            _run_command_for(Path("agent.yaml"), None, skills)
+            == "domyn run agent.yaml --skills 'team skills' --skills /opt/skills"
+        )
+
+    def test_run_passes_the_skills_folders_to_it(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import typer
+
+        from domyn.agents.cli.commands.run import command
+
+        extra = TestRunCommandExtendsTheAgentsSkills._skills_dir(tmp_path, "extra")
+        hints: list[object] = []
+
+        async def _start(session_agent: object, *args: object, **kwargs: object) -> int:
+            hints.append(kwargs["run_command"])
+            return 0
+
+        monkeypatch.setattr(command, "start_session", _start)
+        monkeypatch.setattr(
+            command, "resolve_agent_from_file", AsyncMock(return_value=(agent, None))
+        )
+
+        with pytest.raises(typer.Exit):
+            command.run_command(
+                file=None,
+                prompt=None,
+                agent_name=None,
+                expand_skills=False,
+                skill_sections=False,
+                skills=[extra],
+                verbose=False,
+                no_banner=True,
+            )
+
+        assert hints == [f"domyn run --skills {shlex.quote(extra.as_posix())}"]
+
+
+class TestTheSkillsFlagIsRefused:
+    """Refused before anything is loaded: an agent file is never run, the
+    configuration never read."""
+
+    @staticmethod
+    def _refused(
+        monkeypatch: pytest.MonkeyPatch, *, file: Path | None, skills: list[Path]
+    ) -> tuple[int, str]:
+        import typer
+
+        from domyn.agents.cli.commands.run import command
+
+        def _never(*args: object, **kwargs: object) -> None:
+            raise AssertionError("nothing should be loaded")
+
+        buffer = io.StringIO()
+        monkeypatch.setattr(command, "console", Console(file=buffer, width=500))
+        monkeypatch.setattr(command, "load_module_from_path", _never)
+        monkeypatch.setattr(command, "resolve_agent_from_file", _never)
+        monkeypatch.setattr(command, "start_session", _never)
+
+        with pytest.raises(typer.Exit) as exited:
+            command.run_command(
+                file=file,
+                prompt=None,
+                agent_name=None,
+                skills=skills,
+                expand_skills=False,
+                skill_sections=False,
+                verbose=False,
+                no_banner=True,
+            )
+        return exited.value.exit_code, buffer.getvalue()
+
+    def test_with_a_python_agent_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Its tools are built by its own code, with a workspace the CLI cannot widen:
+        the skills would load and their files would be refused."""
+        agent_file = tmp_path / "agent.py"
+        agent_file.write_text("", encoding="utf-8")
+
+        code, output = self._refused(monkeypatch, file=agent_file, skills=[tmp_path])
+
+        assert code == 1
+        assert "--skills needs a YAML configuration" in output
+
+    def test_with_a_symbolic_link(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The loader follows no link and would skip it without a word."""
+        target = tmp_path / "real"
+        target.mkdir()
+        link = tmp_path / "link"
+        link.symlink_to(target)
+
+        code, output = self._refused(monkeypatch, file=None, skills=[target, link])
+
+        assert code == 1
+        assert "does not follow symbolic links" in output
+        assert link.as_posix() in output
+        assert target.as_posix() + "," not in output
+
+    def test_a_message_given_with_it_is_not_taken_for_an_agent_file(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`domyn run "hello there" --skills x`: typer binds the message to FILE, and the
+        check runs after it is moved to the prompt, so it is not refused as a `.py`."""
+        import typer
+
+        from domyn.agents.cli.commands.run import command
+
+        async def _resolve(*args: object, **kwargs: object) -> tuple[Agent, dict]:
+            return agent, {}
+
+        prompts: list[object] = []
+
+        async def _start(session_agent: Agent, *args: object, **kwargs: object) -> int:
+            prompts.append(kwargs.get("initial_prompt"))
+            return 0
+
+        monkeypatch.setattr(command, "resolve_agent_from_file", _resolve)
+        monkeypatch.setattr(command, "start_session", _start)
+
+        with pytest.raises(typer.Exit) as exited:
+            command.run_command(
+                file=Path("hello there"),
+                prompt=None,
+                agent_name=None,
+                skills=[tmp_path],
+                expand_skills=False,
+                skill_sections=False,
+                verbose=False,
+                no_banner=True,
+                # Explicit: left out, `resume` is typer's truthy `OptionInfo`, and the
+                # message would be taken for a conversation id.
+                resume=False,
+                project=None,
+                voice=False,
+            )
+
+        assert exited.value.exit_code == 0
+        assert prompts == ["hello there"]
+
+    def test_a_path_that_does_not_exist(self, tmp_path: Path) -> None:
+        """Refused by typer itself (`exists=True`), before `run_command` runs: the
+        startup warning would otherwise send the user to `domyn setup`, which never
+        wrote that path."""
+        from typer.testing import CliRunner
+
+        from domyn.agents.cli.cli import app
+
+        result = CliRunner().invoke(
+            app, ["run", "--no-banner", "--skills", str(tmp_path / "missing")]
+        )
+
+        assert result.exit_code == 2
+        assert "does not exist" in result.output
+
+
+class TestTheSkillsFlagSkipsWhatIsUnsafe:
+    """A `--skills` folder becomes a root of the file tools, which read without asking.
+    One that holds the home folder or overlaps a domyn home is left out, with a
+    warning, and the session starts with the other folders."""
+
+    @staticmethod
+    def _run(
+        agent: Agent, monkeypatch: pytest.MonkeyPatch, home: Path, skills: list[Path]
+    ) -> tuple[str, tuple[Path, ...], Agent]:
+        """What was printed, the `--skills` folders the loader was given, and the
+        agent the session started with."""
+        import typer
+
+        from domyn.agents.cli.commands.run import command
+
+        loaded: list[tuple[Path, ...]] = []
+
+        async def _resolve(*args: object, **kwargs: object) -> tuple[Agent, dict]:
+            loaded.append(kwargs["extra_skills"])  # type: ignore[arg-type]
+            return agent, {}
+
+        started: list[Agent] = []
+
+        async def _start(session_agent: Agent, *args: object, **kwargs: object) -> int:
+            started.append(session_agent)
+            return 0
+
+        buffer = io.StringIO()
+        monkeypatch.setattr(command, "console", Console(file=buffer, width=500))
+        monkeypatch.setattr(command, "resolve_agent_from_file", _resolve)
+        monkeypatch.setattr(command, "start_session", _start)
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+        with pytest.raises(typer.Exit):
+            command.run_command(
+                file=None,
+                prompt=None,
+                agent_name=None,
+                skills=skills,
+                expand_skills=False,
+                skill_sections=False,
+                verbose=False,
+                no_banner=True,
+            )
+        assert len(started) == 1
+        return buffer.getvalue(), loaded[0], started[0]
+
+    @staticmethod
+    def _home(tmp_path: Path) -> Path:
+        home = tmp_path / "users" / "me"
+        home.mkdir(parents=True)
+        return home
+
+    def test_the_home_folder(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._home(tmp_path)
+
+        output, loaded, ran = self._run(agent, monkeypatch, home, [home])
+
+        assert f"--skills {home.as_posix()} is not loaded" in output
+        assert "the whole home folder" in output
+        assert loaded == ()
+        assert ran.skills is None
+
+    def test_a_folder_above_the_home_folder(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._home(tmp_path)
+
+        output, loaded, _ = self._run(agent, monkeypatch, home, [home.parent])
+
+        assert "the whole home folder" in output
+        assert loaded == ()
+
+    def test_the_global_domyn_folder_and_what_overlaps_it(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from domyn.agents.interfaces.cli import config as cli_config
+
+        home = self._home(tmp_path)
+        global_dir = cli_config.GLOBAL_DIR
+        inside = global_dir / "projects" / "x"
+        inside.mkdir(parents=True)
+
+        for folder in (global_dir, global_dir.parent, inside):
+            output, loaded, _ = self._run(agent, monkeypatch, home, [folder])
+
+            assert f"overlaps {global_dir.resolve()}" in output, folder
+            assert loaded == (), folder
+
+    def test_a_folder_holding_the_selected_project(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With `--project`, the project's folder is the domyn home the session uses."""
+        from domyn.agents.cli.commands.run import command
+
+        home = self._home(tmp_path)
+        project = tmp_path / "work" / "my-project"
+        project.mkdir(parents=True)
+        monkeypatch.setattr(command, "home_dir", lambda: project)
+
+        output, loaded, _ = self._run(agent, monkeypatch, home, [project.parent])
+
+        assert f"overlaps {project.resolve()}" in output
+        assert loaded == ()
+
+    def test_the_other_folders_are_still_loaded(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._home(tmp_path)
+        extra = TestRunCommandExtendsTheAgentsSkills._skills_dir(tmp_path, "extra")
+
+        output, loaded, ran = self._run(agent, monkeypatch, home, [home, extra])
+
+        assert f"--skills {home.as_posix()} is not loaded" in output
+        assert loaded == (extra,)
+        assert ran.skills is not None
+        assert ran.skills.source.paths == [extra]  # type: ignore[attr-defined]
+
+    def test_an_ordinary_skills_folder_is_loaded_quietly(
+        self, agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._home(tmp_path)
+        extra = TestRunCommandExtendsTheAgentsSkills._skills_dir(tmp_path, "extra")
+
+        output, loaded, _ = self._run(agent, monkeypatch, home, [extra])
+
+        assert "--skills" not in output
+        assert loaded == (extra,)
+
+
 DELEGATE_CONFIG = """\
 version: "1.0"
 entrypoint: Remote
@@ -658,6 +1075,7 @@ class TestRunCommandWithARootThatHasNoSkillsField:
                 agent_name=None,
                 expand_skills=True,
                 skill_sections=False,
+                skills=None,
                 verbose=False,
                 no_banner=True,
             )
