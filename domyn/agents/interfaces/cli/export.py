@@ -415,7 +415,7 @@ class _Exporter:
                         "folders as a resource and name it, or run `domyn setup` again"
                     )
                 if kind == "resource":
-                    for resource_id, subpath, walk in cli_config.source_refs(source, key):
+                    for resource_id, subpath, walk in cli_config.source_refs(source):
                         resource = declared.get(resource_id)
                         if isinstance(resource, dict) and resource.get("type") == "local_dir":
                             read(resource, (key, subpath, walk))
@@ -553,9 +553,7 @@ class _Exporter:
         cli_config.drop_empty_resources(self.config)
         for agent in self.config.get("agents") or []:
             if isinstance(agent, dict):
-                for written in (
-                    cli_config.source_paths(self.config, agent.get("skills"), "skills") or []
-                ):
+                for written in cli_config.source_paths(self.config, agent.get("skills")) or []:
                     if written not in self.report.skill_paths:
                         self.report.skill_paths.append(written)
 
@@ -586,7 +584,7 @@ class _Exporter:
                 source = runtime.get("source") if isinstance(runtime, dict) else None
                 if not isinstance(source, dict) or source.get("type") != "resource":
                     continue
-                refs = cli_config.source_refs(source, key)
+                refs = cli_config.source_refs(source)
                 at = next(
                     (
                         n
@@ -634,7 +632,7 @@ class _Exporter:
         when that id is free, with its entry put in that place."""
         entries = source.get("resource")
         entries = [entries] if isinstance(entries, str | dict) else list(entries or [])
-        refs = cli_config.source_refs(source, key)
+        refs = cli_config.source_refs(source)
         neighbour = at + 1 if key == "skills" else at - 1
         declared = cli_config.declared_resources(self.config)
         if 0 <= neighbour < len(refs):
@@ -662,9 +660,7 @@ class _Exporter:
             new_id, n = f"{base}-{n}", n + 1
         resource = {"id": new_id, "type": "local_dir", "paths": []}
         self.config.setdefault("resources", []).append(resource)
-        default = cli_config.source_subpath(source, key)
-        entry: Any = new_id if default == "." else {"id": new_id, "path": "."}
-        entries.insert(at + 1 if key == "skills" else at, entry)
+        entries.insert(at + 1 if key == "skills" else at, new_id)
         source["resource"] = entries
         return resource
 

@@ -39,7 +39,7 @@ class TestSkills:
         _write(tmp_path / "b" / "skills" / "one" / "SKILL.md", _skill("one", "shadowed"))
         _write(tmp_path / "b" / "skills" / "three.md", _skill("three"))
         resource = LocalDirResource(id="p", paths=[str(tmp_path / "a"), str(tmp_path / "b")])
-        source = _bound(ResourceSkillSource(resource="p"), resource)
+        source = _bound(ResourceSkillSource(resource={"id": "p", "path": "skills"}), resource)
 
         loaded = await source.load(SkillQuery())
         local = await LocalDirSkillSource(
@@ -54,10 +54,10 @@ class TestSkills:
         ]
 
     @pytest.mark.asyncio
-    async def test_path_dot_reads_each_root_whole(self, tmp_path: Path) -> None:
+    async def test_an_entry_without_a_path_reads_each_root_whole(self, tmp_path: Path) -> None:
         _write(tmp_path / "one" / "SKILL.md", _skill("one"))
         resource = LocalDirResource(id="p", paths=[str(tmp_path / "one")])
-        source = _bound(ResourceSkillSource(resource="p", path="."), resource)
+        source = _bound(ResourceSkillSource(resource="p"), resource)
         assert [s.name for s in (await source.index(SkillQuery())).skills] == ["one"]
 
     @pytest.mark.asyncio
@@ -68,7 +68,13 @@ class TestSkills:
             id="far",
             files={"skills/one/SKILL.md": _skill("one", "far"), "skills/two.md": _skill("two")},
         )
-        source = _bound(ResourceSkillSource(resource=["far", "local"]), local, far)
+        source = _bound(
+            ResourceSkillSource(
+                resource=[{"id": "far", "path": "skills"}, {"id": "local", "path": "skills"}]
+            ),
+            local,
+            far,
+        )
 
         loaded = await source.load(SkillQuery())
 
@@ -91,7 +97,7 @@ class TestSkills:
                 "elsewhere/SKILL.md": _skill("outside-the-path"),
             },
         )
-        source = _bound(ResourceSkillSource(resource="far"), far)
+        source = _bound(ResourceSkillSource(resource={"id": "far", "path": "skills"}), far)
 
         loaded = await source.load(SkillQuery())
 
@@ -111,7 +117,14 @@ class TestSkills:
     @pytest.mark.parametrize("path", ["../x", "/abs"])
     def test_a_path_outside_the_resource_is_refused(self, path: str) -> None:
         with pytest.raises(ValueError):
-            ResourceSkillSource(resource="p", path=path)
+            ResourceSkillSource(resource=[{"id": "p", "path": path}])
+
+    @pytest.mark.parametrize("source_class", [ResourceSkillSource, ResourceInstructionsSource])
+    def test_a_path_on_the_source_is_refused_with_where_it_goes(
+        self, source_class: type[ResourceSkillSource] | type[ResourceInstructionsSource]
+    ) -> None:
+        with pytest.raises(ValueError, match="goes on an entry of 'resource'"):
+            source_class.model_validate({"resource": "p", "path": "skills"})
 
 
 class TestInstructions:
@@ -153,7 +166,9 @@ class TestInstructions:
     @pytest.mark.asyncio
     async def test_a_subpath_of_a_remote_resource(self) -> None:
         far = InMemoryResource(id="far", files={"team/AGENTS.md": "team", "AGENTS.md": "top"})
-        source = ResourceInstructionsSource(resource="far", path="team").bind({"far": far})
+        source = ResourceInstructionsSource(resource={"id": "far", "path": "team"}).bind(
+            {"far": far}
+        )
         loaded = await source.load()
         assert [(p.text, p.instruction_kind) for p in loaded.parts] == [
             ("team", InstructionKind.AGENT)
@@ -174,9 +189,9 @@ class TestEntries:
         _write(tmp_path / "mine" / "review" / "SKILL.md", _skill("review"))
         auto = LocalDirResource(id="auto", paths=[str(tmp_path / "project" / ".domyn")])
         mine = LocalDirResource(id="mine", paths=[str(tmp_path / "mine")])
-        source = ResourceSkillSource(
-            resource=[{"id": "auto", "path": "skills"}, "mine"], path="."
-        ).bind({"auto": auto, "mine": mine})
+        source = ResourceSkillSource(resource=[{"id": "auto", "path": "skills"}, "mine"]).bind(
+            {"auto": auto, "mine": mine}
+        )
 
         loaded = await source.load(SkillQuery())
 

@@ -186,7 +186,7 @@ See [Hooks](../guides/hooks.md).
 | `context_visibility` | `standard` \| `peers` \| `global` | `standard` | What history the agent sees. See [Orchestration](../guides/orchestration.md). |
 | `handoff_scope` | `explicit` \| `direct_peers` \| `global` | `explicit` | Which agents it may hand off to. See [Orchestration](../guides/orchestration.md). |
 | `hooks` | list of `str` | `[]` | Names of `pre_agent_call`, `post_agent_call` and `on_agent_event` hooks. |
-| `skills` | mapping | none | `source: {type: resource, resource: <id or list>, path: skills}` reads the `path` folder (default `skills`) under every folder of the resources named, earlier first. An entry of the list may be `{id, path}` to read another folder in that resource. `type: memory` holds the skills in the file. See [Skills](../guides/skills.md). |
+| `skills` | mapping | none | `source: {type: resource, resource: <id or list>}` reads skills from the resources named, earlier first: an entry `{id, path}` reads its `path` folder under every folder of that resource (`{id: project, path: skills}`), a bare id the folders themselves. `type: memory` holds the skills in the file. See [Skills](../guides/skills.md). |
 | `standing_instructions` | mapping | none | `source: {type: resource, resource: <id or list>}` reads `SOUL.md` and `AGENTS.md` under every folder of the resources named (`path` for a subfolder); an entry `{id, walk: true}` reads its subfolders too, hidden and dependency folders skipped and no link followed. See [Standing instructions](../guides/standing-instructions.md). |
 | `type` | `agent` \| `delegate` | `agent` | `delegate` for an agent that runs in another process. See [Remote agents](../guides/remote-agents.md). |
 

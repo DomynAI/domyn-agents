@@ -43,7 +43,6 @@ def _write_config(path: Path, skill_paths: list[str]) -> None:
                                     "source": {
                                         "type": "resource",
                                         "resource": "skills",
-                                        "path": ".",
                                     }
                                 }
                             }
@@ -108,7 +107,7 @@ class TestExportFromTheSession:
         exported = yaml.safe_load((dest / "config.yaml").read_text(encoding="utf-8"))
         from domyn.agents.interfaces.cli import config as cli_config
 
-        assert cli_config.source_paths(exported, exported["agents"][0]["skills"], "skills") == [
+        assert cli_config.source_paths(exported, exported["agents"][0]["skills"]) == [
             "${DOMYN_PROJECT_DIR}/resources/notes"
         ]
         assert (dest / "resources" / "notes" / "SKILL.md").is_file()

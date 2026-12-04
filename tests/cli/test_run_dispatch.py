@@ -266,7 +266,7 @@ class TestAnExplicitlyNamedFile:
                         "planner_strategy": "tool_use_thought",
                         "tool_bundles": [{"use": "fs", "workspace": "work"}],
                         "skills": {
-                            "source": {"type": "resource", "resource": "mine", "path": "."},
+                            "source": {"type": "resource", "resource": "mine"},
                         },
                     }
                 ],

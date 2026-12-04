@@ -566,34 +566,28 @@ def source_resource_ids(source: dict[str, Any]) -> list[str]:
     return [one for one in map(_entry_id, _source_entries(source)) if one]
 
 
-def source_subpath(source: dict[str, Any], key: str) -> str:
-    """The source's own ``path``: what an entry naming none reads under each root."""
-    return _normal_subpath(source.get("path", _SOURCE_DEFAULT_PATH.get(key, ".")))
-
-
 def _normal_subpath(value: Any) -> str:
     path = str(value).strip("/")
     return "." if path in ("", ".") else path
 
 
-def source_refs(source: dict[str, Any], key: str) -> list[tuple[str, str, bool]]:
-    """``(id, subpath, walk)`` for every entry of a ``type: resource`` source, the
-    source's ``path`` filled in where an entry names none."""
-    default = source_subpath(source, key)
+def source_refs(source: dict[str, Any]) -> list[tuple[str, str, bool]]:
+    """``(id, subpath, walk)`` for every entry of a ``type: resource`` source, ``.``
+    (the resource's own folders) where an entry names no ``path``."""
     refs: list[tuple[str, str, bool]] = []
     for entry in _source_entries(source):
         resource_id = _entry_id(entry)
         if resource_id is None:
             continue
         if isinstance(entry, dict):
-            subpath = _normal_subpath(entry["path"]) if entry.get("path") else default
+            subpath = _normal_subpath(entry["path"]) if entry.get("path") else "."
             refs.append((resource_id, subpath, bool(entry.get("walk"))))
         else:
-            refs.append((resource_id, default, False))
+            refs.append((resource_id, ".", False))
     return refs
 
 
-def source_path_lists(raw: dict[str, Any], runtime: Any, key: str) -> list[dict[str, Any]]:
+def source_path_lists(raw: dict[str, Any], runtime: Any) -> list[dict[str, Any]]:
     """Every mapping holding a ``paths`` list an agent's skills or instructions source
     reads each path of whole: each ``local_dir`` resource a ``type: resource`` source
     names with no subpath (and, in setup's own form, a ``local_dir`` source itself).
@@ -608,7 +602,7 @@ def source_path_lists(raw: dict[str, Any], runtime: Any, key: str) -> list[dict[
         return []
     declared = declared_resources(raw)
     found: list[dict[str, Any]] = []
-    for one, subpath, _ in source_refs(source, key):
+    for one, subpath, _ in source_refs(source):
         resource = declared.get(one)
         if subpath != "." or not isinstance(resource, dict):
             continue
@@ -651,7 +645,7 @@ def drop_empty_resources(raw: dict[str, Any]) -> None:
                 source["resource"] = left[0] if len(left) == 1 else left
 
 
-def source_paths(raw: dict[str, Any], runtime: Any, key: str) -> list[Any] | None:
+def source_paths(raw: dict[str, Any], runtime: Any) -> list[Any] | None:
     """The paths an agent's skills or instructions source reads, as written:
     ``<root>/<subpath>`` for every root of the ``local_dir`` resources a ``type:
     resource`` source names (a ``local_dir`` source's own, in setup's internal form).
@@ -665,7 +659,7 @@ def source_paths(raw: dict[str, Any], runtime: Any, key: str) -> list[Any] | Non
         return None
     declared = declared_resources(raw)
     found: list[Any] = []
-    for one, subpath, _ in source_refs(source, key):
+    for one, subpath, _ in source_refs(source):
         resource = declared.get(one)
         if not isinstance(resource, dict) or resource.get("type") != "local_dir":
             return None
@@ -1012,9 +1006,6 @@ _SOURCE_RESOURCES = {
     "skills": CLI_SKILLS_RESOURCE,
     "standing_instructions": CLI_INSTRUCTIONS_RESOURCE,
 }
-# What a `type: resource` source reads under each root when it names no `path`, as
-# `ResourceSkillSource` / `ResourceInstructionsSource` default it.
-_SOURCE_DEFAULT_PATH = {"skills": "skills", "standing_instructions": "."}
 
 
 CLI_DEFAULT_DECISION_PROVIDER_NAME = "decision_model"
@@ -1655,8 +1646,6 @@ def _setup_sources(skills: Any, instructions: Any) -> tuple[Any, Any, list[dict[
             "type": "resource",
             "resource": entries[0] if len(entries) == 1 else entries,
         }
-        if _SOURCE_DEFAULT_PATH[key] != ".":
-            source["path"] = "."
         written[key] = {**rest, "source": source}
     if roots:
         add(CLI_AUTODISCOVERY_RESOURCE, list(dict.fromkeys(roots)))
@@ -1690,7 +1679,7 @@ def as_local_source(raw: dict[str, Any], key: str, mapping: Any) -> Any:
     source = mapping.get("source")
     if not isinstance(source, dict) or source.get("type") != "resource":
         return mapping
-    refs = source_refs(source, key)
+    refs = source_refs(source)
     expected = (
         {
             CLI_AUTODISCOVERY_RESOURCE: ("skills", False),
@@ -2079,9 +2068,7 @@ def _skills_summary(skills: Any, *, absent: str) -> str:
         return "(unrecognised)"
     source_type = str(source["type"])
     if source_type == "resource":
-        ids = ", ".join(source_resource_ids(source)) or "(none)"
-        subpath = source.get("path")
-        return f"resource: {ids}" + (f" (path {subpath})" if subpath else "")
+        return f"resource: {', '.join(source_resource_ids(source)) or '(none)'}"
     if source_type != LocalDirSkillSource.model_fields["type"].default:
         return source_type
     paths = ", ".join(str(p) for p in source.get("paths") or [])
@@ -2744,7 +2731,7 @@ def collect_skill_workspace_roots(raw: dict[str, Any]) -> list[Path]:
     for agent_dict in raw.get("agents") or []:
         if not isinstance(agent_dict, dict):
             continue
-        listed_paths = source_paths(raw, agent_dict.get("skills"), "skills")
+        listed_paths = source_paths(raw, agent_dict.get("skills"))
         if listed_paths is not None:
             for path in listed_paths:
                 try:

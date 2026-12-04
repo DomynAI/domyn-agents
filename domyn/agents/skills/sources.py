@@ -25,7 +25,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 from domyn.agents.logger import get_logger
 from domyn.agents.resources.base import Resource, ResourceError, relative_path
@@ -293,7 +300,7 @@ class LocalDirSkillSource(SkillSource):
 
 
 class ResourceRef(BaseModel):
-    """One resource a source reads: its id, and how, when it differs from the source's.
+    """One resource a source reads: its id, and the folder read in it.
 
     Written as the bare id, or as ``{id: ..., path: ..., walk: ...}``.
     """
@@ -301,23 +308,20 @@ class ResourceRef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(min_length=1)
-    path: str | None = None
-    """The folder read under each of its roots; the source's ``path`` when not given."""
+    path: str = "."
+    """The folder read under each of its roots: the roots themselves when not given."""
     walk: bool = False
     """Instructions only: read every subfolder too, as the loader walks a project's
     ``.domyn`` (`find_instruction_files`)."""
 
     @field_validator("path")
     @classmethod
-    def _relative(cls, value: str | None) -> str | None:
-        return None if value is None else (relative_path(value) or ".")
-
-    def subpath(self, default: str) -> str:
-        return self.path or default
+    def _relative(cls, value: str) -> str:
+        return relative_path(value) or "."
 
     def written(self) -> str | dict[str, Any]:
         """As a configuration writes it: the bare id when nothing else is set."""
-        if self.path is None and not self.walk:
+        if self.path == "." and not self.walk:
             return self.id
         return self.model_dump(exclude_defaults=True)
 
@@ -340,6 +344,20 @@ def resource_refs(value: Any) -> list[ResourceRef]:
         else:
             raise ValueError(f"'resource' entry {entry!r} is neither an id nor {{id, path}}")
     return refs
+
+
+def refuse_source_path(value: Any) -> Any:
+    """A ``type: resource`` source has no ``path`` of its own: each entry of its
+    ``resource`` list names the folder it reads, its resource's own when it names none.
+    One written on the source, as before, is refused rather than ignored, since what it
+    read would silently change."""
+    if isinstance(value, dict) and "path" in value:
+        raise ValueError(
+            "'path' goes on an entry of 'resource', not on the source: write "
+            "{id: <resource>, path: <folder>} for a resource read through a folder; an "
+            "entry without 'path' reads the resource's own folders"
+        )
+    return value
 
 
 def resource_ids(value: Any) -> list[str]:
@@ -367,7 +385,8 @@ REMOTE_SKILL_LIMIT = 500
 
 
 class ResourceSkillSource(SkillSource):
-    """Skills read from declared resources: ``path`` under every root, earlier wins.
+    """Skills read from declared resources: each entry's ``path`` under every root of
+    its resource (the roots themselves when it names none), earlier wins.
 
     The resources are named by id (``resource:``) and bound when the configuration
     loads (:meth:`bind`); an unbound source refuses to load rather than read nothing.
@@ -383,11 +402,13 @@ class ResourceSkillSource(SkillSource):
     resource: list[ResourceRef] = Field(
         description="Resource ids, or {id, path} entries, in order (earlier wins)"
     )
-    path: str = Field(
-        default="skills", description="The folder read under every root of an entry naming none"
-    )
 
     _bound: list[Resource] = PrivateAttr(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_source_path(cls, value: Any) -> Any:
+        return refuse_source_path(value)
 
     @field_validator("resource", mode="before")
     @classmethod
@@ -396,11 +417,6 @@ class ResourceSkillSource(SkillSource):
         if any(ref.walk for ref in refs):
             raise ValueError("'walk' is for instructions: a skills folder is always walked")
         return refs
-
-    @field_validator("path")
-    @classmethod
-    def _relative(cls, value: str) -> str:
-        return relative_path(value) or "."
 
     @property
     def ids(self) -> list[str]:
@@ -415,10 +431,7 @@ class ResourceSkillSource(SkillSource):
         return list(self._bound)
 
     def _reads(self) -> list[tuple[Resource, str]]:
-        return [
-            (one, ref.subpath(self.path))
-            for one, ref in zip(self._bound, self.resource, strict=True)
-        ]
+        return [(one, ref.path) for one, ref in zip(self._bound, self.resource, strict=True)]
 
     def local_paths(self) -> list[Path] | None:
         """The folders read, when every bound resource is on this machine."""
@@ -502,8 +515,7 @@ class ResourceSkillSource(SkillSource):
     def describe(self) -> str:
         shown = []
         for ref in self.resource:
-            subpath = ref.subpath(self.path)
-            shown.append(ref.id if subpath == "." else f"{ref.id}/{subpath}")
+            shown.append(ref.id if ref.path == "." else f"{ref.id}/{ref.path}")
         return f"{self.type}({', '.join(shown)})"
 
 

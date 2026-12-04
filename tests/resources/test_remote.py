@@ -111,7 +111,8 @@ class TestLoading:
 
     def test_skills_read_a_remote_resource(self, bucket: Any, tmp_path: Path) -> None:
         raw = self._raw(
-            tmp_path, skills={"source": {"type": "resource", "resource": "far", "path": "skills"}}
+            tmp_path,
+            skills={"source": {"type": "resource", "resource": {"id": "far", "path": "skills"}}},
         )
         config = ConfigurationV1.from_dict(raw)
         agent = config.agents[0]

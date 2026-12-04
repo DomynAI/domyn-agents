@@ -3,8 +3,8 @@
 The first root is the primary one: a ``files`` bundle's workspace, and where the
 file-store view writes. The others are read too, earlier wins — what
 ``Workspace.extra_roots`` does for skill folders. A root is not a restriction: a
-consumer reads its own subpath under every root (``skills`` for skills, ``SOUL.md``
-and ``AGENTS.md`` for instructions).
+consumer reads the folder its entry names under every root (``{id, path: skills}``),
+the root itself when it names none.
 
 A relative root means the folder the process runs in, resolved on every use, as a
 skills path always has; ``~`` is the user's home.
