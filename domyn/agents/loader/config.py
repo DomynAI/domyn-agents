@@ -1108,6 +1108,7 @@ class ConfigurationV1(BaseModel):
                     resource=workspace,
                     extra_roots=extra_workspace_roots,
                     llm_provider=agent_config.get("llm_provider"),
+                    resources=declared_resources.values(),
                 )
                 agent_builtin_tools.append(built)
                 new_tools.extend(built.tools)

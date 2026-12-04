@@ -298,6 +298,102 @@ class TestFingerprint:
         assert a != b
 
 
+class TestReadOnlyFolders:
+    """Each folder is mounted with the access its resource declares."""
+
+    def _specs(
+        self,
+        tmp_path: Path,
+        roots: tuple[Path, ...] = (),
+        read_only: tuple[Path, ...] = (),
+        writable: tuple[Path, ...] = (),
+    ) -> list[str]:
+        ws = (tmp_path / "ws").resolve()
+        workspace = Workspace.at(ws, also=roots, read_only=read_only, writable=writable)
+        arguments = build_mounts(workspace, StateFolder.resolve(workspace.root, None), "c1")
+        return [a for a in arguments if a != "--mount"]
+
+    def _spec(self, path: Path, readonly: bool) -> str:
+        path = path.resolve()
+        return f"type=bind,source={path},target={path}" + (",readonly" if readonly else "")
+
+    def test_a_read_only_workspace_is_mounted_read_only_and_the_session_folders_are_not(
+        self, tmp_path: Path
+    ) -> None:
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        specs = self._specs(tmp_path, read_only=(ws,))
+        assert self._spec(ws, True) in specs
+        assert self._spec(ws / ".domyn" / "processes", False) in specs
+        assert self._spec(ws / ".domyn" / "browser", False) in specs
+
+    def test_a_read_only_folder_inside_a_writable_workspace_is_mounted_over_it(
+        self, tmp_path: Path
+    ) -> None:
+        ws = tmp_path / "ws"
+        locked = ws / "data"
+        locked.mkdir(parents=True)
+        specs = self._specs(tmp_path, read_only=(locked,), writable=(ws,))
+        assert self._spec(ws, False) in specs
+        assert self._spec(locked, True) in specs
+        # Over the workspace, and before the session's folders, which stay writable.
+        assert specs.index(self._spec(ws, False)) < specs.index(self._spec(locked, True))
+        assert specs.index(self._spec(locked, True)) < specs.index(
+            self._spec(ws / ".domyn" / "processes", False)
+        )
+
+    def test_a_writable_folder_inside_a_read_only_workspace_is_mounted_over_it(
+        self, tmp_path: Path
+    ) -> None:
+        ws = tmp_path / "ws"
+        notes = ws / "notes"
+        notes.mkdir(parents=True)
+        specs = self._specs(tmp_path, read_only=(ws,), writable=(notes,))
+        assert self._spec(ws, True) in specs
+        assert self._spec(notes, False) in specs
+
+    def test_a_folder_with_the_access_of_what_holds_it_is_not_mounted_again(
+        self, tmp_path: Path
+    ) -> None:
+        ws = tmp_path / "ws"
+        inner = ws / "inner"
+        inner.mkdir(parents=True)
+        specs = self._specs(tmp_path, read_only=(ws, inner))
+        assert not any(f"target={inner.resolve()}" in s for s in specs)
+
+    def test_skill_folders_take_their_own_access(self, tmp_path: Path) -> None:
+        (tmp_path / "ws").mkdir()
+        locked, open_ = tmp_path / "locked", tmp_path / "open"
+        nested = open_ / "pinned"
+        nested.mkdir(parents=True)
+        locked.mkdir()
+        specs = self._specs(
+            tmp_path,
+            roots=(locked, open_),
+            read_only=(locked, nested),
+            writable=(tmp_path / "ws", open_),
+        )
+        assert self._spec(locked, True) in specs
+        assert self._spec(open_, False) in specs
+        assert self._spec(nested, True) in specs
+        assert specs.index(self._spec(open_, False)) < specs.index(self._spec(nested, True))
+
+    def test_a_read_only_folder_outside_every_root_is_not_mounted(self, tmp_path: Path) -> None:
+        (tmp_path / "ws").mkdir()
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        specs = self._specs(tmp_path, read_only=(elsewhere,))
+        assert not any(str(elsewhere.resolve()) in s for s in specs)
+
+    def test_the_fingerprint_changes_with_the_access(self, tmp_path: Path) -> None:
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        writable = DockerBackend(Workspace.at(ws, writable=[ws]))._fingerprint()
+        read_only = DockerBackend(Workspace.at(ws, read_only=[ws]))._fingerprint()
+        assert writable != read_only
+        assert DockerBackend(Workspace.at(ws, read_only=[ws]))._fingerprint() == read_only
+
+
 class TestRefusals:
     @pytest.mark.asyncio
     async def test_a_folder_above_home_is_refused(self) -> None:
@@ -1114,10 +1210,14 @@ async def make_docker(tmp_path: Path) -> AsyncIterator[Callable[..., DockerBacke
     workspace.mkdir()
 
     def make(
-        roots: tuple[Path, ...] = (), state_dir: Path | None = None, **options: Any
+        roots: tuple[Path, ...] = (),
+        state_dir: Path | None = None,
+        read_only: tuple[Path, ...] = (),
+        writable: tuple[Path, ...] = (),
+        **options: Any,
     ) -> DockerBackend:
         backend = DockerBackend(
-            Workspace.at(workspace, also=roots),
+            Workspace.at(workspace, also=roots, read_only=read_only, writable=writable),
             options=DockerBackendOptions(**{"image": TEST_IMAGE, **options}),
             state_dir=state_dir,
         )
@@ -1511,6 +1611,73 @@ class TestARealContainer:
             "python -c \"import socket; socket.create_connection(('1.1.1.1', 443), timeout=5)\"",
         )
         assert result.exit_code != 0
+
+
+@needs_docker
+class TestReadOnlyFoldersInAContainer:
+    @pytest.mark.asyncio
+    async def test_a_command_cannot_write_a_read_only_workspace(self, make_docker: Any) -> None:
+        ws = make_docker.workspace
+        backend = make_docker(read_only=(ws,))
+        result = await _sh(backend, "echo x > made.txt")
+        assert result.exit_code != 0
+        assert "Read-only file system" in result.stderr
+        assert not (ws / "made.txt").exists()
+
+    @pytest.mark.asyncio
+    async def test_a_read_only_workspace_keeps_the_home_and_background_commands_working(
+        self, make_docker: Any
+    ) -> None:
+        ws = make_docker.workspace
+        backend = make_docker(read_only=(ws,))
+        home = await _sh(backend, "echo x > ~/scratch.txt && cat ~/scratch.txt")
+        assert home.exit_code == 0, home.stderr
+        # The state folder is `.domyn` in the workspace here: mounted writable over it.
+        run = shell.build_run_command(backend)
+        started = await run(
+            command="sleep 10; echo from-background",
+            background=True,
+            conversation_id="c1",
+            state={},
+        )
+        assert "still running" in str(started.data), str(started.data)
+        assert any((ws / ".domyn" / "processes").rglob("*")), "its log is written"
+
+    @pytest.mark.asyncio
+    async def test_folders_of_different_access(self, make_docker: Any) -> None:
+        ws = make_docker.workspace
+        locked, notes = ws / "locked", ws / "notes"
+        locked.mkdir()
+        notes.mkdir()
+        backend = make_docker(read_only=(locked,), writable=(ws, notes))
+        result = await _sh(
+            backend,
+            "echo a > top.txt; echo b > notes/n.txt; echo c > locked/l.txt; echo done",
+        )
+        assert "done" in result.stdout
+        assert (ws / "top.txt").exists() and (notes / "n.txt").exists()
+        assert not (locked / "l.txt").exists()
+        assert "Read-only file system" in result.stderr
+
+    @pytest.mark.asyncio
+    async def test_a_writable_folder_inside_a_read_only_workspace(self, make_docker: Any) -> None:
+        ws = make_docker.workspace
+        notes = ws / "notes"
+        notes.mkdir()
+        backend = make_docker(read_only=(ws,), writable=(notes,))
+        result = await _sh(backend, "echo b > notes/n.txt; echo a > top.txt; echo done")
+        assert "done" in result.stdout
+        assert (notes / "n.txt").exists()
+        assert not (ws / "top.txt").exists()
+
+    @pytest.mark.asyncio
+    async def test_a_read_only_skill_folder(self, make_docker: Any, tmp_path: Path) -> None:
+        skills = tmp_path / "skills"
+        skills.mkdir()
+        backend = make_docker(roots=(skills,), read_only=(skills,))
+        result = await _sh(backend, f"echo x > {skills}/s.md; echo done")
+        assert "done" in result.stdout
+        assert not (skills / "s.md").exists()
 
 
 @needs_docker

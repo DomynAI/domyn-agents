@@ -82,6 +82,11 @@ def build_mounts(workspace: Workspace, state: StateFolder, conversation: str) ->
 
     Outermost first: a mount nested under another is applied after it, which is how
     the git masks sit under the workspace.
+
+    Each folder is mounted with the access its resource declares (`Workspace.is_read_only`):
+    a read-only resource is read-only to commands as to the write tools, and a folder
+    whose access differs from the one holding it is mounted again over it, with its own
+    (`_access_changes`). The session's own folders stay writable wherever they are.
     """
     root = workspace.root
     state.prepare(conversation)
@@ -108,7 +113,12 @@ def build_mounts(workspace: Workspace, state: StateFolder, conversation: str) ->
         # there (`~/.cache`, a `.local` of a tool). A workspace that *is* the home is
         # writable already, and a tmpfs would hide it.
         mounts.arguments += ["--tmpfs", f"{home}:rw,mode=1777,exec"]
-    mounts.add(root, readonly=False)
+    mounts.add(root, readonly=workspace.is_read_only(root))
+    skills_roots = skill_roots(workspace)
+    changes = _access_changes(workspace, [root, *skills_roots], hidden)
+    # Before the session's folders, which may be below one of them and stay writable.
+    for folder in changes.get(root, []):
+        mounts.add(folder, readonly=workspace.is_read_only(folder))
     if hidden is not None and not (alias_scratch is not None and alias == hidden):
         # An empty folder where the global `~/.domyn` is: nothing of it is reachable.
         # A project of the session, which lives below it, is mounted over this one.
@@ -133,9 +143,39 @@ def build_mounts(workspace: Workspace, state: StateFolder, conversation: str) ->
             mounts.add(state.config, readonly=True, target=alias / "config.yaml")
     for masked in _masked_in(root):
         mounts.add(masked, readonly=True)
-    for skills in skill_roots(workspace):
-        mounts.add(skills, readonly=False)
+    for skills in skills_roots:
+        mounts.add(skills, readonly=workspace.is_read_only(skills))
+    for skills in skills_roots:
+        for folder in changes.get(skills, []):
+            mounts.add(folder, readonly=workspace.is_read_only(folder))
     return mounts.arguments
+
+
+def _access_changes(
+    workspace: Workspace, mounted: list[Path], hidden: Path | None
+) -> dict[Path, list[Path]]:
+    """The folders a resource declares below a mounted one whose access differs from
+    what holds them, by the mounted folder they are in, outermost first: each is mounted
+    again over it, with its own access. One under the hidden ``~/.domyn`` stays hidden,
+    unless a mounted skill folder holds it."""
+    declared = (*workspace.read_only_folders, *workspace.writable_folders)
+    found: dict[Path, list[Path]] = {}
+    for folder in sorted(set(declared), key=lambda one: len(one.parts)):
+        if not _is_plain_dir(folder):
+            continue
+        holders = [one for one in mounted if one in folder.parents]
+        if not holders:
+            continue
+        holder = max(holders, key=lambda one: len(one.parts))
+        if (
+            hidden is not None
+            and holder == workspace.root
+            and (folder == hidden or hidden in folder.parents)
+        ):
+            continue
+        if workspace.is_read_only(folder) != workspace.is_read_only(folder.parent):
+            found.setdefault(holder, []).append(folder)
+    return found
 
 
 def _field(key: str, value: object) -> str:
