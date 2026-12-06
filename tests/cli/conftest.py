@@ -108,6 +108,22 @@ def _no_windows_console_needed() -> Generator[None, None, None]:
 
 
 @pytest.fixture(autouse=True)
+def _fresh_rich_styles() -> None:
+    """rich keeps a style's escape codes on the `Style` object, whatever colour system
+    they were made for, and shares the objects between consoles (`Style.parse` and
+    `Style._add` are cached). On a Windows runner a console rich detects as a legacy
+    one renders ``#1f6dff`` as ``94`` (bright blue), and every later console of the
+    worker, a truecolor one included, prints that: a test asserting the brand escape
+    then passes or fails depending on which tests ran before it. Each test starts
+    with styles of its own."""
+    from rich.style import Style
+
+    Style.parse.cache_clear()
+    Style._add.cache_clear()
+    Style.clear_meta_and_links.cache_clear()
+
+
+@pytest.fixture(autouse=True)
 def _approvals_off_the_real_home(
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

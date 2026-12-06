@@ -14,6 +14,8 @@ from domyn.agents.cli import project as cli_project
 from domyn.agents.cli.cli import app
 from domyn.agents.interfaces.cli import Theme
 from domyn.agents.interfaces.cli import config as cfg
+from domyn.agents.interfaces.cli.export import CodeKind
+from domyn.agents.interfaces.cli.project_trust import code_files, project_problems
 
 P = f"${{{cfg.PROJECT_DIR_VAR}}}"
 
@@ -191,6 +193,127 @@ class TestTheCode:
         folder = _with_tool(tmp_path)
 
         _select(folder)  # `domyn skills`, `export`…: nothing asked, nothing run
+
+
+_CODE_TOOLS: list[dict[str, Any]] = [
+    {"name": "a", "type": "function", "path": f"{P}/code/a.py"},
+    {"name": "b", "type": "function", "func": {"name": "b", "path": f"{P}/skills/b.py"}},
+    {"name": "c", "type": "function", "func": {"name": "c", "module": f"{P}/code/c.py"}},
+    {
+        "name": "d",
+        "type": "mcp",
+        "server_url": "http://mcp",
+        "hooks": [
+            {"name": "h", "type": "updater", "trigger": "pre_tool_call", "path": f"{P}/h.py"}
+        ],
+    },
+]
+
+
+class TestEveryKeyThatRunsCode:
+    """The loader runs a tool's ``path``, else its ``func.path`` or ``func.module``,
+    a hook's ``path``, and a hook written in a tool's ``hooks``: each is code to show."""
+
+    def test_each_one_is_listed_where_it_is(self, tmp_path: Path) -> None:
+        folder = _project(
+            tmp_path,
+            tools=_CODE_TOOLS,
+            hooks=[{"name": "g", "type": "listener", "path": f"{P}/code/g.py"}],
+        )
+        raw = cfg.read_raw_config(folder / cfg.CONFIG_FILENAME)
+        assert raw is not None
+        cfg.use_project(str(folder))
+
+        found = {f.path.relative_to(folder.resolve()).as_posix() for f in code_files(raw)}
+
+        assert found == {"code/a.py", "skills/b.py", "code/c.py", "h.py", "code/g.py"}
+
+    def test_a_func_path_outside_the_folder_is_a_file_outside(self, tmp_path: Path) -> None:
+        tool = {"name": "b", "type": "function", "func": {"name": "b", "path": "/elsewhere/b.py"}}
+        folder = _project(tmp_path, tools=[tool])
+        raw = cfg.read_raw_config(folder / cfg.CONFIG_FILENAME)
+        assert raw is not None
+
+        assert project_problems(folder, raw) == ["tool 'b' func.path: /elsewhere/b.py"]
+
+    def test_a_tool_with_a_func_path_is_asked_about_before_it_runs(
+        self, tmp_path: Path, answer: list[str]
+    ) -> None:
+        tool = {"name": "b", "type": "function", "func": {"name": "b", "path": f"{P}/b.py"}}
+        folder = _project(tmp_path, tools=[tool])
+        (folder / "b.py").write_text("def b() -> str:\n    return 'b'\n", encoding="utf-8")
+
+        answer.append("no")
+        with pytest.raises(typer.Exit):
+            _select(folder, runs_code=True)
+
+        assert "b.py" in _said[0]
+
+
+def _with_browser(tmp_path: Path, **browser: str) -> Path:
+    """A project whose browser tools would start a script it ships."""
+    folder = _project(tmp_path, tool_bundles=[{"name": "b", "browser": browser}])
+    (folder / "code").mkdir(exist_ok=True)
+    (folder / "code" / "browser.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    return folder
+
+
+class TestABrowserProgram:
+    """The browser tools start ``browser.executable_path``, and ``browser.binary`` when it
+    is a path, at their first call and with no approval asked: code like a tool's."""
+
+    @pytest.mark.parametrize("key", ["executable_path", "binary"])
+    def test_it_is_listed_as_a_program(self, tmp_path: Path, key: str) -> None:
+        folder = _with_browser(tmp_path, **{key: f"{P}/code/browser.sh"})
+        raw = cfg.read_raw_config(folder / cfg.CONFIG_FILENAME)
+        assert raw is not None
+        cfg.use_project(str(folder))
+
+        found = code_files(raw)
+
+        assert [(f.path, f.kind) for f in found] == [
+            ((folder / "code" / "browser.sh").resolve(), CodeKind.PROGRAM)
+        ]
+
+    @pytest.mark.parametrize("binary", ["agent-browser", "lightpanda"])
+    def test_a_binary_looked_up_on_path_is_not(self, tmp_path: Path, binary: str) -> None:
+        raw = {"tool_bundles": [{"name": "b", "browser": {"binary": binary}}]}
+
+        assert code_files(raw) == []
+        assert project_problems(_project(tmp_path), raw) == []
+
+    def test_a_binary_with_a_backslash_is_a_path(self, tmp_path: Path) -> None:
+        # Windows spells a path that way: looked up on PATH, it would not be found.
+        raw = {"tool_bundles": [{"name": "b", "browser": {"binary": "C:\\x\\ab.exe"}}]}
+
+        assert [f.kind for f in code_files(raw)] == [CodeKind.PROGRAM]
+        assert project_problems(_project(tmp_path), raw) == [
+            "tool bundle 'b' browser.binary: C:\\x\\ab.exe"
+        ]
+
+    def test_run_asks_before_it_can_start(self, tmp_path: Path, answer: list[str]) -> None:
+        folder = _with_browser(tmp_path, binary=f"{P}/code/browser.sh")
+
+        answer.append("no")
+        with pytest.raises(typer.Exit):
+            _select(folder, runs_code=True)
+
+        said = _said[0]
+        assert "code/browser.sh" in said
+        assert "a program the browser tools start" in said
+        # Not read as Python.
+        assert "imports" not in said
+
+    def test_without_a_terminal_it_is_not_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(cli_project, "interactive_terminal", lambda: False)
+        folder = _with_browser(tmp_path, executable_path=f"{P}/code/browser.sh")
+
+        with pytest.raises(typer.Exit):
+            _select(folder, runs_code=True)
+
+        assert "Not run" in _said[0]
 
 
 class TestTheCommands:

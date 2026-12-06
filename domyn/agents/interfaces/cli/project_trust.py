@@ -15,8 +15,11 @@ being the folders `domyn setup` made or imported:
   (`config_paths`), where it really leads — a link, ``..`` or an absolute path into the
   project are judged by where they land — and every skill's ``external_files`` entry
   leading out of it (`external_files_outside`).
-- **Code** (`code_files`): the file of every ``tools``/``hooks`` entry, shown with what
-  it imports before ``domyn run`` runs it.
+- **Code** (`code_files`, over `export.executed_references`): every file the loader
+  would run (a tool's ``path``, ``func.path`` or ``func.module``, a hook's ``path``, a
+  hook written in a tool's ``hooks``), shown with what it imports, and every program a
+  browser tool would start (a tool bundle's ``browser.executable_path``, its
+  ``browser.binary`` when that is a path), before ``domyn run`` uses the project.
 
 Both are shown and asked about on a terminal, every time, and refused without one. A
 project ``domyn setup`` made, used by its path, can name files outside itself (a skills
@@ -27,7 +30,14 @@ too: from a path alone, a project you made and one you were sent look the same.
 from pathlib import Path
 from typing import Any
 
-from domyn.agents.interfaces.cli.export import config_paths, external_files_outside
+from pydantic import BaseModel
+
+from domyn.agents.interfaces.cli.export import (
+    CodeKind,
+    config_paths,
+    executed_references,
+    external_files_outside,
+)
 from domyn.agents.interfaces.cli.project_import import skill_files_in
 from domyn.agents.loader import interpolate_env_vars
 
@@ -54,15 +64,20 @@ def project_problems(folder: Path, raw: dict[str, Any]) -> list[str]:
     return problems + external_files_outside(skill_files_in(folder))
 
 
-def code_files(raw: dict[str, Any]) -> list[Path]:
-    """The file every ``tools``/``hooks`` entry of ``raw`` runs, as the loader finds it
-    (``${VAR}`` filled in, relative to the working directory), each once."""
-    found: list[Path] = []
-    for section in ("tools", "hooks"):
-        for entry in raw.get(section) or []:
-            if not isinstance(entry, dict) or not entry.get("path"):
-                continue
-            path = _resolved(entry["path"]) or Path(str(entry["path"]))
-            if path not in found:
-                found.append(path)
+class CodeFile(BaseModel):
+    """A file a project has this machine run."""
+
+    path: Path
+    """As the loader finds it: ``${VAR}`` filled in, relative to the working directory."""
+    kind: CodeKind
+    """Python the loader runs, or a program a built-in tool starts."""
+
+
+def code_files(raw: dict[str, Any]) -> list[CodeFile]:
+    """Every file ``raw`` has this machine run (`executed_references`), each once."""
+    found: list[CodeFile] = []
+    for ref in executed_references(raw):
+        path = _resolved(ref.written) or Path(str(ref.written))
+        if all(f.path != path for f in found):
+            found.append(CodeFile(path=path, kind=ref.kind))
     return found

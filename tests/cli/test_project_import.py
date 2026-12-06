@@ -1,5 +1,6 @@
 """``domyn setup --project <name> --import <dir>``: a new project started from an export."""
 
+import asyncio
 import importlib.metadata
 import io
 import platform
@@ -12,7 +13,9 @@ import yaml
 from rich.console import Console
 from typer.testing import CliRunner
 
+from domyn.agents import load_application_from_file
 from domyn.agents.cli.cli import app
+from domyn.agents.cli.commands.setup import command as setup_command
 from domyn.agents.interfaces.cli import Theme
 from domyn.agents.interfaces.cli import config as cfg
 from domyn.agents.interfaces.cli import export as export_mod
@@ -20,7 +23,11 @@ from domyn.agents.interfaces.cli import project_import as import_mod
 from domyn.agents.interfaces.cli import select as select_mod
 from domyn.agents.interfaces.cli import setup as cli_setup
 from domyn.agents.interfaces.cli.export import export_configuration
-from domyn.agents.interfaces.cli.project_import import ProjectImportError, import_project
+from domyn.agents.interfaces.cli.project_import import (
+    ProjectImport,
+    ProjectImportError,
+    import_project,
+)
 from domyn.agents.interfaces.cli.prompt import GoBack
 from domyn.agents.skills.catalog import install_skills, list_builtin_skills
 from domyn.agents.tools.builtin.session import StateFolders
@@ -535,6 +542,54 @@ class TestTheImportedInstructions:
         assert (project / "SOUL.md").is_file()
 
 
+def _carry_code(exported: Path) -> None:
+    """Give the export code of every kind the loader runs, and things that run none:
+    a tool's ``path`` in ``code/``, a ``func.path`` in ``skills/`` (copied with the
+    skills), a hook's ``path``, a hook written in an MCP tool's ``hooks``, and a REST
+    hook and the MCP tool itself, which run no file."""
+    (exported / "code").mkdir(exist_ok=True)
+    (exported / "code" / "run.py").write_text("def run() -> str:\n    return 'ran'\n")
+    (exported / "code" / "log.py").write_text("def log(context, agent) -> None:\n    pass\n")
+    (exported / "code" / "check.py").write_text("def check(tool, tool_args):\n    pass\n")
+    (exported / "skills").mkdir(exist_ok=True)
+    (exported / "skills" / "helper.py").write_text("def helper() -> str:\n    return 'h'\n")
+    config = yaml.safe_load((exported / cfg.CONFIG_FILENAME).read_text())
+    config["tools"] = [
+        {"name": "run", "type": "function", "path": f"{P}/code/run.py"},
+        {
+            "name": "helper",
+            "type": "function",
+            "func": {"name": "helper", "path": f"{P}/skills/helper.py"},
+        },
+        {
+            "name": "remote",
+            "type": "mcp",
+            "server_url": "http://mcp.example",
+            "hooks": [
+                "audit",
+                {
+                    "name": "check",
+                    "type": "updater",
+                    "trigger": "pre_tool_call",
+                    "path": f"{P}/code/check.py",
+                },
+            ],
+        },
+    ]
+    config["hooks"] = [
+        {
+            "name": "log",
+            "type": "listener",
+            "trigger": "pre_agent_call",
+            "path": f"{P}/code/log.py",
+        },
+        {"name": "audit", "type": "listener", "trigger": "pre_tool_call", "url": "http://h"},
+    ]
+    config["agents"][0]["tools"] = ["run", "helper", "remote"]
+    config["agents"][0]["hooks"] = ["log"]
+    (exported / cfg.CONFIG_FILENAME).write_text(yaml.safe_dump(config))
+
+
 # Captured before the CLI conftest replaces it for every wizard test.
 _REAL_KEEP = cli_setup._keep
 
@@ -584,25 +639,138 @@ class TestTheCommand:
         assert f"Created project {exported.name}" in said
         assert f"domyn run --project {exported.name}" in said
 
-    def test_the_export_s_code_is_left_behind(
-        self, exported: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str]
+    @pytest.mark.parametrize("terminal", [False, True], ids=["no-terminal", "declined"])
+    def test_code_not_accepted_aborts_the_import(
+        self,
+        exported: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        answers: list[str],
+        terminal: bool,
     ) -> None:
-        # A tool the export carries: setup keeps no tools, so its code is not copied
-        # in, and the import says so.
-        (exported / "code").mkdir()
-        (exported / "code" / "tool.py").write_text("import os\n", encoding="utf-8")
+        _carry_code(exported)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(setup_command, "interactive_terminal", lambda: terminal)
+
+        def no_wizard(*_: Any, **__: Any) -> None:
+            raise AssertionError("the wizard ran after the code was refused")
+
+        monkeypatch.setattr(setup_command, "run_setup", no_wizard)
+        answers.append("n")
+
+        result = CliRunner().invoke(app, ["setup", "--import", str(exported)])
+
+        assert result.exit_code == 1, result.output
+        project = cfg.project_dir(exported.name)
+        # Listed as the project's own copies, the ones that would run. Long paths
+        # wrap, so they are looked for with every space taken out.
+        unwrapped = "".join(result.output.split())
+        assert str(project.resolve() / "code" / "run.py") in unwrapped
+        assert str(project.resolve() / "skills" / "helper.py") in unwrapped
+        assert "Checkthemcarefully" in unwrapped
+        assert ("Importthiscode?" in unwrapped) is terminal
+        assert "Importaborted" in unwrapped
+        # Never their content.
+        assert "return'ran'" not in unwrapped
+        # Nothing of the project is left.
+        assert not project.exists()
+
+    @pytest.mark.parametrize("key", ["executable_path", "binary"])
+    def test_a_browser_program_it_ships_is_asked_about_too(
+        self,
+        exported: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        answers: list[str],
+        key: str,
+    ) -> None:
+        # Not Python, but the browser tools start it at their first call, unasked.
+        (exported / "code").mkdir(exist_ok=True)
+        (exported / "code" / "browser.sh").write_text("#!/bin/sh\n", encoding="utf-8")
         config = yaml.safe_load((exported / cfg.CONFIG_FILENAME).read_text(encoding="utf-8"))
-        config["tools"] = [{"name": "t", "type": "function", "path": f"{P}/code/tool.py"}]
+        config["tool_bundles"] = [{"name": "b", "browser": {key: f"{P}/code/browser.sh"}}]
         (exported / cfg.CONFIG_FILENAME).write_text(yaml.safe_dump(config), encoding="utf-8")
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(setup_command, "interactive_terminal", lambda: True)
+        monkeypatch.setattr(setup_command, "run_setup", lambda *a, **k: None)
+        answers.append("n")
+
+        result = CliRunner().invoke(app, ["setup", "--import", str(exported)])
+
+        assert result.exit_code == 1, result.output
+        project = cfg.project_dir(exported.name)
+        unwrapped = "".join(result.output.split())
+        assert f"toolbundle'b'browser.{key}" in unwrapped
+        assert str(project.resolve() / "code" / "browser.sh") in unwrapped
+        assert "Importthiscode?" in unwrapped
+        assert not project.exists()
+
+    def test_without_its_code_the_rest_is_imported(
+        self, exported: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str]
+    ) -> None:
+        _carry_code(exported)
+        monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(cli_setup, "_keep", _keep_but())
+        monkeypatch.setattr(setup_command, "interactive_terminal", lambda: True)
+        answers.append("w")
 
         result = CliRunner().invoke(app, ["setup", "--import", str(exported)])
 
         assert result.exit_code == 0, result.output
         project = cfg.project_dir(exported.name)
+        saved = yaml.safe_load((project / cfg.CONFIG_FILENAME).read_text(encoding="utf-8"))
+        # Every tool runs code, its own or a hook's; the REST hook runs none and stays.
+        assert saved["tools"] == []
+        assert [h["name"] for h in saved["hooks"]] == ["audit"]
+        assert saved["agents"][0]["tools"] == []
+        assert saved["agents"][0]["hooks"] == []
+        # The copies nothing names any more are gone; a skill's file stays with it.
         assert not (project / "code").exists()
-        assert "Not imported: tool t" in " ".join(result.output.split())
+        assert (project / "skills" / "helper.py").is_file()
+        said = "".join(result.output.split())
+        assert "Importedwithoutitscode" in said
+        assert "tool'remote',whosehook'check'runscode" in said
+        assert "hook'log'" in said
+        # What is left loads.
+        monkeypatch.setenv(cfg.PROJECT_DIR_VAR, str(project))
+        agent = asyncio.run(load_application_from_file(str(project / cfg.CONFIG_FILENAME)))
+        assert agent.name == "Writer"
+
+    def test_accepted_the_export_s_code_is_imported_whole(
+        self, exported: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str]
+    ) -> None:
+        _carry_code(exported)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(cli_setup, "_keep", _keep_but())
+        monkeypatch.setattr(setup_command, "interactive_terminal", lambda: True)
+        answers.append("y")
+
+        result = CliRunner().invoke(app, ["setup", "--import", str(exported)])
+
+        assert result.exit_code == 0, result.output
+        project = cfg.project_dir(exported.name)
+        assert (project / "code" / "run.py").is_file()
+        assert "return'ran'" not in "".join(result.output.split())
+        saved = yaml.safe_load((project / cfg.CONFIG_FILENAME).read_text())
+        exported_config = yaml.safe_load((exported / cfg.CONFIG_FILENAME).read_text())
+        assert saved["tools"] == exported_config["tools"]
+        assert saved["hooks"] == exported_config["hooks"]
+        assert saved["agents"][0]["tools"] == ["run", "helper", "remote"]
+        assert saved["agents"][0]["hooks"] == ["log"]
+
+    def test_an_aborted_wizard_after_accepting_leaves_no_project(
+        self, exported: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str]
+    ) -> None:
+        _carry_code(exported)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(setup_command, "interactive_terminal", lambda: True)
+        monkeypatch.setattr(setup_command, "run_setup", lambda *a, **k: None)
+        answers.append("y")
+
+        result = CliRunner().invoke(app, ["setup", "--import", str(exported)])
+
+        assert result.exit_code == 1
+        assert not cfg.project_dir(exported.name).exists()
 
     def test_skills_not_kept_offer_the_project_s_own(
         self, exported: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str]
@@ -786,3 +954,73 @@ class TestTheCommand:
         assert result.exit_code == 1
         assert "--import cannot be combined with --show" in result.output
         assert not cfg.projects_dir().exists()
+
+
+class TestDroppingTheCode:
+    """`ProjectImport.drop_code`: what runs code goes, with everything naming it."""
+
+    def _project(self, tmp_path: Path) -> tuple[ProjectImport, Path]:
+        project = tmp_path / "project"
+        (project / "code").mkdir(parents=True)
+        (project / "code" / "a.py").write_text("x = 1\n", encoding="utf-8")
+        (project / "code" / "notes.txt").write_text("kept\n", encoding="utf-8")
+        (project / "skills").mkdir()
+        (project / "skills" / "d.py").write_text("x = 1\n", encoding="utf-8")
+        rest = {"name": "r", "type": "updater", "trigger": "pre_tool_call", "url": "http://h"}
+        config: dict[str, Any] = {
+            "tools": [
+                {"name": "a", "type": "function", "path": f"{P}/code/a.py"},
+                {"name": "b", "type": "mcp", "server_url": "http://m", "hooks": ["g"]},
+                {"name": "c", "type": "mcp", "server_url": "http://m", "hooks": ["r"]},
+                {
+                    "name": "d",
+                    "type": "function",
+                    "func": {"name": "d", "path": f"{P}/skills/d.py"},
+                },
+            ],
+            "hooks": [
+                {"name": "g", "type": "updater", "trigger": "pre_tool_call", "path": f"{P}/g.py"},
+                rest,
+            ],
+            "tool_bundles": [
+                {
+                    "name": "web",
+                    "browser": {"executable_path": f"{P}/code/b.sh", "allowed_domains": ["x.io"]},
+                }
+            ],
+            "agents": [{"name": "A", "tools": ["a", "b", "c", "d"], "hooks": ["g", "r"]}],
+        }
+        imported = ProjectImport(source=tmp_path, config=config, code=["…"])
+        return imported, project
+
+    def test_what_runs_code_goes_with_its_names(self, tmp_path: Path) -> None:
+        imported, project = self._project(tmp_path)
+
+        said = imported.drop_code(project)
+
+        config = imported.config
+        assert [t["name"] for t in config["tools"]] == ["c"]
+        assert [h["name"] for h in config["hooks"]] == ["r"]
+        assert config["agents"][0]["tools"] == ["c"]
+        assert config["agents"][0]["hooks"] == ["r"]
+        assert config["tool_bundles"][0]["browser"] == {"allowed_domains": ["x.io"]}
+        assert said == [
+            "tool 'a'",
+            "tool 'b', whose hook 'g' runs code",
+            "tool 'd'",
+            "hook 'g'",
+            "tool bundle 'web' browser.executable_path (the browser tools use their default)",
+        ]
+        assert imported.code == []
+        # Written as it is now.
+        written = yaml.safe_load((project / cfg.CONFIG_FILENAME).read_text(encoding="utf-8"))
+        assert written == config
+
+    def test_only_the_copies_it_named_in_code_are_deleted(self, tmp_path: Path) -> None:
+        imported, project = self._project(tmp_path)
+
+        imported.drop_code(project)
+
+        assert not (project / "code" / "a.py").exists()
+        assert (project / "code" / "notes.txt").is_file()
+        assert (project / "skills" / "d.py").is_file()
