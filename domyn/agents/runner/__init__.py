@@ -73,7 +73,7 @@ from domyn.agents.hooks.base import HookError, HookResult, HookType
 from domyn.agents.hooks.function_hook import FunctionHook
 from domyn.agents.instructions import AgentInstructions, InstructionRuntime
 from domyn.agents.instructions.conditional import apply as apply_conditional_instructions
-from domyn.agents.llm.base import BaseLLMProvider, LLMResponse, run_config_kwargs
+from domyn.agents.llm.base import BaseLLMProvider, LLMResponse, takes_run_config
 from domyn.agents.llm.context_window import resolve_context_window
 from domyn.agents.llm.delegate import DelegateLLMProvider
 from domyn.agents.logger import get_logger
@@ -2841,13 +2841,18 @@ class Runner:
                             if provider.wrapped is not None:
                                 if event.action.stream:
                                     chunks = []
+                                    # The turn's run_config for the provider's pre_llm_call
+                                    # hooks, only to a method that names it: a provider's
+                                    # **kwargs may go into the request body.
+                                    run_config_arg = (
+                                        {"run_config": context.run_config}
+                                        if takes_run_config(provider.wrapped.generate_streaming)
+                                        else {}
+                                    )
                                     async for chunk in provider.wrapped.generate_streaming(
                                         messages=event.action.messages,
                                         tools=event.action.tools,
-                                        # The turn's context and agent for the provider's
-                                        # pre_llm_call hooks; nothing for a provider without
-                                        # hooks, whose **kwargs may go into the request body.
-                                        **run_config_kwargs(provider.wrapped, context.run_config),
+                                        **run_config_arg,
                                     ):
                                         chunks.append(chunk)
                                         if chunk.content and not context.is_subagent:
@@ -2875,10 +2880,15 @@ class Runner:
                                         )
                                     )
                                 else:
+                                    run_config_arg = (
+                                        {"run_config": context.run_config}
+                                        if takes_run_config(provider.wrapped.generate)
+                                        else {}
+                                    )
                                     pending_llm_response = await provider.wrapped.generate(
                                         messages=event.action.messages,
                                         tools=event.action.tools,
-                                        **run_config_kwargs(provider.wrapped, context.run_config),
+                                        **run_config_arg,
                                     )
                             # Yield LLM_START for observability (without large payload)
                             observability_text = (

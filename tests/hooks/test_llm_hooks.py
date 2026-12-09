@@ -7,13 +7,14 @@ sends, able to change the request's headers and payload.
 - Every HTTP provider sends what the hooks returned, streamed or not; the domyn
   provider sends the payload only, as the SDK owns its headers.
 - The loader resolves ``hooks:`` on an ``llm_providers`` entry.
-- The planners hand the hook the turn's ``run_config``, and give a provider with no
-  hooks no extra argument.
+- The planners and the runner hand the turn's ``run_config`` to a provider method that
+  names it, and nothing to one written as ``(messages, **kwargs)``, hooks or not.
 """
 
 import json
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -29,6 +30,7 @@ from domyn.agents.llm import (
     AnthropicProvider,
     CerebrasProvider,
     CustomLLMProvider,
+    DelegateLLMProvider,
     DomynProvider,
     LLMMessage,
     LLMProviderFactory,
@@ -40,7 +42,7 @@ from domyn.agents.llm import (
 from domyn.agents.llm.base import (
     BaseLLMProvider,
     LLMRequest,
-    run_config_kwargs,
+    takes_run_config,
 )
 from domyn.agents.loader import ConfigurationV1
 from domyn.agents.planner_strategy import ReactPlannerStrategy
@@ -605,29 +607,49 @@ _REACT_ANSWER = (
 
 
 class _Model(BaseLLMProvider):
-    """Runs its hooks like a real provider, and records the keyword arguments."""
+    """Names ``run_config`` and runs its hooks with it, like the package's providers."""
 
     type: str = "fake"
     name: str = "fake"
     model_name: str = "fake"
     supported_structured_outputs: None = None
     answer: str = "hello"
+    run_configs_seen: list[Any] = Field(default_factory=list)
+
+    async def generate(
+        self, messages: Any, *, run_config: dict[str, Any] | None = None, **kwargs: Any
+    ) -> LLMResponse:
+        self.run_configs_seen.append(run_config)
+        await self._apply_request_hooks(self._llm_request({}, {}, stream=False), run_config)
+        return LLMResponse(content=self.answer, generated_tokens=1, execution_time=0.0)
+
+    async def generate_streaming(
+        self, messages: Any, *, run_config: dict[str, Any] | None = None, **kwargs: Any
+    ) -> AsyncGenerator[LLMResponse, None]:
+        self.run_configs_seen.append(run_config)
+        await self._apply_request_hooks(self._llm_request({}, {}, stream=True), run_config)
+        yield LLMResponse(content=self.answer, generated_tokens=1, execution_time=0.0)
+
+
+class _LegacyModel(BaseLLMProvider):
+    """Written as ``(messages, **kwargs)``, as a provider from before ``run_config``:
+    records the keyword arguments, which such a provider may merge into the body."""
+
+    type: str = "legacy"
+    name: str = "legacy"
+    model_name: str = "legacy"
+    supported_structured_outputs: None = None
+    answer: str = "hello"
     kwargs_seen: list[dict[str, Any]] = Field(default_factory=list)
 
     async def generate(self, messages: Any, **kwargs: Any) -> LLMResponse:
         self.kwargs_seen.append(dict(kwargs))
-        await self._apply_request_hooks(
-            self._llm_request({}, {}, stream=False), kwargs.get("run_config")
-        )
         return LLMResponse(content=self.answer, generated_tokens=1, execution_time=0.0)
 
     async def generate_streaming(
         self, messages: Any, **kwargs: Any
     ) -> AsyncGenerator[LLMResponse, None]:
         self.kwargs_seen.append(dict(kwargs))
-        await self._apply_request_hooks(
-            self._llm_request({}, {}, stream=True), kwargs.get("run_config")
-        )
         yield LLMResponse(content=self.answer, generated_tokens=1, execution_time=0.0)
 
 
@@ -668,7 +690,7 @@ class TestThePlanners:
         model = _Model(
             hooks=[_hook(capture)],
             answer=_REACT_ANSWER if planner == "react" else "hello",
-            kwargs_seen=[],
+            run_configs_seen=[],
         )
         agent = Agent(
             name="A",
@@ -681,16 +703,71 @@ class TestThePlanners:
         await _turn(agent, f"c-{planner}-{stream}", run_config={"tenant": "acme"})
         assert seen and all(config == {"tenant": "acme"} for config in seen)
 
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.parametrize("planner", ["tool_use_thought", "react"])
     @pytest.mark.asyncio
-    async def test_a_provider_without_hooks_gets_no_extra_argument(self) -> None:
-        model = _Model(kwargs_seen=[])
-        await _turn(Agent(name="A", description="d", instruction="i", llm_provider=model), "c-none")
+    async def test_a_provider_not_naming_run_config_never_gets_it(
+        self, planner: str, stream: bool
+    ) -> None:
+        # Hooks configured or not: the signature decides.
+        model = _LegacyModel(
+            hooks=[_hook(add_tenant)],
+            answer=_REACT_ANSWER if planner == "react" else "hello",
+            kwargs_seen=[],
+        )
+        agent = Agent(
+            name="A",
+            description="d",
+            instruction="i",
+            llm_provider=model,
+            stream=stream,
+            **({"planner": ReactPlannerStrategy()} if planner == "react" else {}),
+        )
+        await _turn(agent, f"c-legacy-{planner}-{stream}", run_config={"tenant": "acme"})
         assert model.kwargs_seen
         assert all("run_config" not in kwargs for kwargs in model.kwargs_seen)
 
-    def test_run_config_kwargs(self) -> None:
-        assert run_config_kwargs(_vllm(), {"tenant": "acme"}) == {}
-        assert run_config_kwargs(object(), {"tenant": "acme"}) == {}
-        assert run_config_kwargs(_vllm(hooks=[_hook(add_tenant)]), {"tenant": "acme"}) == {
-            "run_config": {"tenant": "acme"}
-        }
+    @pytest.mark.asyncio
+    async def test_a_provider_naming_run_config_gets_it_without_hooks(self) -> None:
+        model = _Model(run_configs_seen=[])
+        agent = Agent(name="A", description="d", instruction="i", llm_provider=model)
+        await _turn(agent, "c-no-hooks", run_config={"tenant": "acme"})
+        assert model.run_configs_seen and all(
+            config == {"tenant": "acme"} for config in model.run_configs_seen
+        )
+
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.asyncio
+    async def test_the_runner_passes_it_to_a_wrapped_provider_by_its_signature(
+        self, stream: bool
+    ) -> None:
+        named, legacy = _Model(run_configs_seen=[]), _LegacyModel(kwargs_seen=[])
+        for wrapped in (named, legacy):
+            agent = Agent(
+                name="A",
+                description="d",
+                instruction="i",
+                llm_provider=DelegateLLMProvider(wrapped=wrapped),
+                stream=stream,
+            )
+            await _turn(agent, f"c-delegate-{wrapped.type}-{stream}", {"tenant": "acme"})
+        assert named.run_configs_seen and all(
+            config == {"tenant": "acme"} for config in named.run_configs_seen
+        )
+        assert legacy.kwargs_seen
+        assert all("run_config" not in kwargs for kwargs in legacy.kwargs_seen)
+
+    def test_takes_run_config(self) -> None:
+        def keyword_only(messages, *, run_config=None, **kwargs): ...
+
+        def positional_or_keyword(messages, run_config=None): ...
+
+        def kwargs_only(messages, **kwargs): ...
+
+        assert takes_run_config(keyword_only)
+        assert takes_run_config(positional_or_keyword)
+        assert not takes_run_config(kwargs_only)
+        assert not takes_run_config(MagicMock())
+        assert not takes_run_config(max)  # no readable signature
+        assert takes_run_config(_vllm().generate)
+        assert takes_run_config(_vllm().generate_streaming)

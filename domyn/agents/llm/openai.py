@@ -196,6 +196,7 @@ class OpenAIProvider(BaseLLMProvider):
         structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        *,
         run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> LLMResponse:
@@ -300,6 +301,7 @@ class OpenAIProvider(BaseLLMProvider):
         structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        *,
         run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[LLMResponse, None]:

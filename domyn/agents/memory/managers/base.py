@@ -14,7 +14,7 @@ from domyn.agents.core import BaseAgent, ExecutionEventType, InteractionContext
 from domyn.agents.decisions import runtime_of
 from domyn.agents.decisions.memory import Verdict, decide, last_exchange
 from domyn.agents.llm import LLMMessage
-from domyn.agents.llm.base import run_config_kwargs
+from domyn.agents.llm.base import takes_run_config
 from domyn.agents.logger import get_logger
 from domyn.agents.memory.render import MAX_ENTRY_CHARS, entry_line, render_block
 from domyn.agents.memory.search import MemorySearch
@@ -38,6 +38,17 @@ def _known_section(known: Sequence[str], instruction: str) -> str:
         return ""
     lines = "\n".join(f"- {memory}" for memory in known)
     return f"\n\nAlready remembered about the user:\n{lines}\n\n{instruction}"
+
+
+def _run_config_arg(agent: BaseAgent, context: InteractionContext) -> dict[str, Any]:
+    """The turn's ``run_config`` for the agent's provider, when its ``generate`` names it.
+
+    Only then: a provider's ``**kwargs`` may go into the request body.
+    """
+    generate = getattr(getattr(agent, "llm_provider", None), "generate", None)
+    if generate is None or not takes_run_config(generate):
+        return {}
+    return {"run_config": context.run_config}
 
 
 def _conversation_text(context: InteractionContext) -> str:
@@ -314,7 +325,7 @@ class BaseMemoryManager(BaseModel, ABC):
             ],
             temperature=0.3,
             max_tokens=500,
-            **run_config_kwargs(getattr(agent, "llm_provider", None), context.run_config),
+            **_run_config_arg(agent, context),
         )
 
         content = llm_response.content
@@ -363,7 +374,7 @@ class BaseMemoryManager(BaseModel, ABC):
             ],
             temperature=0.3,
             max_tokens=500,
-            **run_config_kwargs(getattr(agent, "llm_provider", None), context.run_config),
+            **_run_config_arg(agent, context),
         )
         content = (llm_response.content or "").strip()
         content = re.sub(rf"^{re.escape(self.memory_content_token)}:\s*", "", content, flags=re.I)

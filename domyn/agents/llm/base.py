@@ -3,9 +3,10 @@
 import asyncio
 import base64
 import copy
+import inspect
 import re
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from enum import StrEnum, auto
 from typing import Any, ClassVar
 
@@ -576,16 +577,21 @@ class LLMRequest(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
-def run_config_kwargs(provider: Any, run_config: dict[str, Any] | None) -> dict[str, Any]:
-    """``{"run_config": ...}`` for a provider with ``pre_llm_call`` hooks, else ``{}``.
+def takes_run_config(method: Callable[..., Any]) -> bool:
+    """Whether ``method`` (a provider's ``generate`` or ``generate_streaming``) names ``run_config``.
 
-    Only a provider with hooks is given the argument: one written outside the package
-    with ``generate(self, messages, **kwargs)`` would otherwise receive it among the
-    keyword arguments it merges into the request body.
+    ``run_config`` is passed only to a method that declares it: a provider written as
+    ``generate(self, messages, **kwargs)`` merges its keyword arguments into the request
+    body, so it gets the call it always got. ``**kwargs`` does not count as declaring it.
     """
-    if not getattr(provider, "hooks", None):
-        return {}
-    return {"run_config": run_config}
+    try:
+        parameter = inspect.signature(method).parameters.get("run_config")
+    except (TypeError, ValueError):
+        return False
+    return parameter is not None and parameter.kind in (
+        inspect.Parameter.KEYWORD_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
 
 
 class BaseLLMProvider(BaseModel, ABC):
@@ -941,5 +947,5 @@ __all__ = [
     "LLMToolCall",
     "StructuredOutputType",
     "ToolCallFunction",
-    "run_config_kwargs",
+    "takes_run_config",
 ]

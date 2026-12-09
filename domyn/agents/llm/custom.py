@@ -69,6 +69,7 @@ class CustomLLMProvider(BaseLLMProvider):
         | None = None,  # TODO: Add support or add a warning if structured_outputs is provided but not supported
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        *,
         run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> LLMResponse:
@@ -151,6 +152,7 @@ class CustomLLMProvider(BaseLLMProvider):
         structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        *,
         run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[LLMResponse, None]:

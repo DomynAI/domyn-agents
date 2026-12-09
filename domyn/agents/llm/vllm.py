@@ -112,6 +112,7 @@ class VLLMProvider(BaseLLMProvider):
         tool_choice: str | dict[str, Any] | None = None,
         logprobs: bool | None = None,
         top_logprobs: int | None = None,
+        *,
         run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> LLMResponse:
@@ -212,6 +213,7 @@ class VLLMProvider(BaseLLMProvider):
         tool_choice: str | dict[str, Any] | None = None,
         logprobs: bool | None = None,
         top_logprobs: int | None = None,
+        *,
         run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[LLMResponse, None]:
