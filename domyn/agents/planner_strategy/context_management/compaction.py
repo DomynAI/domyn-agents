@@ -20,6 +20,7 @@ import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import StrEnum
 from typing import Any, ClassVar
 
@@ -1027,11 +1028,14 @@ class CompactionStrategy(ABC, BaseModel):
         resolves it, so a strategy that offers nothing changes no request."""
         return []
 
-    def request_notice(self, plan: "CompactionPlan") -> str | None:
+    def request_notice(
+        self, plan: "CompactionPlan", *, elapsed: timedelta | None = None
+    ) -> str | None:
         """A line on the context's usage for the end of the request, or ``None``.
 
         Asked by the planner after ``assess`` with the plan it made, so the number is
-        the one the threshold is checked against. ``None`` by default."""
+        the one the threshold is checked against, and with the time since the turn
+        started when it knows it. ``None`` by default."""
         return None
 
 
@@ -1342,14 +1346,18 @@ class Compactor(BaseModel):
         return self._carry_anchor(state, key, generation, dropped)
 
     def request_notice(
-        self, plan: CompactionPlan, tool_defs: list[dict[str, Any]] | None
+        self,
+        plan: CompactionPlan,
+        tool_defs: list[dict[str, Any]] | None,
+        *,
+        elapsed: timedelta | None = None,
     ) -> str | None:
         """The strategy's line on the context's usage, when it offered the model a tool
-        to act on it in this request (``tool_defs``): a line pointing to a tool the
-        model does not have would only mislead it."""
+        to act on it in this request (``tool_defs``): a model that cannot act on the
+        line is better off without it. ``elapsed``: the time since the turn started."""
         if not self.offers_model_tools(tool_defs):
             return None
-        return self.strategy.request_notice(plan)
+        return self.strategy.request_notice(plan, elapsed=elapsed)
 
     def offers_model_tools(self, tool_defs: list[dict[str, Any]] | None) -> bool:
         """Whether a tool of the strategy (``model_tools``) is among ``tool_defs``."""
@@ -2612,22 +2620,34 @@ class TwoPhaseCompaction(CompactionStrategy):
 
 
 USAGE_NOTICE = (
-    "[Context usage, written automatically, not by the user: about {current:,} of "
-    "{threshold:,} tokens ({share}%) used before the conversation is compacted "
-    "automatically. If earlier work is done and you no longer need it word for word, "
-    "compact_context lets you choose yourself what to compact. A short stretch that "
-    "would save few tokens is not worth compacting.]"
+    "[Context usage, written automatically, not by the user: about {current:,} tokens, "
+    "of at most {size:,}.{elapsed}]"
 )
-"""What `AgenticCompaction` adds at the end of a request near the threshold."""
+"""What `AgenticCompaction` adds at the end of a request near the threshold: facts
+only, no advice, so the model weighs them itself."""
 
 TARGET_USAGE_NOTICE = (
-    "[Context usage, written automatically, not by the user: about {current:,} tokens "
-    "used, {share}% of the {target:,} to keep the context under. If earlier work is "
-    "done and you no longer need it word for word, compact_context can free room. A "
-    "short stretch that would save few tokens is not worth compacting.]"
+    "[Context usage, written automatically, not by the user: about {current:,} tokens, "
+    "to keep within about {size:,}.{elapsed}]"
 )
 """The same, when ``CompactionPolicy.max_context_tokens`` sets a size below the
-threshold for the model to keep the context under (``Budget.target_tokens``)."""
+threshold for the model to keep the context within (``Budget.target_tokens``): a soft
+ceiling, not a size to grow to."""
+
+ELAPSED_NOTICE = " Time since this turn started: {elapsed}."
+"""The part of ``USAGE_NOTICE`` saying how long the turn has run, when known."""
+
+
+def format_elapsed(elapsed: timedelta) -> str:
+    """``elapsed`` as ``45s``, ``12m 05s`` or ``1h 03m``: precise where it matters."""
+    seconds = max(0, int(elapsed.total_seconds()))
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes:02d}m"
+    if minutes:
+        return f"{minutes}m {seconds:02d}s"
+    return f"{seconds}s"
 
 
 class AgenticCompaction(CompactionStrategy):
@@ -2701,11 +2721,13 @@ class AgenticCompaction(CompactionStrategy):
 
     caps_threshold: ClassVar[bool] = False
 
-    def request_notice(self, plan: CompactionPlan) -> str | None:
+    def request_notice(
+        self, plan: CompactionPlan, *, elapsed: timedelta | None = None
+    ) -> str | None:
         """The usage line, from ``usage_notice_share`` of the size to keep the context
-        under: ``Budget.target_tokens`` when it is below the threshold, else the
-        threshold. None when a compaction is about to run on this very request: it will
-        say what it did."""
+        within: ``Budget.target_tokens`` when it is below the threshold
+        (``TARGET_USAGE_NOTICE``), else the threshold (``USAGE_NOTICE``); with ``elapsed``, the time since the turn started. None when a
+        compaction is about to run on this very request: it will say what it did."""
         if plan.needed or plan.budget is None:
             return None
         threshold = plan.budget.threshold_tokens
@@ -2715,10 +2737,9 @@ class AgenticCompaction(CompactionStrategy):
         size = target if on_target and target is not None else threshold
         if size <= 0 or current < self.usage_notice_share * size:
             return None
-        share = round(100 * current / size)
-        if on_target:
-            return TARGET_USAGE_NOTICE.format(current=current, target=size, share=share)
-        return USAGE_NOTICE.format(current=current, threshold=size, share=share)
+        since = "" if elapsed is None else ELAPSED_NOTICE.format(elapsed=format_elapsed(elapsed))
+        notice = TARGET_USAGE_NOTICE if on_target else USAGE_NOTICE
+        return notice.format(current=current, size=size, elapsed=since)
 
 
 def absorb_adjacent_summaries(messages: list[LLMMessage], begin: int, end: int) -> tuple[int, int]:

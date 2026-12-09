@@ -86,6 +86,25 @@ class InteractionContext(BaseModel):
         return str(ULID())
 
     @property
+    def turn_started_at(self) -> datetime:
+        """When the current turn started: the earliest event this agent sees that
+        carries the turn's ``turn_id``, else its own input. A sub-agent that does not
+        see the user's message still sees its own start, which the turn reached later."""
+        start = self.agent_input.timestamp
+        if self.turn_id is None:
+            return start
+        for event in (*self.conversation_history, *self.interaction_history):
+            if event.turn_id != self.turn_id:
+                continue
+            try:
+                if event.timestamp < start:
+                    start = event.timestamp
+            except TypeError:
+                # One naive and one aware timestamp, from another producer: not comparable.
+                continue
+        return start
+
+    @property
     def last_event(self) -> BaseEvent | None:
         """Get the last event in the interaction history."""
         return self.interaction_history[-1] if self.interaction_history else None

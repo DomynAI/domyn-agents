@@ -10,6 +10,7 @@ later rendering puts it back whatever the conversation has become.
 # No `from __future__ import annotations`: builds real agents.
 import json
 import re
+from datetime import timedelta
 from itertools import pairwise
 from typing import Any, ClassVar
 
@@ -936,8 +937,7 @@ class TestTheUsageLine:
         notice = compactor.request_notice(_plan(8_500), _OFFERED)
 
         assert notice is not None
-        assert "8,500 of 10,000 tokens (85%)" in notice
-        assert "compact_context" in notice
+        assert "about 8,500 tokens, of at most 10,000." in notice
 
     def test_not_below_it(self) -> None:
         compactor = Compactor(strategy=AgenticCompaction())
@@ -965,8 +965,7 @@ class TestTheUsageLine:
         notice = compactor.request_notice(_plan(4_200, target=5_000), _OFFERED)
 
         assert notice is not None
-        assert "about 4,200 tokens used, 84% of the 5,000 to keep the context under" in notice
-        assert "compacted" not in notice
+        assert "about 4,200 tokens, to keep within about 5,000." in notice
         assert compactor.request_notice(_plan(3_900, target=5_000), _OFFERED) is None
 
     def test_past_the_target_it_keeps_saying_so(self) -> None:
@@ -975,7 +974,7 @@ class TestTheUsageLine:
         notice = compactor.request_notice(_plan(7_000, target=5_000), _OFFERED)
 
         assert notice is not None
-        assert "140% of the 5,000" in notice
+        assert "about 7,000 tokens, to keep within about 5,000." in notice
 
     def test_a_target_above_the_threshold_is_the_threshold(self) -> None:
         compactor = Compactor(strategy=AgenticCompaction())
@@ -983,16 +982,38 @@ class TestTheUsageLine:
         notice = compactor.request_notice(_plan(8_500, target=50_000), _OFFERED)
 
         assert notice is not None
-        assert "8,500 of 10,000 tokens (85%)" in notice
+        assert "of at most 10,000." in notice
 
-    def test_it_reads_as_a_suggestion_against_short_stretches(self) -> None:
+    def test_it_states_facts_and_gives_no_advice(self) -> None:
         compactor = Compactor(strategy=AgenticCompaction())
 
         for plan in (_plan(8_500), _plan(4_200, target=5_000)):
             notice = compactor.request_notice(plan, _OFFERED)
             assert notice is not None
-            assert "Call compact_context" not in notice
-            assert "would save few tokens is not worth compacting" in notice
+            assert "compact_context" not in notice
+            assert "%" not in notice
+
+    @pytest.mark.parametrize(
+        ("elapsed", "shown"),
+        [
+            (timedelta(seconds=45), "45s"),
+            (timedelta(minutes=12, seconds=5), "12m 05s"),
+            (timedelta(hours=1, minutes=3, seconds=59), "1h 03m"),
+        ],
+    )
+    def test_it_says_how_long_the_turn_has_run(self, elapsed: timedelta, shown: str) -> None:
+        compactor = Compactor(strategy=AgenticCompaction())
+
+        notice = compactor.request_notice(_plan(8_500), _OFFERED, elapsed=elapsed)
+
+        assert notice is not None
+        assert notice.endswith(f"Time since this turn started: {shown}.]")
+
+    def test_without_the_time_it_says_nothing_of_it(self) -> None:
+        notice = Compactor(strategy=AgenticCompaction()).request_notice(_plan(8_500), _OFFERED)
+
+        assert notice is not None
+        assert "turn started" not in notice
 
     def test_not_under_another_strategy(self) -> None:
         assert Compactor().request_notice(_plan(9_000), _OFFERED) is None
@@ -1025,6 +1046,7 @@ class TestTheUsageLine:
         await _turn(runner, agent, "again", "notice")
 
         assert "[Context usage" in str(provider.requests[0][-1].content)
+        assert "Time since this turn started: " in str(provider.requests[0][-1].content)
         second = provider.requests[1]
         assert sum("[Context usage" in str(m.content) for m in second) == 1
         assert "[Context usage" in str(second[-1].content)

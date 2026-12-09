@@ -27,7 +27,7 @@ import uuid
 from collections import Counter
 from collections.abc import AsyncGenerator, Collection
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, ClassVar
 
 from pydantic import field_validator, model_validator
@@ -489,6 +489,13 @@ def _source_event_is_agent_end(context: InteractionContext, source_id: str) -> b
     return False
 
 
+def _time_in_turn(context: InteractionContext) -> timedelta:
+    """How long the current turn has run, for the usage line: on the clock of the
+    turn's first event, naive or aware."""
+    start = context.turn_started_at
+    return datetime.now(start.tzinfo) - start
+
+
 def _own_request_ids(context: InteractionContext, agent_name: str) -> set[str]:
     """Ids of the events that are this agent's own requests: the user's messages and the
     tasks given to it (its ``AGENT_START``). A sub-agent's report, or a task one sub-agent
@@ -816,7 +823,11 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
             # usage line goes once the context is smaller.
             if offers_tools:
                 messages = with_call_numbers(messages, numbers, self.compactor.estimator)
-            notice = self.compactor.request_notice(compaction_plan, tool_defs)
+            notice = self.compactor.request_notice(
+                compaction_plan,
+                tool_defs,
+                elapsed=_time_in_turn(interaction_context) if offers_tools else None,
+            )
             if notice:
                 messages = with_usage_notice(messages, notice)
 
