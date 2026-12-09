@@ -30,7 +30,7 @@ from domyn.agents.core import (
 )
 from domyn.agents.core.utils import extract_parts
 from domyn.agents.llm import BaseLLMProvider, LLMMessage, StructuredOutput
-from domyn.agents.llm.base import call_context_kwargs
+from domyn.agents.llm.base import run_config_kwargs
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy import ContextManagementType
 from domyn.agents.planner_strategy.base import BasePlannerStrategy
@@ -351,7 +351,7 @@ class ReactPlannerStrategy(BasePlannerStrategy):
                 structured_outputs=structured_outputs,
                 stream=agent.stream,
                 add_generation_prompt=True,
-                **call_context_kwargs(getattr(agent, "llm_provider", None), context, agent),
+                **run_config_kwargs(getattr(agent, "llm_provider", None), context.run_config),
             ):
                 if agent.stream:
                     if isinstance(chunk, str):

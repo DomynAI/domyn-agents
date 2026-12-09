@@ -14,7 +14,7 @@ from domyn.agents.core import BaseAgent, ExecutionEventType, InteractionContext
 from domyn.agents.decisions import runtime_of
 from domyn.agents.decisions.memory import Verdict, decide, last_exchange
 from domyn.agents.llm import LLMMessage
-from domyn.agents.llm.base import call_context_kwargs
+from domyn.agents.llm.base import run_config_kwargs
 from domyn.agents.logger import get_logger
 from domyn.agents.memory.render import MAX_ENTRY_CHARS, entry_line, render_block
 from domyn.agents.memory.search import MemorySearch
@@ -314,7 +314,7 @@ class BaseMemoryManager(BaseModel, ABC):
             ],
             temperature=0.3,
             max_tokens=500,
-            **call_context_kwargs(getattr(agent, "llm_provider", None), context, agent),
+            **run_config_kwargs(getattr(agent, "llm_provider", None), context.run_config),
         )
 
         content = llm_response.content
@@ -363,7 +363,7 @@ class BaseMemoryManager(BaseModel, ABC):
             ],
             temperature=0.3,
             max_tokens=500,
-            **call_context_kwargs(getattr(agent, "llm_provider", None), context, agent),
+            **run_config_kwargs(getattr(agent, "llm_provider", None), context.run_config),
         )
         content = (llm_response.content or "").strip()
         content = re.sub(rf"^{re.escape(self.memory_content_token)}:\s*", "", content, flags=re.I)

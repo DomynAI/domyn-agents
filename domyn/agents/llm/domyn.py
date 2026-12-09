@@ -11,7 +11,6 @@ from domyn.agents.integrations import domyn_platform_sdk
 from domyn.agents.integrations.domyn_platform_sdk import PlatformSettings
 from domyn.agents.llm.base import (
     BaseLLMProvider,
-    LLMCallContext,
     LLMMessage,
     LLMResponse,
     LLMToolCall,
@@ -72,14 +71,14 @@ class DomynProvider(BaseLLMProvider):
             self.name = self.model_name
 
     async def _hooked_payload(
-        self, payload: dict[str, Any], *, stream: bool, call_context: LLMCallContext | None
+        self, payload: dict[str, Any], *, stream: bool, run_config: dict[str, Any] | None
     ) -> dict[str, Any]:
         """The payload after the ``pre_llm_call`` hooks. The SDK owns the headers, so
         headers a hook sets are not sent: said once per provider, as a warning."""
         if not self.hooks:
             return payload
         request = await self._apply_request_hooks(
-            self._llm_request({}, payload, stream=stream), call_context
+            self._llm_request({}, payload, stream=stream), run_config
         )
         if request.headers and not self._warned_hook_headers:
             self._warned_hook_headers = True
@@ -129,13 +128,13 @@ class DomynProvider(BaseLLMProvider):
         structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        call_context: LLMCallContext | None = None,
+        run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> LLMResponse:
         logger = get_logger()
         start = time.time()
         payload, name_map = self._payload(messages, tools, tool_choice, kwargs)
-        payload = await self._hooked_payload(payload, stream=False, call_context=call_context)
+        payload = await self._hooked_payload(payload, stream=False, run_config=run_config)
         log_inference_request(logger, self.base_url, payload)
 
         data = await domyn_platform_sdk.chat_completion(self.settings, payload)
@@ -181,13 +180,13 @@ class DomynProvider(BaseLLMProvider):
         structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        call_context: LLMCallContext | None = None,
+        run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[LLMResponse, None]:
         logger = get_logger()
         start = time.time()
         payload, name_map = self._payload(messages, tools, tool_choice, kwargs)
-        payload = await self._hooked_payload(payload, stream=True, call_context=call_context)
+        payload = await self._hooked_payload(payload, stream=True, run_config=run_config)
         log_inference_request(logger, self.base_url, payload, stream=True)
 
         token_count = 0

@@ -7,7 +7,6 @@ from pydantic import Field
 
 from domyn.agents.llm.base import (
     BaseLLMProvider,
-    LLMCallContext,
     LLMMessage,
     LLMResponse,
     LLMToolCall,
@@ -113,7 +112,7 @@ class VLLMProvider(BaseLLMProvider):
         tool_choice: str | dict[str, Any] | None = None,
         logprobs: bool | None = None,
         top_logprobs: int | None = None,
-        call_context: LLMCallContext | None = None,
+        run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> LLMResponse:
         """Call vLLM API"""
@@ -155,7 +154,7 @@ class VLLMProvider(BaseLLMProvider):
         headers = inject_trace_headers(headers)
 
         request = await self._apply_request_hooks(
-            self._llm_request(headers, payload, stream=False), call_context
+            self._llm_request(headers, payload, stream=False), run_config
         )
         headers, payload = request.headers, request.payload
         log_inference_request(logger, self.url, payload)
@@ -213,7 +212,7 @@ class VLLMProvider(BaseLLMProvider):
         tool_choice: str | dict[str, Any] | None = None,
         logprobs: bool | None = None,
         top_logprobs: int | None = None,
-        call_context: LLMCallContext | None = None,
+        run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[LLMResponse, None]:
         """Call vLLM API with true token-by-token streaming."""
@@ -257,7 +256,7 @@ class VLLMProvider(BaseLLMProvider):
         headers = inject_trace_headers(headers)
 
         request = await self._apply_request_hooks(
-            self._llm_request(headers, payload, stream=True), call_context
+            self._llm_request(headers, payload, stream=True), run_config
         )
         headers, payload = request.headers, request.payload
         log_inference_request(logger, self.url, payload, stream=True)

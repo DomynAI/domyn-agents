@@ -12,14 +12,13 @@ from typing import Any, ClassVar
 import httpx
 from pydantic import (
     BaseModel,
-    ConfigDict,
     Field,
     ValidationError,
     field_validator,
     PrivateAttr, model_validator,
 )
 
-from domyn.agents.core import TOKEN_USAGE_METADATA_KEY, InteractionContext
+from domyn.agents.core import TOKEN_USAGE_METADATA_KEY
 from domyn.agents.core.exceptions import LLMRequestHookError
 
 # `llm` may import `hooks`, never the reverse: `hooks` imports nothing of `llm`,
@@ -577,24 +576,8 @@ class LLMRequest(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
-class LLMCallContext(BaseModel):
-    """Who is making an LLM call, handed to ``pre_llm_call`` hooks.
-
-    Filled in by the planners (and the runner's delegate path); a call made outside
-    them (compaction summary, skill search, image reading...) has none, and the hook
-    gets ``context=None, agent=None``.
-    """
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    context: InteractionContext | None = None
-    agent: Any = None
-
-
-def call_context_kwargs(
-    provider: Any, context: InteractionContext | None, agent: Any
-) -> dict[str, Any]:
-    """``{"call_context": ...}`` for a provider with ``pre_llm_call`` hooks, else ``{}``.
+def run_config_kwargs(provider: Any, run_config: dict[str, Any] | None) -> dict[str, Any]:
+    """``{"run_config": ...}`` for a provider with ``pre_llm_call`` hooks, else ``{}``.
 
     Only a provider with hooks is given the argument: one written outside the package
     with ``generate(self, messages, **kwargs)`` would otherwise receive it among the
@@ -602,7 +585,7 @@ def call_context_kwargs(
     """
     if not getattr(provider, "hooks", None):
         return {}
-    return {"call_context": LLMCallContext(context=context, agent=agent)}
+    return {"run_config": run_config}
 
 
 class BaseLLMProvider(BaseModel, ABC):
@@ -714,7 +697,7 @@ class BaseLLMProvider(BaseModel, ABC):
         return hooks
 
     async def _apply_request_hooks(
-        self, request: LLMRequest, call_context: LLMCallContext | None = None
+        self, request: LLMRequest, run_config: dict[str, Any] | None = None
     ) -> LLMRequest:
         """Run this provider's ``pre_llm_call`` hooks on ``request`` and return the one to send.
 
@@ -728,8 +711,11 @@ class BaseLLMProvider(BaseModel, ABC):
             return request
 
         logger = get_logger()
-        context = call_context.context if call_context else None
-        agent = call_context.agent if call_context else None
+
+        def config() -> dict[str, Any] | None:
+            # A copy per hook: one hook cannot change what the next one, or the
+            # rest of the turn, reads.
+            return dict(run_config) if run_config is not None else None
 
         def failed(result: HookResult) -> None:
             error = result.error
@@ -746,7 +732,7 @@ class BaseLLMProvider(BaseModel, ABC):
             if hook.type != HookType.UPDATER:
                 continue
             async for result in hook.run(
-                request=request.model_copy(deep=True), context=context, agent=agent
+                request=request.model_copy(deep=True), run_config=config()
             ):
                 if result.is_update:
                     continue
@@ -783,9 +769,7 @@ class BaseLLMProvider(BaseModel, ABC):
         async def listen(hook: FunctionHook) -> list[HookResult]:
             return [
                 result
-                async for result in hook.run(
-                    request=copy.deepcopy(request), context=context, agent=agent
-                )
+                async for result in hook.run(request=copy.deepcopy(request), run_config=config())
                 if not result.is_update
             ]
 
@@ -913,7 +897,7 @@ class BaseLLMProvider(BaseModel, ABC):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         *,
-        call_context: LLMCallContext | None = None,
+        run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> LLMResponse: ...
 
@@ -922,7 +906,7 @@ class BaseLLMProvider(BaseModel, ABC):
         self,
         messages: list[LLMMessage],
         *,
-        call_context: LLMCallContext | None = None,
+        run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[LLMResponse, None]:
         """Asynchronously generate content from messages."""
@@ -951,12 +935,11 @@ class BaseLLMProvider(BaseModel, ABC):
 
 __all__ = [
     "BaseLLMProvider",
-    "LLMCallContext",
     "LLMMessage",
     "LLMRequest",
     "LLMResponse",
     "LLMToolCall",
     "StructuredOutputType",
     "ToolCallFunction",
-    "call_context_kwargs",
+    "run_config_kwargs",
 ]

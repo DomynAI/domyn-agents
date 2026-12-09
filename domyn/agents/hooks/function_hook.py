@@ -40,7 +40,7 @@ class FunctionHook(Hook):
         HookPhase.PRE_TOOL_CALL: {"tool", "tool_args"},
         HookPhase.POST_TOOL_CALL: {"tool", "result"},
         HookPhase.ON_AGENT_EVENT: {"event", "context"},
-        HookPhase.PRE_LLM_CALL: {"request", "context", "agent"},
+        HookPhase.PRE_LLM_CALL: {"request", "run_config"},
     }
     valid_input_fields: ClassVar[dict[HookPhase, frozenset[InputFields]]] = {
         HookPhase.PRE_AGENT_CALL: frozenset(
@@ -93,8 +93,7 @@ class FunctionHook(Hook):
         HookPhase.PRE_LLM_CALL: frozenset(
             {
                 InputFields.LLM_REQUEST,
-                InputFields.AGENT_NAME,
-                InputFields.INTERACTION_CONTEXT,
+                InputFields.RUN_CONFIG,
             }
         ),
     }
@@ -204,6 +203,7 @@ class FunctionHook(Hook):
         result = kwargs.get("result")
         current_event = kwargs.get("event")
         llm_request = kwargs.get("request")
+        run_config = kwargs.get("run_config")
         filtered: dict[str, Any] = {}
         for field in self.input_fields or []:
             match field:
@@ -238,6 +238,8 @@ class FunctionHook(Hook):
                     filtered[field.value] = context if context else {}
                 case InputFields.LLM_REQUEST:
                     filtered[field.value] = llm_request if llm_request else {}
+                case InputFields.RUN_CONFIG:
+                    filtered[field.value] = run_config if run_config else {}
                 case _:
                     raise NotImplementedError(f"Input field {field} is not implemented yet.")
         return filtered

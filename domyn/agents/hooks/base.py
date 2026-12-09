@@ -53,6 +53,7 @@ class InputFields(StrEnum):
     TOOL_RESULT = "tool_result"
     ON_AGENT_EVENT = "on_agent_event"
     LLM_REQUEST = "llm_request"
+    RUN_CONFIG = "run_config"
 
 
 class HookError(BaseModel):

@@ -44,7 +44,7 @@ The function can be plain or `async`. Its parameter names are fixed by the phase
 | `PRE_TOOL_CALL` | Before the tool runs | `tool`, `tool_args` | a tool |
 | `POST_TOOL_CALL` | After the tool returns | `tool`, `result` | a tool |
 | `ON_AGENT_EVENT` | On each event of the agent | `event`, `context` | an agent |
-| `PRE_LLM_CALL` | Right before each HTTP request an LLM provider sends | `request`, `context`, `agent` | an LLM provider |
+| `PRE_LLM_CALL` | Right before each HTTP request an LLM provider sends | `request`, `run_config` | an LLM provider |
 
 `context` is the agent's `InteractionContext` for the turn: `context.agent_input` is the event that started it, `context.conversation_history` what came before, and `context.state` the [conversation state](conversations-and-memory.md). `tool_args` are the arguments the tool will be called with, `result` is the tool's `ToolResult`, and `event` is a `BaseEvent` (see [Event types](../reference/events.md)).
 
@@ -103,10 +103,9 @@ from domyn.agents.llm import VLLMProvider
 
 
 @hook(trigger=HookPhase.PRE_LLM_CALL)
-def tenant_header(request, context, agent):
-    tenant = context.run_config.get("tenant") if context else None
+def tenant_header(request, run_config):
+    tenant = run_config.get("tenant") if run_config else None
     request.headers["X-Tenant"] = tenant or "default"
-    request.payload["user"] = context.user_id if context else "system"
     return request
 
 
@@ -117,7 +116,7 @@ provider = VLLMProvider(
 
 A provider built from a dict (`LLMProviderFactory.from_config`, or the `llm_provider` of an agent built with `Agent.from_config`) builds its hooks itself: each entry is a hook, a hook's definition (`path`, `url` or `reference`, which must say `trigger: pre_llm_call`), or the name of a hook in the hook registry.
 
-`context` and `agent` are the turn's `InteractionContext` and the agent calling, for the requests the agent makes in its turn and the memory it writes after it; for the other requests (compaction summary, skill search, image reading) both are `None`, so a hook should not assume them.
+`run_config` is the `run_config` the turn was started with (`Runner.run(..., run_config=...)`), as the calling agent sees it, for the requests the agent makes in its turn and the memory it writes after it; for the other requests (compaction summary, skill search, image reading) it is `None`, so a hook should not assume it. Each hook gets its own copy: changing it changes nothing for the next hook or the turn.
 
 A hook that fails with `break_on_error=True`, the default, stops the request: the provider raises `LLMRequestHookError` and nothing is sent, which ends the turn with an error. With `break_on_error=False` the request is sent as it was. These hooks run outside the event stream, so they produce no `hook_*` events and cannot show content; a failure is logged.
 
@@ -253,7 +252,7 @@ The runner sends a `POST` with a JSON body. Without `input_fields`, the body hol
 | `pre_tool_approval`, `pre_tool_call` | `tool_name`, `tool_args` |
 | `post_tool_call` | `tool_name`, `tool_result` |
 | `on_agent_event` | `current_event`, `last_event`, `interaction_history`, `conversation_history`, `interaction_context` |
-| `pre_llm_call` | `llm_request`, `agent_name`, `interaction_context` |
+| `pre_llm_call` | `llm_request`, `run_config` |
 
 `interaction_history` holds the events of the agent's current run, and `conversation_history` the events of the conversation before it that the agent can see: the earlier turns, and the events of this turn before a sub-agent handed back. After a pause for the user's answer, both hold the events from before the pause, so a hook that reads both should skip repeated `event_id`s.
 
@@ -267,7 +266,7 @@ The endpoint answers with status 200 and a JSON object, read as a function's ret
 | `timeout` | `300.0` | Seconds to wait for the answer. |
 | `input_fields` | none | The fields to send, from the table above. |
 
-`tool_args` includes the `state` and `run_config` the tool receives, so an endpoint that gets them sees the data they carry. Likewise, a `pre_llm_call` endpoint sent `llm_request` receives the whole request: the conversation sent to the model, and the headers with the provider's credentials.
+`tool_args` includes the `state` and `run_config` the tool receives, so an endpoint that gets them sees the data they carry. Likewise, a `pre_llm_call` endpoint sent `llm_request` receives the whole request: the conversation sent to the model, and the headers with the provider's credentials; sent `run_config`, the data it carries.
 
 ## Events
 

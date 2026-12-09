@@ -59,10 +59,10 @@ from domyn.agents.llm.base import (
     TokenUsage,
     add_token_usage,
     context_limit_from_error,
-    call_context_kwargs,
     is_context_overflow,
     is_transient,
     may_be_context_overflow,
+    run_config_kwargs,
     token_usage_metadata,
 )
 from domyn.agents.llm.context_window import doubt_assumed_window
@@ -875,10 +875,9 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                                 async for chunk in agent.llm_provider.generate_streaming(
                                     messages=messages,
                                     tools=tool_defs if tool_defs else None,
-                                    **call_context_kwargs(
+                                    **run_config_kwargs(
                                         getattr(agent, "llm_provider", None),
-                                        interaction_context,
-                                        agent,
+                                        interaction_context.run_config,
                                     ),
                                 ):
                                     last_chunk = chunk
@@ -945,10 +944,9 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                                 response = await agent.llm_provider.generate(
                                     messages=messages,
                                     tools=tool_defs if tool_defs else None,
-                                    **call_context_kwargs(
+                                    **run_config_kwargs(
                                         getattr(agent, "llm_provider", None),
-                                        interaction_context,
-                                        agent,
+                                        interaction_context.run_config,
                                     ),
                                 )
                         except Exception as e:

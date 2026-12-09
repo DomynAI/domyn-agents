@@ -1,14 +1,14 @@
 """``pre_llm_call`` hooks: attached to a provider, run right before every request it
 sends, able to change the request's headers and payload.
 
-- The hook is a ``FunctionHook`` like any other, with ``(request, context, agent)``.
+- The hook is a ``FunctionHook`` like any other, with ``(request, run_config)``.
 - ``BaseLLMProvider._apply_request_hooks`` chains the updaters, runs the listeners,
   and refuses to send when a hook fails with ``break_on_error``.
 - Every HTTP provider sends what the hooks returned, streamed or not; the domyn
   provider sends the payload only, as the SDK owns its headers.
 - The loader resolves ``hooks:`` on an ``llm_providers`` entry.
-- The planners hand the hook the turn's context and agent, and give a provider with
-  no hooks no extra argument.
+- The planners hand the hook the turn's ``run_config``, and give a provider with no
+  hooks no extra argument.
 """
 
 import json
@@ -39,9 +39,8 @@ from domyn.agents.llm import (
 )
 from domyn.agents.llm.base import (
     BaseLLMProvider,
-    LLMCallContext,
     LLMRequest,
-    call_context_kwargs,
+    run_config_kwargs,
 )
 from domyn.agents.loader import ConfigurationV1
 from domyn.agents.planner_strategy import ReactPlannerStrategy
@@ -59,7 +58,7 @@ def _hook(fun: Any, *, listener: bool = False, **extra: Any) -> FunctionHook:
     )
 
 
-def add_tenant(request, context, agent):
+def add_tenant(request, run_config):
     request.headers["X-Tenant"] = "acme"
     request.payload["metadata"] = {"tenant": "acme"}
     return request
@@ -93,6 +92,20 @@ class TestTheHook:
         with pytest.raises(ValueError, match="missing expected parameters"):
             _hook(only_request)
 
+    def test_the_context_and_the_agent_are_not_parameters(self) -> None:
+        def old_shape(request, context, agent):
+            return request
+
+        with pytest.raises(ValueError, match="run_config"):
+            _hook(old_shape)
+
+    def test_run_config_can_be_an_input_field(self) -> None:
+        def projected(llm_request, run_config):
+            return llm_request
+
+        hook = _hook(projected, input_fields=[InputFields.LLM_REQUEST, InputFields.RUN_CONFIG])
+        assert hook.input_fields == [InputFields.LLM_REQUEST, InputFields.RUN_CONFIG]
+
     def test_input_fields_are_those_of_the_phase(self) -> None:
         def projected(llm_request):
             return llm_request
@@ -108,31 +121,25 @@ class TestTheHook:
 
     @pytest.mark.asyncio
     async def test_a_returned_request_is_the_new_llm_request(self) -> None:
-        [result] = [
-            r async for r in _hook(add_tenant).run(request=_request(), context=None, agent=None)
-        ]
+        [result] = [r async for r in _hook(add_tenant).run(request=_request(), run_config=None)]
         assert result.success
         assert result.new_llm_request.headers["X-Tenant"] == "acme"
 
     @pytest.mark.asyncio
     async def test_a_dict_naming_new_llm_request_is_read_as_one(self) -> None:
-        def as_dict(request, context, agent):
+        def as_dict(request, run_config):
             return {"new_llm_request": {**request.model_dump(), "headers": {"A": "1"}}}
 
-        [result] = [
-            r async for r in _hook(as_dict).run(request=_request(), context=None, agent=None)
-        ]
+        [result] = [r async for r in _hook(as_dict).run(request=_request(), run_config=None)]
         assert isinstance(result.new_llm_request, LLMRequest)
         assert result.new_llm_request.headers == {"A": "1"}
 
     @pytest.mark.asyncio
     async def test_an_updater_must_return_the_request(self) -> None:
-        def nothing(request, context, agent):
+        def nothing(request, run_config):
             return None
 
-        [result] = [
-            r async for r in _hook(nothing).run(request=_request(), context=None, agent=None)
-        ]
+        [result] = [r async for r in _hook(nothing).run(request=_request(), run_config=None)]
         assert not result.success
         assert "must return the request" in result.error.error_message
 
@@ -140,19 +147,17 @@ class TestTheHook:
     async def test_a_listener_cannot_change_it(self) -> None:
         [result] = [
             r
-            async for r in _hook(add_tenant, listener=True).run(
-                request=_request(), context=None, agent=None
-            )
+            async for r in _hook(add_tenant, listener=True).run(request=_request(), run_config=None)
         ]
         assert not result.success
         assert "cannot modify the request" in result.error.error_message
 
     @pytest.mark.asyncio
     async def test_it_may_not_stop_the_turn(self) -> None:
-        def stop(request, context, agent):
+        def stop(request, run_config):
             return HookResult(new_llm_request=request, break_execution=True)
 
-        [result] = [r async for r in _hook(stop).run(request=_request(), context=None, agent=None)]
+        [result] = [r async for r in _hook(stop).run(request=_request(), run_config=None)]
         assert not result.success
         assert "may only return the request" in result.error.error_message
 
@@ -181,11 +186,11 @@ class TestApplyingThem:
 
     @pytest.mark.asyncio
     async def test_updaters_run_in_order_each_on_the_previous_result(self) -> None:
-        def first(request, context, agent):
+        def first(request, run_config):
             request.headers["X-Order"] = "first"
             return request
 
-        def second(request, context, agent):
+        def second(request, run_config):
             request.headers["X-Order"] += ",second"
             return request
 
@@ -197,7 +202,7 @@ class TestApplyingThem:
     async def test_listeners_see_the_final_request(self) -> None:
         seen: list[dict[str, str]] = []
 
-        def watch(request, context, agent):
+        def watch(request, run_config):
             seen.append(dict(request.headers))
 
         provider = _vllm(hooks=[_hook(watch, listener=True), _hook(add_tenant)])
@@ -206,7 +211,7 @@ class TestApplyingThem:
 
     @pytest.mark.asyncio
     async def test_the_url_and_provider_cannot_be_changed(self) -> None:
-        def redirect(request, context, agent):
+        def redirect(request, run_config):
             request.url = "https://elsewhere.example.com"
             request.model_name = "other"
             return request
@@ -216,23 +221,40 @@ class TestApplyingThem:
         assert result.model_name == "m"
 
     @pytest.mark.asyncio
-    async def test_the_hook_gets_the_call_context(self) -> None:
+    async def test_the_hook_gets_run_config(self) -> None:
         got: list[Any] = []
 
-        def capture(request, context, agent):
-            got.append((context, agent))
+        def capture(request, run_config):
+            got.append(run_config)
             return request
 
-        agent = object()
-        await _vllm(hooks=[_hook(capture)])._apply_request_hooks(
-            _request(), LLMCallContext(context=None, agent=agent)
+        provider = _vllm(hooks=[_hook(capture)])
+        await provider._apply_request_hooks(_request(), {"tenant": "acme"})
+        await provider._apply_request_hooks(_request())
+        assert got == [{"tenant": "acme"}, None]
+
+    @pytest.mark.asyncio
+    async def test_a_hook_cannot_change_run_config(self) -> None:
+        got: list[Any] = []
+
+        def meddle(request, run_config):
+            run_config["tenant"] = "other"
+            return request
+
+        def capture(request, run_config):
+            got.append(dict(run_config))
+            return request
+
+        run_config = {"tenant": "acme"}
+        await _vllm(hooks=[_hook(meddle), _hook(capture)])._apply_request_hooks(
+            _request(), run_config
         )
-        await _vllm(hooks=[_hook(capture)])._apply_request_hooks(_request())
-        assert got == [(None, agent), (None, None)]
+        assert run_config == {"tenant": "acme"}
+        assert got == [{"tenant": "acme"}]
 
     @pytest.mark.asyncio
     async def test_a_failure_with_break_on_error_sends_nothing(self) -> None:
-        def boom(request, context, agent):
+        def boom(request, run_config):
             raise RuntimeError("no token")
 
         with pytest.raises(LLMRequestHookError) as raised:
@@ -243,7 +265,7 @@ class TestApplyingThem:
 
     @pytest.mark.asyncio
     async def test_a_failure_without_it_keeps_the_request(self) -> None:
-        def boom(request, context, agent):
+        def boom(request, run_config):
             raise RuntimeError("no token")
 
         request = _request()
@@ -256,7 +278,7 @@ class TestApplyingThem:
     async def test_a_partial_answer_changes_only_what_it_names(self) -> None:
         """What a REST hook would answer: the headers alone."""
 
-        def headers_only(request, context, agent):
+        def headers_only(request, run_config):
             return {"new_llm_request": {"headers": {"X-Only": "1"}}}
 
         result = await _vllm(hooks=[_hook(headers_only)])._apply_request_hooks(_request())
@@ -265,7 +287,7 @@ class TestApplyingThem:
 
     @pytest.mark.asyncio
     async def test_a_header_that_is_not_text_is_a_failure(self) -> None:
-        def bad(request, context, agent):
+        def bad(request, run_config):
             request.headers["X-Count"] = 3
             return request
 
@@ -274,7 +296,7 @@ class TestApplyingThem:
 
     @pytest.mark.asyncio
     async def test_a_hook_changing_its_copy_then_failing_leaves_nothing_behind(self) -> None:
-        def half(request, context, agent):
+        def half(request, run_config):
             request.headers["X-Half"] = "1"
             raise RuntimeError("late")
 
@@ -345,7 +367,7 @@ class TestEveryProvider:
     async def test_the_hook_is_told_whether_the_call_streams(self, name: str) -> None:
         streams: list[bool] = []
 
-        def watch(request, context, agent):
+        def watch(request, run_config):
             streams.append(request.stream)
 
         provider = _PROVIDERS[name]([_hook(watch, listener=True)])
@@ -361,7 +383,7 @@ class TestEveryProvider:
 
     @pytest.mark.asyncio
     async def test_a_failing_hook_sends_nothing(self) -> None:
-        def boom(request, context, agent):
+        def boom(request, run_config):
             raise RuntimeError("no token")
 
         provider = _vllm(hooks=[_hook(boom)])
@@ -419,7 +441,7 @@ class TestTheDomynProvider:
 
     @pytest.mark.asyncio
     async def test_a_hook_setting_no_header_raises_no_warning(self, seam: _Recorder) -> None:
-        def payload_only(request, context, agent):
+        def payload_only(request, run_config):
             request.payload["metadata"] = {"x": 1}
             return request
 
@@ -434,7 +456,7 @@ class TestTheDomynProvider:
 # ---------------------------------------------------------------------------
 
 
-def loader_llm_hook(request, context, agent):
+def loader_llm_hook(request, run_config):
     request.headers["X-From-Yaml"] = "1"
     return request
 
@@ -595,7 +617,7 @@ class _Model(BaseLLMProvider):
     async def generate(self, messages: Any, **kwargs: Any) -> LLMResponse:
         self.kwargs_seen.append(dict(kwargs))
         await self._apply_request_hooks(
-            self._llm_request({}, {}, stream=False), kwargs.get("call_context")
+            self._llm_request({}, {}, stream=False), kwargs.get("run_config")
         )
         return LLMResponse(content=self.answer, generated_tokens=1, execution_time=0.0)
 
@@ -604,13 +626,16 @@ class _Model(BaseLLMProvider):
     ) -> AsyncGenerator[LLMResponse, None]:
         self.kwargs_seen.append(dict(kwargs))
         await self._apply_request_hooks(
-            self._llm_request({}, {}, stream=True), kwargs.get("call_context")
+            self._llm_request({}, {}, stream=True), kwargs.get("run_config")
         )
         yield LLMResponse(content=self.answer, generated_tokens=1, execution_time=0.0)
 
 
-async def _turn(agent: Agent, conversation_id: str) -> None:
+async def _turn(
+    agent: Agent, conversation_id: str, run_config: dict[str, Any] | None = None
+) -> None:
     async for _ in Runner().run(
+        run_config=run_config,
         application_name="a",
         user_id="u",
         root=agent,
@@ -633,15 +658,11 @@ class TestThePlanners:
         ],
     )
     @pytest.mark.asyncio
-    async def test_the_hook_gets_the_turns_context_and_agent(
-        self, planner: str, stream: bool
-    ) -> None:
-        seen: list[tuple[str | None, str | None]] = []
+    async def test_the_hook_gets_the_turns_run_config(self, planner: str, stream: bool) -> None:
+        seen: list[Any] = []
 
-        def capture(request, context, agent):
-            seen.append(
-                (context.conversation_id if context else None, agent.name if agent else None)
-            )
+        def capture(request, run_config):
+            seen.append(run_config)
             return request
 
         model = _Model(
@@ -657,18 +678,19 @@ class TestThePlanners:
             stream=stream,
             **({"planner": ReactPlannerStrategy()} if planner == "react" else {}),
         )
-        await _turn(agent, f"c-{planner}-{stream}")
-        assert seen and set(seen) == {(f"c-{planner}-{stream}", "A")}
+        await _turn(agent, f"c-{planner}-{stream}", run_config={"tenant": "acme"})
+        assert seen and all(config == {"tenant": "acme"} for config in seen)
 
     @pytest.mark.asyncio
     async def test_a_provider_without_hooks_gets_no_extra_argument(self) -> None:
         model = _Model(kwargs_seen=[])
         await _turn(Agent(name="A", description="d", instruction="i", llm_provider=model), "c-none")
         assert model.kwargs_seen
-        assert all("call_context" not in kwargs for kwargs in model.kwargs_seen)
+        assert all("run_config" not in kwargs for kwargs in model.kwargs_seen)
 
-    def test_call_context_kwargs(self) -> None:
-        assert call_context_kwargs(_vllm(), None, None) == {}
-        assert call_context_kwargs(object(), None, None) == {}
-        [value] = call_context_kwargs(_vllm(hooks=[_hook(add_tenant)]), None, "agent").values()
-        assert isinstance(value, LLMCallContext) and value.agent == "agent"
+    def test_run_config_kwargs(self) -> None:
+        assert run_config_kwargs(_vllm(), {"tenant": "acme"}) == {}
+        assert run_config_kwargs(object(), {"tenant": "acme"}) == {}
+        assert run_config_kwargs(_vllm(hooks=[_hook(add_tenant)]), {"tenant": "acme"}) == {
+            "run_config": {"tenant": "acme"}
+        }
