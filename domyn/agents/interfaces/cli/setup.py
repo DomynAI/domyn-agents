@@ -685,6 +685,7 @@ _PROVIDER_BLURB = {
     "openai": "OpenAI API",
     "anthropic": "Anthropic API",
     "open_router": "many models behind one key",
+    "opencode_go": "OpenCode Go coding models",
     "cerebras": "Cerebras inference",
     "vllm": "your own vLLM deployment",
 }

@@ -76,6 +76,7 @@ from domyn.agents.instructions.conditional import apply as apply_conditional_ins
 from domyn.agents.llm.base import BaseLLMProvider, LLMResponse
 from domyn.agents.llm.context_window import resolve_context_window
 from domyn.agents.llm.delegate import DelegateLLMProvider
+from domyn.agents.llm.session import InferenceSession, inference_session
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_management.agentic import context_compaction_for
 from domyn.agents.planner_strategy.context_management.base import ContextManager
@@ -1196,21 +1197,32 @@ class Runner:
         """
         registered: list[tuple[str, str]] = []
         on_stop: list[Callable[[], Awaitable[None]]] = []
+        session = InferenceSession()
+        inner = self._run(
+            application_name,
+            user_id,
+            user_input,
+            root,
+            entrypoint_name,
+            entrypoint_context_visibility,
+            conversation_id,
+            run_config,
+            metadata,
+            registered,
+            on_stop,
+        )
         try:
-            async for event in self._run(
-                application_name,
-                user_id,
-                user_input,
-                root,
-                entrypoint_name,
-                entrypoint_context_visibility,
-                conversation_id,
-                run_config,
-                metadata,
-                registered,
-                on_stop,
-            ):
-                yield event
+            async with contextlib.aclosing(inner):
+                while True:
+                    # Child tasks inherit the session. Event consumers don't.
+                    token = inference_session.set(session)
+                    try:
+                        event = await anext(inner)
+                    except StopAsyncIteration:
+                        break
+                    finally:
+                        inference_session.reset(token)
+                    yield event
         finally:
             for key in registered:
                 self.injection_queue.pop(key, None)
@@ -1270,6 +1282,8 @@ class Runner:
             entrypoint=entrypoint,
             conversation_id=conversation_id,
         )
+        if (session := inference_session.get()) is not None:
+            session.conversation_id = state.conversation_id
         if on_stop is not None:
             state.on_stop = on_stop
         state.tool_slots = asyncio.Semaphore(self.max_parallel_tool_calls)

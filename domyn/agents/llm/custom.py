@@ -62,6 +62,10 @@ class CustomLLMProvider(BaseLLMProvider):
         """The endpoint's own headers: its credentials live there, not in an api key."""
         return dict(self.headers)
 
+    def _request_headers(self, request_options: dict[str, Any]) -> dict[str, str]:
+        """Build headers, consuming any header options before serializing the body."""
+        return {"Content-Type": "application/json", **self.headers}
+
     async def generate(
         self,
         messages: list[LLMMessage],
@@ -74,7 +78,7 @@ class CustomLLMProvider(BaseLLMProvider):
         logger = get_logger()
 
         start = time.time()
-        request_headers = {"Content-Type": "application/json", **self.headers}
+        request_headers = self._request_headers(kwargs)
 
         serialized_messages = [m.to_dict(reasoning_key=self.reasoning_key_in_use) for m in messages]
         # Sanitize tool names at the boundary; name_map restores originals in the response.
@@ -151,7 +155,7 @@ class CustomLLMProvider(BaseLLMProvider):
         logger = get_logger()
 
         start = time.time()
-        request_headers = {"Content-Type": "application/json", **self.headers}
+        request_headers = self._request_headers(kwargs)
 
         serialized_messages = [m.to_dict(reasoning_key=self.reasoning_key_in_use) for m in messages]
         # Sanitize tool names at the boundary; name_map restores originals in the response.
