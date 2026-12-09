@@ -12,6 +12,8 @@ sends, able to change the request's headers and payload.
 """
 
 import json
+import subprocess
+import sys
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
 from unittest.mock import MagicMock
@@ -19,7 +21,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 import respx
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from domyn.agents import Agent, BaseEvent, ExecutionEventType, Part, Runner
 from domyn.agents.core.exceptions import LLMRequestHookError
@@ -88,6 +90,34 @@ def _vllm(**kwargs: Any) -> VLLMProvider:
 
 
 class TestTheHook:
+    def test_a_dict_is_validated_into_an_llm_request(self) -> None:
+        result = HookResult(new_llm_request={"headers": {"A": "1"}})
+        assert isinstance(result.new_llm_request, LLMRequest)
+        # What it gave is recorded: the provider keeps the payload of a request that
+        # named only its headers.
+        assert result.new_llm_request.model_fields_set == {"headers"}
+
+    def test_anything_else_is_refused(self) -> None:
+        with pytest.raises(ValidationError):
+            HookResult(new_llm_request=42)
+
+    def test_the_type_resolves_without_llm_imported_first(self) -> None:
+        # `hooks` cannot import `llm` at module level (the `llm` package reaches
+        # `hooks`), so the field's forward reference is resolved by the first
+        # `HookResult(...)`. Only a fresh interpreter shows it: in this one another
+        # test has imported `llm` already.
+        code = (
+            "import sys\n"
+            "from domyn.agents.hooks.base import HookResult\n"
+            "assert 'domyn.agents.llm' not in sys.modules\n"
+            "result = HookResult(new_llm_request={'headers': {'A': '1'}})\n"
+            "assert type(result.new_llm_request).__name__ == 'LLMRequest'\n"
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, timeout=60
+        )
+        assert completed.returncode == 0, completed.stderr
+
     def test_its_parameters_are_checked(self) -> None:
         def only_request(request):
             return request
