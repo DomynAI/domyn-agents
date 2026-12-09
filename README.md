@@ -6,7 +6,7 @@
   <img src="docs/static/img/logo.svg" alt="Domyn" height="60">
 </picture>
 
-A fast and secure agent harness that gets real work done on your computer, with you in control.
+An open-source harness for everyone, including the enterprise.
 
 [![CI](https://github.com/domynai/domyn-agents/actions/workflows/ci.yml/badge.svg)](https://github.com/domynai/domyn-agents/actions/workflows/ci.yml)
 [![Coverage](https://github.com/domynai/domyn-agents/raw/coverage-badge/coverage-badge.svg)](https://github.com/domynai/domyn-agents/actions/workflows/ci.yml)
@@ -21,9 +21,17 @@ A fast and secure agent harness that gets real work done on your computer, with 
 
 ---
 
-Domyn Agents turns any AI model into an assistant that works on your computer. It is great for coding, research, automation and complex tasks with many steps. Setup takes one command and about a minute, and it works with Domyn's models, open models and hosted APIs. It delivers high performance on real work, and it keeps costs low on long tasks by shortening the conversation automatically before it outgrows the model.
+Domyn Agents is a state of the art AI harness. It turns any AI model into a CLI assistant:
 
-Domyn Agents is secure by design and leaves you in control. It asks for your approval before it executes a dangerous command, and it runs commands in a container by default, away from your credentials and personal files. It is enterprise grade and production ready, and the same configuration runs on a laptop and in a company deployment.
+* 🏠 **Runs locally**: executes code, automates tasks, and handles multi-step workflows directly on your machine
+* 🛠️ **Built for real work**: excels at coding, research, automation, and complex multi-step tasks
+* 🔄 **Model-agnostic**: works with Domyn models, open models, and hosted APIs
+
+Domyn Agents is enterprise-grade and secure by design:
+
+* 🛡️ **Granular control**: asks for approval before executing commands
+* 📦 **Isolated by default**: runs its commands in a container, away from your credentials and personal files
+* ✅ **Secure out of the box**: no extra configuration needed for production deployments
 
 <br>
 
