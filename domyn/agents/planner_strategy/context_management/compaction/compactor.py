@@ -26,6 +26,7 @@ from domyn.agents.llm.base import (
     reported_prompt_tokens,
 )
 from domyn.agents.llm.context_window import (
+    adopt_stated_window,
     has_assumed_window,
     raise_assumed_window,
     window_is_lower_bound,
@@ -46,8 +47,8 @@ from domyn.agents.planner_strategy.context_management.compaction.exclusion impor
     current_request_id,
 )
 from domyn.agents.planner_strategy.context_management.compaction.messages import (
-    _is_request,
-    _last_requests,
+    is_request,
+    last_requests,
 )
 from domyn.agents.planner_strategy.context_management.compaction.plan import (
     Budget,
@@ -57,12 +58,12 @@ from domyn.agents.planner_strategy.context_management.compaction.plan import (
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
 from domyn.agents.planner_strategy.context_management.compaction.pruning import ToolResultPruner
 from domyn.agents.planner_strategy.context_management.compaction.state import (
-    _ANCHORS_KEY,
-    _lookup,
     add_to_record,
+    read_anchor,
     read_record,
     record_exclusion,
     record_summary,
+    save_anchor,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     AgenticCompaction,
@@ -76,7 +77,6 @@ from domyn.agents.planner_strategy.context_management.compaction.usage import (
     measure,
 )
 from domyn.agents.planner_strategy.context_management.compaction.window import (
-    _adopt_window,
     _context_window,
     _reserve,
     _threshold,
@@ -215,13 +215,15 @@ class Compactor(BaseModel):
         switched off, or an inert strategy.
 
         When the rejection states the model's window, the provider adopts it (see
-        ``_adopt_window``): the next requests are then compacted before they are
+        ``adopt_stated_window``): the next requests are then compacted before they are
         rejected.
         """
         if not self.active:
             return None
         if error is not None:
-            _adopt_window(agent, context_limit_from_error(error))
+            adopt_stated_window(
+                getattr(agent, "llm_provider", None), context_limit_from_error(error)
+            )
         budget = self._budget(messages, tool_defs, turn_context, state, agent, window=None, key=key)
         return CompactionPlan(
             needed=True,
@@ -324,12 +326,16 @@ class Compactor(BaseModel):
             return False
         answer = TokenUsage.from_provider(usage)
         raise_assumed_window(provider, reported + ((answer and answer.output_tokens) or 0))
-        state.setdefault(_ANCHORS_KEY, {})[agent_name] = {
-            "reported": reported,
-            "estimated": estimated,
-            "generation": read_record(state, agent_name).generation,
-            "deployment": _deployment(provider),
-        }
+        save_anchor(
+            state,
+            agent_name,
+            {
+                "reported": reported,
+                "estimated": estimated,
+                "generation": read_record(state, agent_name).generation,
+                "deployment": _deployment(provider),
+            },
+        )
         return True
 
     def _anchor(
@@ -342,7 +348,7 @@ class Compactor(BaseModel):
         name = key or getattr(agent, "name", None)
         if not state or not name:
             return 0, 0
-        anchor = _lookup(state.get(_ANCHORS_KEY), name)
+        anchor = read_anchor(state, name)
         if not isinstance(anchor, dict):
             return 0, 0
         if anchor.get("generation") != read_record(state, name).generation:
@@ -370,7 +376,7 @@ class Compactor(BaseModel):
         """
         if state is None:
             return 0
-        anchor = _lookup(state.get(_ANCHORS_KEY), agent_name)
+        anchor = read_anchor(state, agent_name)
         now = read_record(state, agent_name).generation
         if not isinstance(anchor, dict) or anchor.get("generation") != generation:
             return 0
@@ -381,12 +387,11 @@ class Compactor(BaseModel):
         except (KeyError, TypeError, ValueError):
             return 0
         correction, base = _rescale(reported - estimated, estimated, dropped)
-        state.setdefault(_ANCHORS_KEY, {})[agent_name] = {
-            **anchor,
-            "reported": base + correction,
-            "estimated": base,
-            "generation": now,
-        }
+        save_anchor(
+            state,
+            agent_name,
+            {**anchor, "reported": base + correction, "estimated": base, "generation": now},
+        )
         return reported - estimated - correction
 
     def carry_count(
@@ -686,7 +691,7 @@ class Compactor(BaseModel):
         """The current request with what every request carries, counted as the threshold
         is (with its share of the correction): over the threshold, no compaction can get
         under it."""
-        requests = _last_requests(messages, 1)
+        requests = last_requests(messages, 1)
         if budget is None or not requests:
             return None
         system = [m for m in messages if m.role == "system"]
@@ -802,7 +807,7 @@ class Compactor(BaseModel):
                 return {}
         found: dict[str, int] = {}
         for message in messages:
-            if not message.source_event_id or not _is_request(message):
+            if not message.source_event_id or not is_request(message):
                 continue
             tokens = int(self.estimator.estimate_messages([message]))
             if fixed + tokens > limit:
@@ -882,7 +887,7 @@ class Compactor(BaseModel):
         if (
             last is not None
             and last.source_event_id
-            and _is_request(last)
+            and is_request(last)
             and tokens > rejected_tokens // 2
             # Already a note: excluded again, nothing would change and the retry would loop.
             and last.source_event_id not in read_record(state, key).excluded

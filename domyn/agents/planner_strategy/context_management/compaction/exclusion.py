@@ -1,7 +1,7 @@
 """Messages no request can carry: left out, with a note in their place."""
 
 from domyn.agents.llm.base import LLMMessage
-from domyn.agents.planner_strategy.context_management.compaction.messages import _is_request
+from domyn.agents.planner_strategy.context_management.compaction.messages import is_request
 
 
 def _with_exclusion_notes(messages: list[LLMMessage], excluded: dict[str, int]) -> list[LLMMessage]:
@@ -38,6 +38,6 @@ def current_request_id(
     requests = [
         m
         for m in messages
-        if _is_request(m) and (own_requests is None or m.source_event_id in own_requests)
+        if is_request(m) and (own_requests is None or m.source_event_id in own_requests)
     ]
     return requests[-1].source_event_id if requests else None

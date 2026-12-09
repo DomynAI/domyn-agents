@@ -903,7 +903,7 @@ class BaseLLMProvider(BaseModel, ABC):
     def __setattr__(self, name: str, value: Any) -> None:
         """Lower the reply's ceiling again when the window arrives after construction:
         reported by the endpoint or the catalogue (`resolve_context_window`), assumed
-        by the CLI, or stated by a rejection (`_adopt_window`), which every one of them
+        by the CLI, or stated by a rejection (`adopt_stated_window`), which every one of them
         assigns to ``context_window``."""
         super().__setattr__(name, value)
         if name == "context_window":
