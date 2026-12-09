@@ -12,7 +12,7 @@ First answer wins:
    for the providers that name one (``context_window_catalog``).
 
 What none of them knows is learned from the provider's rejection
-(``compaction._adopt_window``), and so is a window one of them put too high. Never from
+(``compaction.window._adopt_window``), and so is a window one of them put too high. Never from
 a model name on a self-hosted endpoint: the same weights served with
 ``--max-model-len 32768`` or ``131072`` have different windows, which is why vLLM and
 custom endpoints have no catalogue.

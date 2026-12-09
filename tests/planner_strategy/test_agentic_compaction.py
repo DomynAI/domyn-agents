@@ -26,7 +26,7 @@ from domyn.agents.llm.base import (
     ToolCallFunction,
 )
 from domyn.agents.planner_strategy import PlannerStrategyFactory
-from domyn.agents.planner_strategy.context_management.agentic import (
+from domyn.agents.planner_strategy.context_management.compaction.agentic import (
     COMPACT_CONTEXT,
     CompactionRefusedError,
     call_numbers,
@@ -39,28 +39,40 @@ from domyn.agents.planner_strategy.context_management.agentic import (
     with_call_numbers,
     with_usage_notice,
 )
-from domyn.agents.planner_strategy.context_management.budget import HeuristicEstimator
-from domyn.agents.planner_strategy.context_management.compaction import (
-    REASONING_SUMMARY_END,
-    REASONING_SUMMARY_MARKER,
+from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
+from domyn.agents.planner_strategy.context_management.compaction.config import (
+    CompactionConfig,
+    build_compactor,
+)
+from domyn.agents.planner_strategy.context_management.compaction.estimation import (
+    HeuristicEstimator,
+)
+from domyn.agents.planner_strategy.context_management.compaction.messages import (
     SUMMARY_MARKER,
     SUMMARY_SOURCE_PREFIX,
-    AgenticCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.plan import (
     Budget,
-    CompactionConfig,
     CompactionPlan,
-    CompactionPolicy,
+)
+from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
+from domyn.agents.planner_strategy.context_management.compaction.state import (
     CompactionRecord,
-    Compactor,
-    PruneOnlyCompaction,
     SummaryOrigin,
     SummarySpan,
-    TwoPhaseCompaction,
-    _summary_message,
-    absorb_adjacent_summaries,
-    build_compactor,
     read_record,
     record_summary,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+    AgenticCompaction,
+    PruneOnlyCompaction,
+    TwoPhaseCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.summaries import (
+    REASONING_SUMMARY_END,
+    REASONING_SUMMARY_MARKER,
+    _summary_message,
+    absorb_adjacent_summaries,
     restore_summaries,
     with_detached_reasoning,
 )

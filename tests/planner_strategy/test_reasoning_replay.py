@@ -36,17 +36,23 @@ from domyn.agents.llm.base import (
 )
 from domyn.agents.llm.openai import OpenAIProvider
 from domyn.agents.planner_strategy import PlannerStrategyFactory
-from domyn.agents.planner_strategy.context_management.budget import HeuristicEstimator
-from domyn.agents.planner_strategy.context_management.compaction import (
-    AgenticCompaction,
+from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
+from domyn.agents.planner_strategy.context_management.compaction.config import (
     CompactionConfig,
-    CompactionPolicy,
-    Compactor,
-    ConversationSummarizer,
-    PruneOnlyCompaction,
-    SummaryReasoning,
-    TwoPhaseCompaction,
     build_compactor,
+)
+from domyn.agents.planner_strategy.context_management.compaction.estimation import (
+    HeuristicEstimator,
+)
+from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
+from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+    AgenticCompaction,
+    PruneOnlyCompaction,
+    TwoPhaseCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.summarizer import (
+    ConversationSummarizer,
+    SummaryReasoning,
 )
 from domyn.agents.planner_strategy.context_management.tool_use import (
     ToolUseWithThoughtContextManager,

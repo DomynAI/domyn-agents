@@ -13,15 +13,19 @@ from typing import Any
 import pytest
 
 from domyn.agents.llm import LLMMessage, LLMResponse, LLMToolCall, ToolCallFunction
-from domyn.agents.planner_strategy.context_management.budget import HeuristicEstimator
-from domyn.agents.planner_strategy.context_management.compaction import (
-    SUMMARY_MARKER,
-    Budget,
-    CompactionPolicy,
-    Compactor,
-    ConversationSummarizer,
+from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
+from domyn.agents.planner_strategy.context_management.compaction.estimation import (
+    HeuristicEstimator,
+)
+from domyn.agents.planner_strategy.context_management.compaction.messages import SUMMARY_MARKER
+from domyn.agents.planner_strategy.context_management.compaction.plan import Budget
+from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
+from domyn.agents.planner_strategy.context_management.compaction.state import read_record
+from domyn.agents.planner_strategy.context_management.compaction.strategies import (
     TwoPhaseCompaction,
-    read_record,
+)
+from domyn.agents.planner_strategy.context_management.compaction.summarizer import (
+    ConversationSummarizer,
 )
 
 AGENT = "Assistant"
@@ -379,7 +383,7 @@ class TestThePruneTarget:
         self,
     ) -> None:
         from domyn.agents.planner_strategy import HeuristicEstimator
-        from domyn.agents.planner_strategy.context_management.compaction import (
+        from domyn.agents.planner_strategy.context_management.compaction.plan import (
             Budget,
             CompactionPlan,
         )
@@ -407,7 +411,7 @@ class TestThePruneTarget:
     def test_a_share_outside_0_to_1_is_refused(self, value: float) -> None:
         from pydantic import ValidationError
 
-        from domyn.agents.planner_strategy.context_management.compaction import (
+        from domyn.agents.planner_strategy.context_management.compaction.config import (
             CompactionConfig,
         )
 
@@ -417,7 +421,7 @@ class TestThePruneTarget:
             CompactionConfig(prune_target=value)
 
     def test_the_config_sets_it_on_two_phase(self) -> None:
-        from domyn.agents.planner_strategy.context_management.compaction import (
+        from domyn.agents.planner_strategy.context_management.compaction.config import (
             CompactionConfig,
             build_compactor,
         )
@@ -486,7 +490,7 @@ class TestWhenTheSummaryCannotBeHad:
         plan = compactor.assess(messages, _NoProvider())
         # No window on a `None` provider, so drive `apply` directly.
         from domyn.agents.planner_strategy import HeuristicEstimator
-        from domyn.agents.planner_strategy.context_management.compaction import (
+        from domyn.agents.planner_strategy.context_management.compaction.plan import (
             Budget,
             CompactionPlan,
         )
@@ -788,7 +792,9 @@ class TestTheSummarizerItself:
 
 class TestItIsSelectableByName:
     def test_the_registry_knows_it(self) -> None:
-        from domyn.agents.planner_strategy.context_management.compaction import build_strategy
+        from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+            build_strategy,
+        )
 
         assert isinstance(build_strategy("two_phase"), TwoPhaseCompaction)
 
@@ -871,7 +877,9 @@ class TestTheSummarizedSpanFallsOnCleanBoundaries:
     async def test_it_will_not_cut_between_a_call_and_its_results(self) -> None:
         """The case the rule exists for: a span ending right after the calls would
         leave them unanswered, and the provider rejects that outright."""
-        from domyn.agents.planner_strategy.context_management.compaction import _clean_boundary
+        from domyn.agents.planner_strategy.context_management.compaction.messages import (
+            _clean_boundary,
+        )
 
         sequence = [
             LLMMessage(role="user", content="go"),

@@ -50,7 +50,9 @@ from domyn.agents.llm.base import (
     ToolCallFunction,
 )
 from domyn.agents.planner_strategy import HeuristicEstimator, PlannerStrategyFactory
-from domyn.agents.planner_strategy.context_management.budget import CONTEXT_USAGE_METADATA_KEY
+from domyn.agents.planner_strategy.context_management.compaction.usage import (
+    CONTEXT_USAGE_METADATA_KEY,
+)
 from domyn.agents.runner import RUNNING_TURN_KEY, Runner
 from domyn.agents.runner.branches import WAITING_BRANCHES_KEY
 from domyn.agents.runner.transport import RunnerTransport

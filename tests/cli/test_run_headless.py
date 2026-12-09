@@ -21,13 +21,17 @@ from domyn.agents.instructions import load_declared
 from domyn.agents.interfaces.cli import config as cli_config
 from domyn.agents.interfaces.cli.state import CliState
 from domyn.agents.loader import load_application_from_file
-from domyn.agents.planner_strategy.context_management.budget import CONTEXT_USAGE_METADATA_KEY
-from domyn.agents.planner_strategy.context_management.compaction import (
+from domyn.agents.planner_strategy.context_management.compaction.strategies import (
     DEFAULT_FALLBACK_PRUNE_TARGET,
-    DEFAULT_RESERVE_TOKENS,
     DEFAULT_TARGET_TOKENS,
     AgenticCompaction,
     TwoPhaseCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.usage import (
+    CONTEXT_USAGE_METADATA_KEY,
+)
+from domyn.agents.planner_strategy.context_management.compaction.window import (
+    DEFAULT_RESERVE_TOKENS,
 )
 from domyn.agents.tools.builtin import BuiltinBundleConfig
 from tests.cli.test_repl_session import _repl

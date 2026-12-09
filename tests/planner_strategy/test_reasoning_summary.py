@@ -12,20 +12,26 @@ from typing import Any
 import pytest
 
 from domyn.agents.llm import LLMMessage, LLMResponse
-from domyn.agents.planner_strategy.context_management.compaction import (
-    REASONING_SUMMARY_END,
-    REASONING_SUMMARY_MARKER,
-    SUMMARY_MARKER,
-    CompactionPolicy,
-    Compactor,
-    ConversationSummarizer,
-    SummaryReasoning,
-    TwoPhaseCompaction,
-    _parse_summary,
-    _restore_summary,
-    _with_reasoning_summary,
+from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
+from domyn.agents.planner_strategy.context_management.compaction.messages import SUMMARY_MARKER
+from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
+from domyn.agents.planner_strategy.context_management.compaction.state import (
     read_record,
     record_summary,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+    TwoPhaseCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.summaries import (
+    REASONING_SUMMARY_END,
+    REASONING_SUMMARY_MARKER,
+    _restore_summary,
+    _with_reasoning_summary,
+)
+from domyn.agents.planner_strategy.context_management.compaction.summarizer import (
+    ConversationSummarizer,
+    SummaryReasoning,
+    _parse_summary,
 )
 
 AGENT = "Assistant"

@@ -34,30 +34,40 @@ from domyn.agents.llm.context_window import resolve_context_window
 from domyn.agents.llm.custom import CustomLLMProvider
 from domyn.agents.llm.openai import OpenAIProvider
 from domyn.agents.planner_strategy import HeuristicEstimator, ToolUseContextManager
-from domyn.agents.planner_strategy.context_management.compaction import (
-    CONTEXT_USAGE_METADATA_KEY,
-    DEFAULT_FALLBACK_PRUNE_TARGET,
-    DEFAULT_RESERVE_TOKENS,
-    DEFAULT_TARGET_TOKENS,
-    SUMMARY_MARKER,
-    AgenticCompaction,
-    Budget,
+from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
+from domyn.agents.planner_strategy.context_management.compaction.config import (
     CompactionConfig,
+    build_compactor,
+)
+from domyn.agents.planner_strategy.context_management.compaction.messages import SUMMARY_MARKER
+from domyn.agents.planner_strategy.context_management.compaction.plan import (
+    Budget,
     CompactionOutcome,
-    CompactionPolicy,
+)
+from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
+from domyn.agents.planner_strategy.context_management.compaction.pruning import ToolResultPruner
+from domyn.agents.planner_strategy.context_management.compaction.splitter import TokenBudgetSplitter
+from domyn.agents.planner_strategy.context_management.compaction.state import (
+    add_to_record,
+    read_record,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+    DEFAULT_FALLBACK_PRUNE_TARGET,
+    DEFAULT_TARGET_TOKENS,
+    AgenticCompaction,
     CompactionStrategy,
-    Compactor,
     NoOpCompaction,
     PruneOnlyCompaction,
-    TokenBudgetSplitter,
-    ToolResultPruner,
     TwoPhaseCompaction,
-    _adopt_window,
-    add_to_record,
-    build_compactor,
     build_strategy,
     compaction_strategy,
-    read_record,
+)
+from domyn.agents.planner_strategy.context_management.compaction.usage import (
+    CONTEXT_USAGE_METADATA_KEY,
+)
+from domyn.agents.planner_strategy.context_management.compaction.window import (
+    DEFAULT_RESERVE_TOKENS,
+    _adopt_window,
 )
 from domyn.agents.tools.read_tool_result import read_tool_result
 
