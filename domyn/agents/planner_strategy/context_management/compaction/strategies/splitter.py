@@ -8,9 +8,9 @@ from pydantic import BaseModel
 from domyn.agents.llm.base import LLMMessage
 from domyn.agents.planner_strategy.context_management.compaction.estimation import TokenEstimator
 from domyn.agents.planner_strategy.context_management.compaction.messages import (
-    _carries_tool_calls,
-    _is_request,
-    _is_tool_result,
+    carries_tool_calls,
+    is_request,
+    is_tool_result,
 )
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
 
@@ -105,7 +105,7 @@ class TokenBudgetSplitter(BaseModel):
             if spent > keep_recent_tokens:
                 break
             size = estimator.estimate_messages([rest[index]])
-            if index < len(rest) - 1 and size > keep_recent_tokens and _is_request(rest[index]):
+            if index < len(rest) - 1 and size > keep_recent_tokens and is_request(rest[index]):
                 break
             spent += size
             cut = index
@@ -121,7 +121,7 @@ class TokenBudgetSplitter(BaseModel):
         keeping too much always beats sending a malformed conversation.
         """
         while 0 < cut < len(rest) and (
-            _is_tool_result(rest[cut]) or _carries_tool_calls(rest[cut - 1])
+            is_tool_result(rest[cut]) or carries_tool_calls(rest[cut - 1])
         ):
             cut -= 1
         return cut

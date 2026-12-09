@@ -6,7 +6,6 @@ from domyn.agents.llm.base import LLMMessage
 from domyn.agents.planner_strategy.context_management.compaction.messages import (
     SUMMARY_MARKER,
     SUMMARY_SOURCE_PREFIX,
-    _is_summary_source,
     is_summary_message,
 )
 from domyn.agents.planner_strategy.context_management.compaction.state import (
@@ -61,28 +60,16 @@ def with_detached_reasoning(
     out: list[LLMMessage] = []
     for index in range(begin, end):
         message = messages[index]
-        source = message.source_event_id
-        if _is_summary_source(source):
-            span = record.summary_by_id(str(source).removeprefix(SUMMARY_SOURCE_PREFIX))
+        span = record.summary_of(message)
+        if span is not None and span.reasoning:
             carrier = next(
                 (i for i in range(index + 1, len(messages)) if messages[i].role == "assistant"),
                 None,
             )
-            if span is not None and span.reasoning and (carrier is None or carrier >= end):
+            if carrier is None or carrier >= end:
                 message = message.model_copy(update={"reasoning_content": span.reasoning})
         out.append(message)
     return out
-
-
-def _restore_summary(
-    messages: list[LLMMessage],
-    summary: str,
-    event_ids: set[str],
-    reasoning: str | None = None,
-) -> list[LLMMessage]:
-    """``restore_summaries`` for one summary standing for ``event_ids``."""
-    span = SummarySpan(text=summary, reasoning=reasoning, event_ids=list(event_ids))
-    return restore_summaries(messages, [span])
 
 
 def restore_summaries(messages: list[LLMMessage], summaries: list[SummarySpan]) -> list[LLMMessage]:

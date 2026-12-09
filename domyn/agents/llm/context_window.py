@@ -12,7 +12,7 @@ First answer wins:
    for the providers that name one (``context_window_catalog``).
 
 What none of them knows is learned from the provider's rejection
-(``compaction.window._adopt_window``), and so is a window one of them put too high. Never from
+(:func:`adopt_stated_window`), and so is a window one of them put too high. Never from
 a model name on a self-hosted endpoint: the same weights served with
 ``--max-model-len 32768`` or ``131072`` have different windows, which is why vLLM and
 custom endpoints have no catalogue.
@@ -248,6 +248,40 @@ def doubt_assumed_window(provider: Any) -> None:
     if key is not None:
         _assumed[key] = (provider.context_window, False)
     provider._window_is_lower_bound = False
+
+
+def adopt_stated_window(provider: Any, window: int | None) -> None:
+    """Make a window ``provider`` stated in a rejection its own.
+
+    Set on the provider rather than in the conversation: a window belongs to the
+    deployment, and every conversation on it benefits — and remembered for that
+    deployment (``remember_stated_window``), so a provider built again for the next
+    turn starts from it. Only ever lowered — a declared window larger than the real
+    one is the mistake the rejection just proved; a smaller one is a choice. An assumed
+    one is no choice, and is replaced whatever its size; a rejection that states none
+    makes it compact again (``doubt_assumed_window``).
+    """
+    if provider is None:
+        return
+    if not window or window <= 0:
+        doubt_assumed_window(provider)
+        return
+    remember_stated_window(provider, window)
+    declared = positive_int(getattr(provider, "context_window", None))
+    if has_assumed_window(provider):
+        forget_assumed_window(provider)
+    elif declared is not None and declared <= window:
+        return
+    try:
+        provider.context_window = window
+    except Exception as exc:
+        # A provider that refuses the attribute keeps working as it did.
+        get_logger().debug(f"context window not adopted: {type(exc).__name__}: {exc}")
+        return
+    get_logger().info(
+        f"context window of {getattr(provider, 'model_name', 'the model')} learned from "
+        f"the provider's rejection: {window} tokens (declared: {declared or 'none'})"
+    )
 
 
 def window_is_lower_bound(provider: Any) -> bool:

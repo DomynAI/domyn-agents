@@ -8,7 +8,8 @@ from typing import Any
 from pydantic import BaseModel
 
 from domyn.agents.llm.base import LLMMessage
-from domyn.agents.planner_strategy.context_management.compaction.messages import _is_tool_result
+from domyn.agents.planner_strategy.context_management.compaction.messages import is_tool_result
+from domyn.agents.planner_strategy.context_management.compaction.strategies.splitter import Split
 
 _DROPPED_MARKER = "to save context"
 """Substring that identifies a placeholder this module wrote.
@@ -18,16 +19,6 @@ the placeholder with a placeholder *about the placeholder* — "1 lines", the fi
 name gone, the exit code gone — quietly destroying the very summary that made
 the drop tolerable.
 """
-
-
-def _already_dropped(message: LLMMessage) -> bool:
-    content = message.content
-    return isinstance(content, str) and content.startswith("[") and _DROPPED_MARKER in content
-
-
-# ---------------------------------------------------------------------------
-# The deterministic phase
-# ---------------------------------------------------------------------------
 
 _EXIT_CODE = re.compile(r"exit code:\s*(-?\d+)", re.IGNORECASE)
 
@@ -82,6 +73,36 @@ class ToolResultPruner(BaseModel):
             keep=lambda message: getattr(message, "source_event_id", None) not in event_ids,
         )
 
+    def prune_irrelevant(
+        self, messages: list[LLMMessage], state: dict[str, Any]
+    ) -> tuple[list[LLMMessage], int, list[str]]:
+        """Drop what a decision model judged no longer needed, before size is considered.
+
+        `decisions/context.py` leaves its verdict on `context.state`; this re-uses
+        `prune_recorded`, which already exists to re-apply a decision by event id.
+        An empty verdict — no model, nothing confident — returns the input and the
+        size rule does all the work, exactly as before.
+        """
+        from domyn.agents.decisions.context import irrelevant_ids
+
+        ids = irrelevant_ids(state)
+        if not ids:
+            return messages, 0, []
+        return self.prune_recorded(messages, ids)
+
+    def prune_split(
+        self, split: Split, over_chars: int, state: dict[str, Any]
+    ) -> tuple[list[LLMMessage], int, list[str]]:
+        """The first phase of a compaction, on the head and middle of ``split``: what a
+        decision model judged no longer needed (``prune_irrelevant``), then the results
+        over ``over_chars``. Returns the pruned head and middle followed by the tail, how
+        many results were pruned, and their event ids."""
+        earlier, by_relevance, relevance_ids = self.prune_irrelevant(
+            split.head + split.middle, state
+        )
+        head_and_middle, by_size, size_ids = self.prune_reporting(earlier, over_chars=over_chars)
+        return head_and_middle + split.tail, by_relevance + by_size, relevance_ids + size_ids
+
     def _apply(
         self, messages: list[LLMMessage], *, keep: Callable[[LLMMessage], bool]
     ) -> tuple[list[LLMMessage], int, list[str]]:
@@ -90,9 +111,9 @@ class ToolResultPruner(BaseModel):
         out: list[LLMMessage] = []
         for message in messages:
             if (
-                not _is_tool_result(message)
+                not is_tool_result(message)
                 or not isinstance(message.content, str)
-                or _already_dropped(message)
+                or self._already_dropped(message)
                 or keep(message)
             ):
                 out.append(message)
@@ -105,6 +126,11 @@ class ToolResultPruner(BaseModel):
             if source:
                 event_ids.append(source)
         return out, pruned, event_ids
+
+    @staticmethod
+    def _already_dropped(message: LLMMessage) -> bool:
+        content = message.content
+        return isinstance(content, str) and content.startswith("[") and _DROPPED_MARKER in content
 
     def _placeholder(self, message: LLMMessage) -> str:
         content = message.content if isinstance(message.content, str) else ""
@@ -119,21 +145,3 @@ class ToolResultPruner(BaseModel):
         recovery = f" Read it again with {message.read_back}" if message.read_back else ""
 
         return f"[{name} output dropped {_DROPPED_MARKER} — {lines} lines{outcome}.{recovery}]"
-
-
-def _prune_irrelevant_first(
-    pruner: ToolResultPruner, messages: list[LLMMessage], state: dict[str, Any]
-) -> tuple[list[LLMMessage], int, list[str]]:
-    """Drop what a decision model judged no longer needed, before size is considered.
-
-    `decisions/context.py` leaves its verdict on `context.state`; this re-uses
-    `prune_recorded`, which already exists to re-apply a decision by event id.
-    An empty verdict — no model, nothing confident — returns the input and the
-    size rule does all the work, exactly as before.
-    """
-    from domyn.agents.decisions.context import irrelevant_ids
-
-    ids = irrelevant_ids(state)
-    if not ids:
-        return messages, 0, []
-    return pruner.prune_recorded(messages, ids)
