@@ -23,15 +23,15 @@ An open-source harness for everyone, including the enterprise.
 
 Domyn Agents is a state of the art AI harness. It turns any AI model into a CLI assistant:
 
-* **Runs locally**: executes code, automates tasks, and handles multi-step workflows directly on your machine
-* **Built for real work**: excels at coding, research, automation, and complex multi-step tasks
-* **Model-agnostic**: works with Domyn models, open models, and hosted APIs
+* 🏠 **Runs locally**: executes code, automates tasks, and handles multi-step workflows directly on your machine
+* 🛠️ **Built for real work**: excels at coding, research, automation, and complex multi-step tasks
+* 🔄 **Model-agnostic**: works with Domyn models, open models, and hosted APIs
 
 Domyn Agents is enterprise-grade and secure by design:
 
-* **Granular control**: asks for approval before executing commands
-* **Isolated by default**: runs its commands in a container, away from your credentials and personal files
-* **Secure out of the box**: no extra configuration needed
+* 🛡️ **Granular control**: asks for approval before executing commands
+* 📦 **Isolated by default**: runs its commands in a container, away from your credentials and personal files
+* ✅ **Secure out of the box**: no extra configuration needed for production deployments
 
 <br>
 
