@@ -108,6 +108,26 @@ def _no_windows_console_needed() -> Generator[None, None, None]:
 
 
 @pytest.fixture(autouse=True)
+def _fresh_rich_styles() -> None:
+    """Every test renders its styles for its own console's colour system.
+
+    rich caches the `Style` a definition parses to (`Style.parse`) and stores
+    on it, the first time it is rendered, the escape for whatever colour system
+    that console had (`Style._ansi`), never computing it again. Without this,
+    `#1f6dff` printed once by a console that detected 16 colours (a Windows
+    runner) comes out as `94` from every later console of the worker, a
+    truecolor one included, and a test asserting the 24-bit escape fails or
+    passes depending on which tests ran before it on that worker.
+    """
+    from rich.style import Style
+
+    Style.parse.cache_clear()
+    Style.normalize.cache_clear()
+    Style._add.cache_clear()
+    Style.clear_meta_and_links.cache_clear()
+
+
+@pytest.fixture(autouse=True)
 def _approvals_off_the_real_home(
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
