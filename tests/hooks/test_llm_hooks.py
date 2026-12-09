@@ -23,6 +23,7 @@ from pydantic import Field
 
 from domyn.agents import Agent, BaseEvent, ExecutionEventType, Part, Runner
 from domyn.agents.core.exceptions import LLMRequestHookError
+from domyn.agents.core.visibility import VisibilityScope
 from domyn.agents.hooks import FunctionHook
 from domyn.agents.hooks.base import HookPhase, HookResult, HookType, InputFields
 from domyn.agents.integrations import domyn_platform_sdk
@@ -46,7 +47,7 @@ from domyn.agents.llm.base import (
 )
 from domyn.agents.loader import ConfigurationV1
 from domyn.agents.planner_strategy import ReactPlannerStrategy
-from domyn.agents.registry import get_hook_registry
+from domyn.agents.registry import get_hook_registry, get_llm_registry
 
 USER = [LLMMessage(role="user", content="hi")]
 
@@ -230,10 +231,48 @@ class TestApplyingThem:
             got.append(run_config)
             return request
 
-        provider = _vllm(hooks=[_hook(capture)])
+        provider = _vllm(hooks=[_hook(capture)], visibility=VisibilityScope.TRUSTED)
         await provider._apply_request_hooks(_request(), {"tenant": "acme"})
         await provider._apply_request_hooks(_request())
         assert got == [{"tenant": "acme"}, None]
+
+    @pytest.mark.asyncio
+    async def test_by_default_the_hook_gets_none_of_it(self) -> None:
+        got: list[Any] = []
+
+        def capture(request, run_config):
+            got.append(run_config)
+            return request
+
+        provider = _vllm(hooks=[_hook(capture)])
+        assert provider.visibility == VisibilityScope.ISOLATED
+        await provider._apply_request_hooks(_request(), {"user_id": "u", "token": "t"})
+        # Outside a turn there is no run_config at all: `None`, not `{}`.
+        await provider._apply_request_hooks(_request())
+        assert got == [{}, None]
+
+    @pytest.mark.parametrize(
+        "visibility,expected",
+        [
+            (VisibilityScope.ISOLATED, {}),
+            (VisibilityScope.SCOPED, {}),
+            (VisibilityScope.TRUSTED, {"tenant": "acme"}),
+            (VisibilityScope.GLOBAL, {"tenant": "acme"}),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_visibility_decides_what_the_hook_sees(
+        self, visibility: VisibilityScope, expected: dict[str, Any]
+    ) -> None:
+        got: list[Any] = []
+
+        def capture(request, run_config):
+            got.append(run_config)
+            return request
+
+        provider = _vllm(hooks=[_hook(capture)], visibility=visibility)
+        await provider._apply_request_hooks(_request(), {"tenant": "acme"})
+        assert got == [expected]
 
     @pytest.mark.asyncio
     async def test_a_hook_cannot_change_run_config(self) -> None:
@@ -248,9 +287,9 @@ class TestApplyingThem:
             return request
 
         run_config = {"tenant": "acme"}
-        await _vllm(hooks=[_hook(meddle), _hook(capture)])._apply_request_hooks(
-            _request(), run_config
-        )
+        await _vllm(
+            hooks=[_hook(meddle), _hook(capture)], visibility=VisibilityScope.TRUSTED
+        )._apply_request_hooks(_request(), run_config)
         assert run_config == {"tenant": "acme"}
         assert got == [{"tenant": "acme"}]
 
@@ -507,6 +546,31 @@ class TestTheLoader:
         with pytest.raises(ValueError, match="nope"):
             ConfigurationV1.from_dict(_config(["nope"]))
 
+    def test_visibility_is_read_from_a_provider_entry(self) -> None:
+        config = _config(["loader_llm_hook"])
+        config["llm_providers"][0]["visibility"] = "trusted"
+        result = ConfigurationV1.from_dict(config)
+        [provider] = [p for p in result.llm_providers if p.name == "p"]
+        assert provider.visibility == VisibilityScope.TRUSTED
+
+    def test_visibility_is_read_from_a_reference_entry(self) -> None:
+        registry = get_llm_registry()
+        registry.register_llm_provider("base_for_reference", _vllm())
+        try:
+            config = _config([])
+            config["llm_providers"] = [
+                {
+                    "name": "p",
+                    "reference": "base_for_reference",
+                    "config_params": {"visibility": "trusted"},
+                }
+            ]
+            result = ConfigurationV1.from_dict(config)
+        finally:
+            registry._providers.pop("base_for_reference", None)
+        [provider] = [p for p in result.llm_providers if p.name == "p"]
+        assert provider.visibility is VisibilityScope.TRUSTED
+
     def test_a_hook_of_another_phase_is_refused(self) -> None:
         hooks = [
             {
@@ -583,6 +647,18 @@ class TestTheFactory:
         config["config_params"] = {"hooks": [_INLINE_HOOK]}
         provider = LLMProviderFactory.from_config(config)
         assert [h.name for h in provider.hooks] == ["loader_llm_hook"]
+
+    def test_visibility_is_read_from_the_config(self) -> None:
+        provider = LLMProviderFactory.from_config(_provider_config([], visibility="trusted"))
+        assert provider.visibility == VisibilityScope.TRUSTED
+        provider = LLMProviderFactory.from_config(
+            {**_provider_config([]), "config_params": {"visibility": "global"}}
+        )
+        assert provider.visibility == VisibilityScope.GLOBAL
+
+    def test_an_unknown_visibility_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="visibility"):
+            LLMProviderFactory.from_config(_provider_config([], visibility="public"))
 
     def test_an_agent_built_from_a_dict_gets_its_provider_hooks(self) -> None:
         agent = Agent.from_config(
@@ -691,6 +767,7 @@ class TestThePlanners:
             hooks=[_hook(capture)],
             answer=_REACT_ANSWER if planner == "react" else "hello",
             run_configs_seen=[],
+            visibility=VisibilityScope.TRUSTED,
         )
         agent = Agent(
             name="A",
@@ -702,6 +779,21 @@ class TestThePlanners:
         )
         await _turn(agent, f"c-{planner}-{stream}", run_config={"tenant": "acme"})
         assert seen and all(config == {"tenant": "acme"} for config in seen)
+
+    @pytest.mark.asyncio
+    async def test_by_default_the_turns_hook_gets_none_of_it(self) -> None:
+        seen: list[Any] = []
+
+        def capture(request, run_config):
+            seen.append(run_config)
+            return request
+
+        model = _Model(hooks=[_hook(capture)], run_configs_seen=[])
+        agent = Agent(name="A", description="d", instruction="i", llm_provider=model)
+        await _turn(agent, "c-isolated", run_config={"user_id": "u", "token": "t"})
+        assert seen and all(config == {} for config in seen)
+        # The provider itself still gets the whole of it: only its hooks are gated.
+        assert all(config == {"user_id": "u", "token": "t"} for config in model.run_configs_seen)
 
     @pytest.mark.parametrize("stream", [False, True])
     @pytest.mark.parametrize("planner", ["tool_use_thought", "react"])

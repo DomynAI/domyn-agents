@@ -99,6 +99,7 @@ A `PRE_LLM_CALL` hook runs inside an LLM provider, right before it sends a reque
 `request` is an `LLMRequest`: `headers` and `payload` are what an updater may change; `provider_type`, `provider_name`, `model_name`, `url` and `stream` say which request it is, and cannot be changed. The payload is in the provider's own format: the Responses API for `openai`, the Messages API for `anthropic`, chat completions for the others. An updater returns the request, or `{"new_llm_request": ...}`, and only the `headers` and `payload` it gives are used:
 
 ```python
+from domyn.agents.core.visibility import VisibilityScope
 from domyn.agents.llm import VLLMProvider
 
 
@@ -110,13 +111,16 @@ def tenant_header(request, run_config):
 
 
 provider = VLLMProvider(
-    model_name="m", url="https://gw.example.com/v1/chat/completions", hooks=[tenant_header]
+    model_name="m",
+    url="https://gw.example.com/v1/chat/completions",
+    hooks=[tenant_header],
+    visibility=VisibilityScope.TRUSTED,  # or the hook gets an empty run_config
 )
 ```
 
 A provider built from a dict (`LLMProviderFactory.from_config`, or the `llm_provider` of an agent built with `Agent.from_config`) builds its hooks itself: each entry is a hook, a hook's definition (`path`, `url` or `reference`, which must say `trigger: pre_llm_call`), or the name of a hook in the hook registry.
 
-`run_config` is the `run_config` the turn was started with (`Runner.run(..., run_config=...)`), as the calling agent sees it, for the requests the agent makes in its turn and the memory it writes after it; for the other requests (compaction summary, skill search, image reading) it is `None`, so a hook should not assume it. Each hook gets its own copy: changing it changes nothing for the next hook or the turn. A provider of your own gets `run_config` only when its `generate` and `generate_streaming` declare it, as a keyword-only parameter (`*, run_config: dict | None = None`), to hand to `_apply_request_hooks`; one written as `generate(self, messages, **kwargs)` is called as before, without it, and its hooks see `None`.
+`run_config` is the `run_config` the turn was started with (`Runner.run(..., run_config=...)`), for the requests the agent makes in its turn and the memory it writes after it; for the other requests (compaction summary, skill search, image reading) it is `None`, so a hook should not assume it. It carries personal data and credentials, so a hook gets it only when its provider's `visibility` grants it, as for MCP tools and delegate agents: `trusted` or `global` give the whole of it, `isolated` (the default) and `scoped` give `{}`. Each hook gets its own copy: changing it changes nothing for the next hook or the turn. A provider of your own gets `run_config` only when its `generate` and `generate_streaming` declare it, as a keyword-only parameter (`*, run_config: dict | None = None`), to hand to `_apply_request_hooks`; one written as `generate(self, messages, **kwargs)` is called as before, without it, and its hooks see `None`.
 
 A hook that fails with `break_on_error=True`, the default, stops the request: the provider raises `LLMRequestHookError` and nothing is sent, which ends the turn with an error. With `break_on_error=False` the request is sent as it was. These hooks run outside the event stream, so they produce no `hook_*` events and cannot show content; a failure is logged.
 
@@ -213,6 +217,7 @@ llm_providers:
     model_name: m
     url: https://gw.example.com/v1/chat/completions
     hooks: [tenant_header]
+    visibility: trusted        # the hook reads run_config
 
 tools:
   - name: get_weather
@@ -266,7 +271,7 @@ The endpoint answers with status 200 and a JSON object, read as a function's ret
 | `timeout` | `300.0` | Seconds to wait for the answer. |
 | `input_fields` | none | The fields to send, from the table above. |
 
-`tool_args` includes the `state` and `run_config` the tool receives, so an endpoint that gets them sees the data they carry. Likewise, a `pre_llm_call` endpoint sent `llm_request` receives the whole request: the conversation sent to the model, and the headers with the provider's credentials; sent `run_config`, the data it carries.
+`tool_args` includes the `state` and `run_config` the tool receives, so an endpoint that gets them sees the data they carry. Likewise, a `pre_llm_call` endpoint sent `llm_request` receives the whole request: the conversation sent to the model, and the headers with the provider's credentials; sent `run_config`, the data it carries, which is why a provider has to declare `visibility: trusted` (or `global`) for its hooks to get any.
 
 ## Events
 

@@ -21,6 +21,7 @@ from pydantic import (
 
 from domyn.agents.core import TOKEN_USAGE_METADATA_KEY
 from domyn.agents.core.exceptions import LLMRequestHookError
+from domyn.agents.core.visibility import VisibilityScope
 
 # `llm` may import `hooks`, never the reverse: `hooks` imports nothing of `llm`,
 # while the `llm` package reaches `hooks` anyway (`anthropic` → `tools.base`).
@@ -691,6 +692,15 @@ class BaseLLMProvider(BaseModel, ABC):
         ),
     )
 
+    visibility: VisibilityScope = Field(
+        default=VisibilityScope.ISOLATED,
+        description=(
+            "How much of the turn's `run_config` (PII, credentials) this provider's "
+            "`pre_llm_call` hooks see: `isolated` and `scoped` none (`{}`), `trusted` and "
+            "`global` all of it. The default is `isolated`, as for MCP tools and delegates."
+        ),
+    )
+
     @field_validator("hooks")
     @classmethod
     def _only_llm_call_hooks(cls, hooks: list[FunctionHook]) -> list[FunctionHook]:
@@ -719,9 +729,12 @@ class BaseLLMProvider(BaseModel, ABC):
         logger = get_logger()
 
         def config() -> dict[str, Any] | None:
-            # A copy per hook: one hook cannot change what the next one, or the
-            # rest of the turn, reads.
-            return dict(run_config) if run_config is not None else None
+            # What `visibility` grants: `{}` unless trusted. `None` outside a turn,
+            # so a hook can tell "no turn" from "not granted". A fresh copy per hook:
+            # one hook cannot change what the next one, or the rest of the turn, reads.
+            if run_config is None:
+                return None
+            return self.visibility.filter_run_config(run_config)
 
         def failed(result: HookResult) -> None:
             error = result.error

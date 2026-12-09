@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 from domyn.agents.agents import Agent, AgentFactory, DelegateAgent
+from domyn.agents.core.visibility import VisibilityScope
 from domyn.agents.hooks import FunctionHook, HookFactory, HookPhase
 from domyn.agents.llm import BaseLLMProvider
 from domyn.agents.loader import load_from_file
@@ -709,6 +710,9 @@ class ConfigurationV1(BaseModel):
 
                 # Apply all config_params overrides (generalized for any field)
                 for field, value in config_params.items():
+                    if field == "visibility":
+                        # Set with setattr, which pydantic does not validate here.
+                        value = VisibilityScope(value)
                     # Deep merge for dict fields, direct set for others
                     if isinstance(value, dict) and hasattr(llm_provider, field):
                         current_value = getattr(llm_provider, field)
