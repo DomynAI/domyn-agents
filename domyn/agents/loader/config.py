@@ -27,6 +27,7 @@ from domyn.agents.registry import (
 )
 from domyn.agents.resources import Resource, ResourceError
 from domyn.agents.resources.config import (
+    ParsedResources,
     check_agent_names,
     check_bundle_resource,
     effective_resources,
@@ -665,7 +666,10 @@ class ConfigurationV1(BaseModel):
 
         # RESOURCES — first, so every reference below can be checked against them.
         # Declared only: nothing is read or created here.
-        declared_resources = parse_resources(config_dict.get("resources") or [])
+        # A resource of an unknown type is skipped, with whatever names it, each
+        # with a warning (`parse_resources`, and the per-agent binding below).
+        parsed_resources = parse_resources(config_dict.get("resources") or [])
+        declared_resources = parsed_resources.declared
         check_agent_names(
             declared_resources,
             (
@@ -1095,6 +1099,16 @@ class ConfigurationV1(BaseModel):
                     bundle_name = use.bundle
                     if bundle_name not in tool_bundles:
                         raise ValueError(f"Tool bundle '{bundle_name}' not found in configuration")
+                    if use.workspace in parsed_resources.skipped:
+                        get_logger().warning(
+                            f"Agent {agent_name!r}: tool bundle {bundle_name!r} "
+                            f"({', '.join(tool_bundles[bundle_name].bundles)}) is NOT "
+                            f"mounted: its workspace, resource "
+                            f"{parsed_resources.describe_skipped([use.workspace])}, has a "
+                            "type this version does not know. The agent runs without "
+                            "those tools."
+                        )
+                        continue
                     (workspace,) = resolve_ids(
                         [use.workspace],
                         declared_resources,
@@ -1119,13 +1133,21 @@ class ConfigurationV1(BaseModel):
 
             # skills and instructions read from resources: bound here, by id
             for key in ("skills", "standing_instructions"):
-                referenced.extend(_bind_resource_source(agent_config, key, declared_resources))
+                referenced.extend(_bind_resource_source(agent_config, key, parsed_resources))
 
             listed = agent_config.get("resources") or []
             if not isinstance(listed, list):
                 raise ResourceError(
                     f"Agent {agent_name!r}: 'resources' must be a list of resource ids"
                 )
+            unknown = parsed_resources.skipped_ids(listed)
+            if unknown:
+                get_logger().warning(
+                    f"Agent {agent_name!r}: resource "
+                    f"{parsed_resources.describe_skipped(unknown)} left out of its "
+                    "'resources': the type is unknown to this version."
+                )
+                listed = [one for one in listed if one not in parsed_resources.skipped]
             agent_config["resources"] = effective_resources(
                 resolve_ids(listed, declared_resources, f"Agent {agent_name!r}"), referenced
             )
@@ -1248,12 +1270,15 @@ class ConfigurationV1(BaseModel):
 
 
 def _bind_resource_source(
-    agent_config: dict[str, Any], key: str, declared: dict[str, Resource]
+    agent_config: dict[str, Any], key: str, parsed: ParsedResources
 ) -> list[Resource]:
     """Bind a ``type: resource`` skills or instructions source to what it names.
 
     Replaces the source mapping under ``agent_config[key]`` with the built, bound
     source and returns the resources it reads. Any other source is left as it is.
+    An entry naming a resource skipped for its unknown type is dropped, with a
+    warning; a source left with no entry is removed, and the agent has no skills
+    (or standing instructions) from it.
     """
     from domyn.agents.instructions.sources import ResourceInstructionsSource
     from domyn.agents.skills.sources import ResourceSkillSource
@@ -1282,6 +1307,25 @@ def _bind_resource_source(
         built = source
     else:
         return []
+    unknown = parsed.skipped_ids(built.ids)
+    if unknown:
+        what = "skills" if key == "skills" else "standing instructions"
+        kept = [ref for ref in built.resource if ref.id not in parsed.skipped]
+        name = agent_config.get("name")
+        if not kept:
+            get_logger().warning(
+                f"Agent {name!r}: no {what} are loaded: its {what} source reads only "
+                f"resource {parsed.describe_skipped(unknown)}, of a type this version "
+                "does not know."
+            )
+            agent_config.pop(key, None)
+            return []
+        get_logger().warning(
+            f"Agent {name!r}: {what} are not read from resource "
+            f"{parsed.describe_skipped(unknown)}: the type is unknown to this version."
+        )
+        built = built.model_copy(update={"resource": kept})
+    declared = parsed.declared
     resolve_ids(built.ids, declared, f"Agent {agent_config.get('name')!r}, {key} source")
     built.bind(declared)
     agent_config[key] = {**runtime, "source": built}

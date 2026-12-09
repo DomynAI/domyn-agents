@@ -13,6 +13,13 @@ the one warning):
    ``{use: <bundle>, workspace: <id>}``, a ``type: resource`` source says
    ``resource:``.
 
+A resource whose ``type`` no class registers (a configuration written for a newer
+version, a type whose module is not imported) is not an error: it is skipped with a
+warning, and so is everything that names it — a tool bundle bound to it is not
+mounted, a source's entry naming it is not read (a source left with none is
+removed), an agent's ``resources:`` list leaves it out — each with a warning of its
+own saying what the agent runs without.
+
 Nothing is read or created: a resource does something only when a consumer uses it.
 """
 
@@ -22,27 +29,69 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from pydantic import BaseModel, Field
+
 from domyn.agents.logger import get_logger
-from domyn.agents.resources.base import Resource, ResourceError, resolve_resource
+from domyn.agents.resources.base import (
+    Resource,
+    ResourceError,
+    UnknownResourceTypeError,
+    resolve_resource,
+)
 
 EXECUTION_BUNDLES: frozenset[str] = frozenset({"shell", "browser"})
 """Bundles that run a process in their workspace, and so need a local folder."""
 
 
-def parse_resources(entries: Iterable[Any]) -> dict[str, Resource]:
-    """The ``resources:`` list by id, each one checked (rules 1 and 4)."""
-    declared: dict[str, Resource] = {}
+class ParsedResources(BaseModel):
+    """A configuration's ``resources:``: those it can use, by id, and those skipped
+    for a ``type`` no class registers, by id with that type."""
+
+    declared: dict[str, Resource] = Field(default_factory=dict)
+    skipped: dict[str, str] = Field(default_factory=dict)
+
+    def skipped_ids(self, ids: Iterable[str]) -> list[str]:
+        """Those of ``ids`` that name a skipped resource, in order."""
+        return [one for one in ids if one in self.skipped]
+
+    def describe_skipped(self, ids: Iterable[str]) -> str:
+        """``'x' (type 'nfs')``, joined: what a warning names."""
+        return ", ".join(f"{one!r} (type '{self.skipped[one]}')" for one in ids)
+
+
+def parse_resources(entries: Iterable[Any]) -> ParsedResources:
+    """The ``resources:`` list by id, each one checked (rules 1 and 4); one of an
+    unknown type is skipped with a warning."""
+    parsed = ParsedResources()
     for index, entry in enumerate(entries or []):
-        resource = resolve_resource(entry)
-        if resource.id in declared:
-            raise ResourceError(
-                f"Resource id {resource.id!r} is declared twice under 'resources' "
-                f"(entry #{index + 1}): ids must be unique"
+        try:
+            resource = resolve_resource(entry)
+        except UnknownResourceTypeError as unknown:
+            resource_id = unknown.resource_id
+            if not isinstance(resource_id, str) or not resource_id:
+                raise
+            _refuse_duplicate(resource_id, parsed, index)
+            parsed.skipped[resource_id] = unknown.resource_type
+            get_logger().warning(
+                f"{unknown}: skipped. Whatever names it is skipped too (a tool bundle "
+                "bound to it is not mounted, skills and instructions are not read from "
+                "it). It may be a type of a newer version, or one whose module is not "
+                "imported."
             )
+            continue
+        _refuse_duplicate(resource.id, parsed, index)
         for warning in resource.check():
             get_logger().warning(warning)
-        declared[resource.id] = resource
-    return declared
+        parsed.declared[resource.id] = resource
+    return parsed
+
+
+def _refuse_duplicate(resource_id: str, parsed: ParsedResources, index: int) -> None:
+    if resource_id in parsed.declared or resource_id in parsed.skipped:
+        raise ResourceError(
+            f"Resource id {resource_id!r} is declared twice under 'resources' "
+            f"(entry #{index + 1}): ids must be unique"
+        )
 
 
 def check_agent_names(declared: Mapping[str, Resource], agent_names: Iterable[str]) -> None:

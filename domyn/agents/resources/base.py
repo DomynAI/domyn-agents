@@ -40,6 +40,24 @@ class ResourceError(ValueError):
     """
 
 
+class UnknownResourceTypeError(ResourceError):
+    """A resource's ``type`` names no registered class: a configuration written for a
+    newer version, or a type whose module this process has not imported.
+
+    Apart from the other errors because the loader skips such a resource, with a
+    warning, rather than refusing the configuration.
+    """
+
+    def __init__(self, resource_id: Any, resource_type: str, known: list[str]) -> None:
+        self.resource_id = resource_id
+        self.resource_type = resource_type
+        self.known = known
+        super().__init__(
+            f"Resource {resource_id!r}: unknown type '{resource_type}' "
+            f"(known: {', '.join(known) or 'none registered'})"
+        )
+
+
 @dataclass(frozen=True)
 class ResourceEntry:
     """One file or folder of a resource, as its file-store view lists it."""
@@ -180,6 +198,5 @@ def resolve_resource(value: Any) -> Resource:
         raise ResourceError(f"Resource {value.get('id')!r} has no 'type'")
     subclass = Resource._registry.get(tag)
     if subclass is None:
-        known = ", ".join(sorted(Resource._registry)) or "none registered"
-        raise ResourceError(f"Resource {value.get('id')!r}: unknown type '{tag}' (known: {known})")
+        raise UnknownResourceTypeError(value.get("id"), str(tag), sorted(Resource._registry))
     return subclass.model_validate(value)

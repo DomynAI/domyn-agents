@@ -277,3 +277,103 @@ class TestMissingFolders:
         absolute = LocalDirResource(id="b", paths=[str(tmp_path / "missing")])
         assert relative.check() == []
         assert absolute.check() == [f"resource 'b': {tmp_path / 'missing'} does not exist"]
+
+
+class TestAnUnknownType:
+    """A resource whose `type` no class registers is skipped with whatever names it,
+    each with a warning, rather than refusing the configuration."""
+
+    def _with_unknown(self, tmp_path: Path, *agents: dict[str, Any]) -> dict[str, Any]:
+        raw = _config(tmp_path, *agents)
+        raw["resources"].append({"id": "future", "type": "nfs", "server": "x"})
+        return raw
+
+    def test_the_declaration_is_skipped(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        config = ConfigurationV1.from_dict(self._with_unknown(tmp_path, _agent("Main")))
+        assert [r.id for r in config.resources] == ["project", "sub_files"]
+        assert "Resource 'future': unknown type 'nfs'" in caplog.text
+        assert "skipped" in caplog.text
+
+    def test_a_bundle_bound_to_it_is_not_mounted(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        raw = self._with_unknown(
+            tmp_path,
+            _agent(
+                "Main",
+                tool_bundles=[
+                    {"use": "cli_tools", "workspace": "future"},
+                    {"use": "other", "workspace": "project"},
+                ],
+            ),
+        )
+        raw["tool_bundles"].append({"name": "other", "bundles": ["files"]})
+        config = ConfigurationV1.from_dict(raw)
+        main = _agents(config)["Main"]
+        assert len(main.builtin_tools) == 1
+        workspace = main.builtin_tools[0].workspace
+        assert workspace is not None and workspace.root == (tmp_path / "work").resolve()
+        assert [r.id for r in main.resources] == ["project"]
+        assert "tool bundle 'cli_tools' (files, shell) is NOT mounted" in caplog.text
+        assert "'future' (type 'nfs')" in caplog.text
+        assert "runs without those tools" in caplog.text
+
+    def test_a_source_entry_naming_it_is_not_read(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        config = ConfigurationV1.from_dict(
+            self._with_unknown(
+                tmp_path,
+                _agent(
+                    "Main",
+                    skills={"source": {"type": "resource", "resource": ["future", "project"]}},
+                    standing_instructions={
+                        "source": {
+                            "type": "resource",
+                            "resource": [{"id": "future", "walk": True}, "sub_files"],
+                        }
+                    },
+                ),
+            )
+        )
+        main = _agents(config)["Main"]
+        assert [r.id for r in main.skills.source.bound] == ["project"]  # type: ignore[union-attr,attr-defined]
+        instructions = main.standing_instructions.source  # type: ignore[union-attr]
+        assert [r.id for r in instructions.bound] == ["sub_files"]  # type: ignore[attr-defined]
+        assert "skills are not read from resource 'future' (type 'nfs')" in caplog.text
+        assert "standing instructions are not read from resource 'future'" in caplog.text
+
+    def test_a_source_reading_only_it_is_removed(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        config = ConfigurationV1.from_dict(
+            self._with_unknown(
+                tmp_path,
+                _agent("Main", skills={"source": {"type": "resource", "resource": "future"}}),
+            )
+        )
+        assert _agents(config)["Main"].skills is None
+        assert "no skills are loaded" in caplog.text
+
+    def test_an_agents_list_leaves_it_out(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        config = ConfigurationV1.from_dict(
+            self._with_unknown(tmp_path, _agent("Main", resources=["future", "sub_files"]))
+        )
+        assert [r.id for r in _agents(config)["Main"].resources] == ["sub_files"]
+        assert "left out of its 'resources'" in caplog.text
+
+    def test_an_undeclared_id_is_still_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(ResourceError, match="no 'resources:' entry declares"):
+            ConfigurationV1.from_dict(
+                self._with_unknown(tmp_path, _agent("Main", resources=["nowhere"]))
+            )
+
+    def test_its_id_is_still_unique(self, tmp_path: Path) -> None:
+        raw = self._with_unknown(tmp_path, _agent("Main"))
+        raw["resources"].append({"id": "future", "type": "local_dir", "paths": ["."]})
+        with pytest.raises(ResourceError, match="declared twice"):
+            ConfigurationV1.from_dict(raw)
