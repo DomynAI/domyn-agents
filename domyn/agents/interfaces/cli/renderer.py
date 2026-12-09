@@ -72,7 +72,7 @@ from domyn.agents.core import (
 from domyn.agents.interfaces.cli.calls import as_written, summary
 from domyn.agents.interfaces.cli.markdown import MarkdownStream, render_markdown
 from domyn.agents.memory.managers.base import MemoryAsset
-from domyn.agents.planner_strategy.context_management.compaction import (
+from domyn.agents.planner_strategy.context_management.compaction.exclusion import (
     CONVERSATION_TOO_LONG,
     REQUEST_TOO_LONG,
 )

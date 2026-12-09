@@ -102,12 +102,10 @@ from domyn.agents.interfaces.cli.voice import (
 from domyn.agents.llm.base import TokenUsage
 from domyn.agents.loader import load_application_from_file
 from domyn.agents.logger import get_logger
-from domyn.agents.planner_strategy.context_management.budget import (
+from domyn.agents.planner_strategy.context_management.compaction.exclusion import REQUEST_TOO_LONG
+from domyn.agents.planner_strategy.context_management.compaction.usage import (
     CONTEXT_USAGE_METADATA_KEY,
     ContextUsage,
-)
-from domyn.agents.planner_strategy.context_management.compaction import (
-    REQUEST_TOO_LONG,
 )
 from domyn.agents.runner import PushResult, Runner
 from domyn.agents.skills import LocalDirSkillSource, SkillNotFoundError, SkillsRuntime

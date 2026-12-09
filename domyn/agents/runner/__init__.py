@@ -77,9 +77,11 @@ from domyn.agents.llm.base import BaseLLMProvider, LLMResponse, filter_run_confi
 from domyn.agents.llm.context_window import resolve_context_window
 from domyn.agents.llm.delegate import DelegateLLMProvider
 from domyn.agents.logger import get_logger
-from domyn.agents.planner_strategy.context_management.agentic import context_compaction_for
 from domyn.agents.planner_strategy.context_management.base import ContextManager
-from domyn.agents.planner_strategy.context_management.compaction import (
+from domyn.agents.planner_strategy.context_management.compaction.agentic import (
+    context_compaction_for,
+)
+from domyn.agents.planner_strategy.context_management.compaction.state import (
     compaction_key,
     forget_copy,
 )

@@ -342,7 +342,7 @@ METADATA_STEERING = "steering"
 TOKEN_USAGE_METADATA_KEY = "token_usage"
 # Set on LLM_END by the tool-use planners when the server cut an answer at a window the
 # provider does not report: that window, as prompt plus answer
-# (``window_from_cut_answer``, ``context_management/compaction.py``).
+# (``window_from_cut_answer``, ``context_management/compaction/window.py``).
 ANSWER_CUT_METADATA_KEY = "answer_cut_at_window"
 # Generic agent-side failure surfaced through ERROR_OCCURRED events.
 AGENT_ERROR_CODE = "AGENT_ERROR"

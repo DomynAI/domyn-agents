@@ -17,7 +17,7 @@ from domyn.agents.core import (
     ToolAction,
 )
 from domyn.agents.planner_strategy import ToolUseContextManager
-from domyn.agents.planner_strategy.context_management.compaction import ToolResultPruner
+from domyn.agents.planner_strategy.context_management.compaction.pruning import ToolResultPruner
 from domyn.agents.tools import FunctionTool
 from domyn.agents.tools.read_tool_result import READ_TOOL_RESULT, ToolResults, read_tool_result
 

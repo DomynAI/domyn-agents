@@ -171,9 +171,11 @@ class TestCompactionUsesIt:
         and size rule would have kept, goes because the task moved on."""
         from domyn.agents.llm import LLMMessage
         from domyn.agents.planner_strategy import HeuristicEstimator
-        from domyn.agents.planner_strategy.context_management.compaction import (
-            Budget,
+        from domyn.agents.planner_strategy.context_management.compaction.plan import Budget
+        from domyn.agents.planner_strategy.context_management.compaction.policy import (
             CompactionPolicy,
+        )
+        from domyn.agents.planner_strategy.context_management.compaction.strategies import (
             PruneOnlyCompaction,
         )
 
@@ -210,9 +212,11 @@ class TestCompactionUsesIt:
     async def test_with_nothing_marked_it_behaves_exactly_as_before(self):
         from domyn.agents.llm import LLMMessage
         from domyn.agents.planner_strategy import HeuristicEstimator
-        from domyn.agents.planner_strategy.context_management.compaction import (
-            Budget,
+        from domyn.agents.planner_strategy.context_management.compaction.plan import Budget
+        from domyn.agents.planner_strategy.context_management.compaction.policy import (
             CompactionPolicy,
+        )
+        from domyn.agents.planner_strategy.context_management.compaction.strategies import (
             PruneOnlyCompaction,
         )
 

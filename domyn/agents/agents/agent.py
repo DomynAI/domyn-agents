@@ -588,8 +588,8 @@ class Agent(BaseAgent):
             return READ_TOOL_RESULT
         if matching_tool is None:
             # Offered by the planner's compaction strategy, never listed in
-            # `tools`: see `context_management.agentic`.
-            from domyn.agents.planner_strategy.context_management.agentic import (
+            # `tools`: see `context_management.compaction.agentic`.
+            from domyn.agents.planner_strategy.context_management.compaction.agentic import (
                 offered_compaction_tools,
             )
 

@@ -22,8 +22,10 @@ from domyn.agents.core.utils import parts_to_text
 from domyn.agents.decisions.tools import hidden_for
 from domyn.agents.llm import LLMMessage, LLMToolCall, ToolCallFunction
 from domyn.agents.logger import get_logger
-from domyn.agents.planner_strategy.context_management.agentic import offered_compaction_tools
 from domyn.agents.planner_strategy.context_management.base import ContextManager
+from domyn.agents.planner_strategy.context_management.compaction.agentic import (
+    offered_compaction_tools,
+)
 from domyn.agents.planner_strategy.utils import (
     EVENT_ID_HEADER_FMT,
     FORWARD_VERBATIM_DESCRIPTION,

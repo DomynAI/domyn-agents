@@ -44,3 +44,15 @@ def test_register_transport_resolves_on_first_use() -> None:
         "print(register_transport is defined)"
     )
     assert out == "True"
+
+
+def test_every_lazy_name_of_the_planner_package_resolves() -> None:
+    """The planner package names its lazy exports by module path, in strings no type
+    checker reads: a module moved or renamed leaves a name that fails on first use."""
+    out = _run(
+        "import domyn.agents.planner_strategy as package\n"
+        "for name in package._LAZY_EXPORTS:\n"
+        "    getattr(package, name)\n"
+        "print(len(package._LAZY_EXPORTS))"
+    )
+    assert int(out) > 0
