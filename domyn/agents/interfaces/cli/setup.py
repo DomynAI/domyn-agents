@@ -690,9 +690,19 @@ _PROVIDER_BLURB = {
 }
 
 
+_DOMYN_UNAVAILABLE = (
+    "Domyn platform SDK not detected (needs Domyn platform access, reach out to Domyn)"
+)
+
+
 def _choose_provider(console: Console, theme: Theme, current: str) -> str:
     """Pick a provider, with arrow keys on a real terminal and numbers otherwise."""
     options = list(PROVIDER_HINTS)
+    disabled: dict[str, str] = {}
+    if not sdk_installed():
+        # Found out here, not after the key was typed: without the SDK nothing of
+        # this provider works, and the user has no way to know until it fails.
+        disabled["domyn"] = _DOMYN_UNAVAILABLE
     chosen = _select(
         console,
         theme,
@@ -700,6 +710,7 @@ def _choose_provider(console: Console, theme: Theme, current: str) -> str:
         options,
         current=current,
         descriptions=_PROVIDER_BLURB,
+        disabled=disabled,
     )
     if chosen is None:
         raise KeyboardInterrupt

@@ -41,6 +41,7 @@ CHOICE_STYLES: dict[str, str] = {
     "choice-selected": "reverse bold cyan",
     "choice-option": "",
     "choice-hint": "italic",
+    "choice-disabled": "ansibrightblack italic",
 }
 
 
@@ -114,6 +115,7 @@ def choice_rows(
     keys: list[str],
     *,
     descriptions: dict[str, str] | None = None,
+    disabled: dict[str, str] | None = None,
     screen: tuple[int, int] | None = None,
 ) -> list[tuple[str, str]]:
     """A pick-one question as prompt_toolkit fragments, ending in a newline.
@@ -132,7 +134,8 @@ def choice_rows(
     # declares it can render it.
     unicode = theme.capabilities.unicode
     pointer_glyph = "\u276f" if unicode else ">"
-    descriptions = descriptions or {}
+    disabled = disabled or {}
+    descriptions = {**(descriptions or {}), **disabled}
     separator, move = (" \u00b7 ", "\u2191\u2193 move") if unicode else (" - ", "up/down move")
     hint = f"  {separator.join([move, *keys])}"
     texts = [
@@ -149,9 +152,16 @@ def choice_rows(
         selected = position == index
         pointer = f"{pointer_glyph} " if selected else "  "
         style = "class:choice-selected" if selected else "class:choice-option"
+        if option in disabled:
+            style = "class:choice-disabled"
         rows.append((style, f"  {pointer}{position + 1}. {option}"))
         if option in descriptions:
-            rows.append(("class:choice-hint", f"  {descriptions[option]}"))
+            rows.append(
+                (
+                    "class:choice-disabled" if option in disabled else "class:choice-hint",
+                    f"  {descriptions[option]}",
+                )
+            )
         rows.append(("", "\n"))
     rows.append(("class:choice-hint", f"{hint}\n"))
     return rows
@@ -184,8 +194,13 @@ def select(
     aliases: dict[str, str] | None = None,
     max_tries: int | None = None,
     erase_on_cancel: bool = False,
+    disabled: dict[str, str] | None = None,
 ) -> str | None:
     """Ask the user to pick one option.
+
+    ``disabled`` maps options that are listed but cannot be chosen to the reason,
+    shown greyed in place of the description; the cursor skips them. With every
+    option disabled there is nothing to pick and the result is ``None``.
 
     Returns the chosen value, or ``None`` if the user aborted. Inside
     :func:`~domyn.agents.interfaces.cli.prompt.back_key`, Ctrl-B raises ``GoBack``.
@@ -200,17 +215,31 @@ def select(
     if not options:
         return None
 
-    start = options.index(current) if current in options else 0
+    disabled = disabled or {}
+    usable = [i for i, option in enumerate(options) if option not in disabled]
+    if not usable:
+        return None
+    start = options.index(current) if current in options else usable[0]
+    if start not in usable:
+        start = usable[0]
 
     if _interactive(theme):
         chosen = _select_with_arrows(
-            theme, label, options, start, descriptions or {}, erase_on_cancel
+            theme, label, options, start, descriptions or {}, erase_on_cancel, disabled
         )
         if chosen is not None and back_key_on():
             _echo(console, theme, label, chosen)
         return chosen
     return _select_with_numbers(
-        console, theme, label, options, start, descriptions or {}, aliases or {}, max_tries
+        console,
+        theme,
+        label,
+        options,
+        start,
+        descriptions or {},
+        aliases or {},
+        max_tries,
+        disabled,
     )
 
 
@@ -233,10 +262,18 @@ def _select_with_numbers(
     descriptions: dict[str, str],
     aliases: dict[str, str],
     max_tries: int | None,
+    disabled: dict[str, str],
 ) -> str | None:
     console.print(f"  {label}:", style=theme.style("accent"), highlight=False)
     for index, option in enumerate(options):
         marker = "*" if index == start else " "
+        if option in disabled:
+            console.print(
+                f"   {marker} {index + 1}) {option}  — {disabled[option]}",
+                style="dim italic",
+                highlight=False,
+            )
+            continue
         hint = f"  — {descriptions[option]}" if option in descriptions else ""
         console.print(
             f"   {marker} {index + 1}) {option}{hint}", style=theme.style("meta"), highlight=False
@@ -253,12 +290,24 @@ def _select_with_numbers(
             return None
         if not raw:
             return default
-        if raw in options:
-            return raw
-        if raw.lower() in aliases:
-            return aliases[raw.lower()]
-        if raw.isdigit() and 1 <= int(raw) <= len(options):
-            return options[int(raw) - 1]
+        picked = (
+            raw
+            if raw in options
+            else aliases.get(raw.lower())
+            if raw.lower() in aliases
+            else options[int(raw) - 1]
+            if raw.isdigit() and 1 <= int(raw) <= len(options)
+            else None
+        )
+        if picked is not None and picked in disabled:
+            console.print(
+                f"  {picked} is not available: {disabled[picked]}",
+                style=theme.style("warning"),
+                highlight=False,
+            )
+            continue
+        if picked is not None:
+            return picked
         console.print(
             f"  pick 1-{len(options)} or a name", style=theme.style("warning"), highlight=False
         )
@@ -272,6 +321,7 @@ def _select_with_arrows(
     start: int,
     descriptions: dict[str, str],
     erase_on_cancel: bool = False,
+    disabled: dict[str, str] | None = None,
 ) -> str | None:
     """Inline arrow-key picker.
 
@@ -288,6 +338,7 @@ def _select_with_arrows(
     from prompt_toolkit.layout.controls import FormattedTextControl
     from prompt_toolkit.styles import Style
 
+    disabled = disabled or {}
     index = start
     aborted = False
     back = back_key_on()
@@ -311,9 +362,19 @@ def _select_with_arrows(
                     "ctrl-c cancel",
                 ],
                 descriptions=descriptions,
+                disabled=disabled,
                 screen=screen_size(),
             )
         )
+
+    def _step(direction: int) -> int:
+        """The next option in that direction that can be chosen (there is always one)."""
+        position = index
+        for _ in range(len(options)):
+            position = (position + direction) % len(options)
+            if options[position] not in disabled:
+                return position
+        return index
 
     bindings = KeyBindings()
 
@@ -321,19 +382,19 @@ def _select_with_arrows(
     @bindings.add("k")
     def _up(event: Any) -> None:
         nonlocal index, digits
-        index, digits = (index - 1) % len(options), ""
+        index, digits = _step(-1), ""
 
     @bindings.add("down")
     @bindings.add("j")
     def _down(event: Any) -> None:
         nonlocal index, digits
-        index, digits = (index + 1) % len(options), ""
+        index, digits = _step(1), ""
 
     def _jump(event: Any) -> None:
         nonlocal index, digits
         for candidate in (digits + event.data, event.data):
             named = typed_number(candidate, len(options))
-            if named is not None:
+            if named is not None and options[named] not in disabled:
                 index, digits = named, candidate
                 return
         digits = ""

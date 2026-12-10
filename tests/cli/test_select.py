@@ -337,3 +337,33 @@ class TestEraseOnCancel:
 
     def test_a_chosen_row_is_not_erased_by_this_option(self, theme: Theme) -> None:
         assert self._erased(theme, "\r", erase_on_cancel=True) == ("openai", False)
+
+
+class TestDisabledOptions:
+    """An option can be listed, with its reason, and still not be choosable."""
+
+    DISABLED: ClassVar[dict[str, str]] = {"openai": "needs access"}
+
+    def test_the_reason_is_shown(self, theme: Theme) -> None:
+        console = MagicMock()
+        with patch("builtins.input", return_value="2"):
+            select(console, theme, "provider", OPTIONS, disabled=self.DISABLED)
+        printed = " ".join(str(c.args[0]) for c in console.print.call_args_list if c.args)
+        assert "needs access" in printed
+
+    def test_naming_it_asks_again(self, theme: Theme) -> None:
+        with patch("builtins.input", side_effect=["1", "openai", "3"]):
+            assert select(MagicMock(), theme, "provider", OPTIONS, disabled=self.DISABLED) == (
+                "custom"
+            )
+
+    def test_empty_opens_on_the_first_usable_option(self, theme: Theme) -> None:
+        with patch("builtins.input", return_value=""):
+            assert (
+                select(MagicMock(), theme, "provider", OPTIONS, disabled=self.DISABLED)
+                == "anthropic"
+            )
+
+    def test_nothing_usable_returns_none(self, theme: Theme) -> None:
+        everything = dict.fromkeys(OPTIONS, "no")
+        assert select(MagicMock(), theme, "provider", OPTIONS, disabled=everything) is None

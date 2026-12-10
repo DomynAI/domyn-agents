@@ -294,3 +294,16 @@ def no_image_probe(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
     from domyn.agents.interfaces.cli import setup
 
     monkeypatch.setattr(setup, "_image_rejection", lambda provider: "not asked in tests")
+
+
+@pytest.fixture(autouse=True)
+def domyn_provider_selectable(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The picker greys out `domyn` without the platform SDK, which a test env lacks.
+    test_provider_picker.py covers the greyed row."""
+    if request.module.__name__.endswith("test_provider_picker"):
+        return
+    from domyn.agents.interfaces.cli import setup
+
+    monkeypatch.setattr(setup, "sdk_installed", lambda: True)
