@@ -31,7 +31,7 @@ from typing import Any, Self
 from pydantic import BaseModel, Field
 
 from domyn.agents.core import BaseAgent, InteractionContext
-from domyn.agents.llm.base import LLMMessage
+from domyn.agents.llm.base import LLMMessage, sends_reasoning_back
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_injection import (
     insert_turn_context,
@@ -496,7 +496,7 @@ class ContextCompaction:
 
         new = SummarySpan(text="", event_ids=selection.event_ids, origin=SummaryOrigin.MODEL)
         provider = strategy.llm_provider or getattr(agent, "llm_provider", None)
-        carry = strategy.summarizer.takes_reasoning(getattr(agent, "llm_provider", None))
+        carry = sends_reasoning_back(getattr(agent, "llm_provider", None))
         try:
             summary = await strategy.summarizer.summarize(
                 with_detached_reasoning(view, selection.begin, selection.end, record),

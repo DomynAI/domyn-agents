@@ -140,15 +140,6 @@ class ConversationSummarizer(BaseModel):
     )
     """Put after the transcript before the agent's own ``focus``, when it gives one."""
 
-    @staticmethod
-    def takes_reasoning(agent_provider: Any) -> bool:
-        """Whether the agent's provider sends reasoning back to the model.
-
-        The reasoning's summary needs somewhere to go: without it, it would be
-        written and never reach the model.
-        """
-        return isinstance(getattr(agent_provider, "reasoning_key_in_use", None), str)
-
     async def summarize(
         self,
         messages: list[LLMMessage],

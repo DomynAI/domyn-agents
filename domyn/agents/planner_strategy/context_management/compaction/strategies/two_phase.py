@@ -4,7 +4,7 @@ from typing import Any, ClassVar
 
 from pydantic import Field
 
-from domyn.agents.llm.base import LLMMessage
+from domyn.agents.llm.base import LLMMessage, sends_reasoning_back
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_management.compaction.messages import (
     clean_boundary,
@@ -189,9 +189,9 @@ class TwoPhaseCompaction(CompactionStrategy):
         declined_spans = declined_summaries(state)
         if declined_spans.get(key) == event_ids:
             return declined
-        # The agent's provider, not the one writing the summary: it is the one that
-        # has to send the reasoning summary back to the model.
-        carry_reasoning = self.summarizer.takes_reasoning(kwargs.get("llm_provider"))
+        # The agent's provider, not the one writing the summary: without it sending the
+        # reasoning back, a summary of it would be written and never reach the model.
+        carry_reasoning = sends_reasoning_back(kwargs.get("llm_provider"))
         try:
             summary = await self.summarizer.summarize(
                 pruned_middle,

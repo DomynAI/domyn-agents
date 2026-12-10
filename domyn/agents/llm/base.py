@@ -998,6 +998,12 @@ class BaseLLMProvider(BaseModel, ABC):
         )
 
 
+def sends_reasoning_back(provider: Any) -> bool:
+    """Whether ``provider`` sends the model's reasoning back to it
+    (``reasoning_key_in_use``): ``False`` for anything that is not a provider."""
+    return isinstance(getattr(provider, "reasoning_key_in_use", None), str)
+
+
 __all__ = [
     "BaseLLMProvider",
     "LLMMessage",
