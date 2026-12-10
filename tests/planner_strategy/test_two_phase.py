@@ -528,10 +528,10 @@ class TestTheSummarySurvives:
         assert len(provider.seen) == 1
 
         # Next turn: the context manager rebuilds everything from the events.
-        replayed = compactor.replay(messages, state, AGENT)
+        replayed = compactor.ledger.replay(messages, state, AGENT, compactor.pruner)
         assert len(provider.seen) == 1, "replay called the model again"
         assert any(SUMMARY_MARKER in str(m.content) for m in replayed)
-        assert compactor.tokens_after(replayed) < compactor.tokens_after(messages) / 4
+        assert compactor.meter.tokens(replayed) < compactor.meter.tokens(messages) / 4
 
     @pytest.mark.asyncio
     async def test_replay_is_idempotent(self) -> None:
@@ -541,8 +541,8 @@ class TestTheSummarySurvives:
         plan = compactor.assess(messages, _agent(_Provider()))
         await compactor.run(messages, plan, state, AGENT)
 
-        once = compactor.replay(messages, state, AGENT)
-        twice = compactor.replay(once, state, AGENT)
+        once = compactor.ledger.replay(messages, state, AGENT, compactor.pruner)
+        twice = compactor.ledger.replay(once, state, AGENT, compactor.pruner)
         assert [str(m.content) for m in once] == [str(m.content) for m in twice]
 
     @pytest.mark.asyncio
@@ -559,8 +559,12 @@ class TestTheSummarySurvives:
 
         provider.answer = "A second, later summary."
         longer = _prose_heavy(60)
-        plan = compactor.assess(compactor.replay(longer, state, AGENT), _agent(provider))
-        await compactor.run(compactor.replay(longer, state, AGENT), plan, state, AGENT)
+        plan = compactor.assess(
+            compactor.ledger.replay(longer, state, AGENT, compactor.pruner), _agent(provider)
+        )
+        await compactor.run(
+            compactor.ledger.replay(longer, state, AGENT, compactor.pruner), plan, state, AGENT
+        )
         second = Ledger().record(state, AGENT)
 
         assert second.summary == "A second, later summary."
@@ -575,7 +579,7 @@ class TestTheSummarySurvives:
         messages = _prose_heavy()
         plan = compactor.assess(messages, _agent(_Provider()))
         await compactor.run(messages, plan, state, AGENT)
-        assert compactor.replay(messages, state, "Researcher") is messages
+        assert compactor.ledger.replay(messages, state, "Researcher", compactor.pruner) is messages
 
 
 class TestNotBreakingTheRequest:
@@ -990,7 +994,7 @@ class TestASummaryOfTheFirstMessage:
             ]
         history.append(LLMMessage(role="user", content="last?", source_event_id="ulast"))
         provider.answer = SUMMARY
-        view = compactor.replay(history, state, AGENT)
+        view = compactor.ledger.replay(history, state, AGENT, compactor.pruner)
         plan = compactor.assess(view, _agent(provider))
         await compactor.run(view, plan, state, AGENT)
 
@@ -1023,14 +1027,14 @@ class TestASummaryOfTheFirstMessage:
             ]
         history.append(LLMMessage(role="user", content="last?", source_event_id="ulast"))
         provider.answer = "ZEBRA " + "more. " * 1_000
-        view = compactor.replay(history, state, AGENT)
+        view = compactor.ledger.replay(history, state, AGENT, compactor.pruner)
         plan = compactor.assess(view, _agent(provider))
         out, done = await compactor.run(view, plan, state, AGENT)
 
         assert len(provider.seen) == 2, "the fixture must summarize again"
         assert done.metadata["changed"] is True
         assert sum(str(m.content).startswith(SUMMARY_MARKER) for m in out) == 1
-        assert out == compactor.replay(history, state, AGENT)
+        assert out == compactor.ledger.replay(history, state, AGENT, compactor.pruner)
 
     @pytest.mark.asyncio
     async def test_a_message_starting_with_the_marker_is_not_an_earlier_summary(self) -> None:
@@ -1073,7 +1077,7 @@ class TestTheReasoningOfAnAbsorbedSummary:
         ]
         provider = _Provider()
         compactor = _compactor()
-        view = compactor.replay(history, state, AGENT)
+        view = compactor.ledger.replay(history, state, AGENT, compactor.pruner)
         plan = compactor.assess(view, _agent(provider))
         await compactor.run(view, plan, state, AGENT)
 
