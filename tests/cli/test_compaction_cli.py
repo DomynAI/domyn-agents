@@ -22,7 +22,10 @@ from domyn.agents.planner_strategy import (
     Compactor,
     PruneOnlyCompaction,
 )
-from domyn.agents.planner_strategy.context_management.compaction import DEFAULT_RESERVE_TOKENS
+from domyn.agents.planner_strategy.context_management.compaction import (
+    DEFAULT_RESERVE_TOKENS,
+    TwoPhaseCompaction,
+)
 
 
 def _renderer(verbose: bool = False) -> tuple[EventRenderer, io.StringIO]:
@@ -893,6 +896,9 @@ class TestAnAssumedWindowTheModelWentPast:
 
         paste = "DOCSTART " + "lorem ipsum dolor " * 5_000  # ~30k estimated
         repl, _ = _repl(paste, "what is in the doc?")
+        # A cap that compacts: `two_phase`'s. Under `agentic`, the default, it is the
+        # size the model is asked to keep the context under instead.
+        repl._agent.planner.compactor.strategy = TwoPhaseCompaction()
         repl._agent.planner.compactor.policy.max_context_tokens = 5_000
         provider = Counting(name="main", context_window=20_000, seen=[])
         assume_context_window(provider, 20_000)

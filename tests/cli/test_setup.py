@@ -84,7 +84,7 @@ class TestAFreshWizardRun:
             {
                 "name": "tool_use_thought",
                 "type": "tool_use_thought",
-                "compactor": {"strategy": "two_phase"},
+                "compactor": {"strategy": "agentic"},
             }
         ]
 

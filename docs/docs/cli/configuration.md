@@ -44,7 +44,7 @@ planner_strategies:
 - name: tool_use_thought
   type: tool_use_thought
   compactor:
-    strategy: two_phase
+    strategy: agentic
 agents:
 - name: Assistant
   description: A general-purpose assistant
@@ -98,7 +98,7 @@ The settings you are most likely to change:
 | `backend` | Where the tools run. `auto` (default) uses a [Docker container](tools-and-approvals.md) when Docker is running, and your machine, with a warning, when it is not. `docker` always uses the container and refuses to start without Docker. `local` runs everything on your machine. **A container is not your machine**: the config is read-only there, and only mounted files exist; see [the differences](tools-and-approvals.md#running-the-tools-in-a-docker-container). The container's options go in a `docker` block: `image`, `allowed_network` (`public`, `none` or a list of hosts; see [what commands can reach](tools-and-approvals.md#what-commands-can-reach-on-the-network)), `memory`, `cpus` and `docker_binary`. |
 | `isolate_environment` | `false` lets commands use the environment you run `domyn` from instead of a virtual environment per conversation. |
 | `allowed_env` | Names of environment variables that commands may see. |
-| `compactor.strategy` | How the conversation is shortened: `two_phase` (default), `prune_only` (never calls the model), `noop` (never shortens) or `agentic` (the agent chooses what to summarize, with `two_phase` at the threshold; see [Context compaction](../guides/context-compaction.md#letting-the-model-choose)). |
+| `compactor.strategy` | How the conversation is shortened: `agentic` (default: the agent chooses what to compact, with `two_phase` at the threshold; see [Context compaction](../guides/context-compaction.md#letting-the-model-choose)), `two_phase` (prune, then summarize if that was not enough), `prune_only` (never calls the model) or `noop` (never shortens). A configuration written by an earlier `domyn setup` says `two_phase`: change it to `agentic` to use the default. |
 
 ### A custom endpoint
 

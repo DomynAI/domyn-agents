@@ -520,7 +520,7 @@ class TestThePlannerIsPinned:
             {
                 "name": cfg.CLI_PLANNER,
                 "type": cfg.CLI_PLANNER,
-                "compactor": {"strategy": "two_phase"},
+                "compactor": {"strategy": "agentic"},
             }
         ]
         assert config_dict["agents"][0]["planner_strategy"] == cfg.CLI_PLANNER
@@ -616,16 +616,20 @@ class TestTheContextWindowTheProviderEndsUpWith:
 
 
 class TestChoosingHowTheSessionShortensItself:
-    """The config surface. Without it `two_phase` would exist and be unreachable,
-    which is the failure this feature has already had once."""
+    """The config surface. Without it a strategy other than the default would exist
+    and be unreachable, which is the failure this feature has already had once."""
 
     def _compactor(self, **compaction: object) -> object:
         from domyn.agents.planner_strategy.context_management.compaction import build_compactor
 
         return build_compactor(cfg.CompactionConfig(**compaction))  # type: ignore[arg-type]
 
-    def test_the_default_summarizes_when_pruning_is_not_enough(self) -> None:
-        assert self._compactor().strategy_name == "two_phase"
+    def test_the_default_lets_the_model_compact(self) -> None:
+        assert self._compactor().strategy_name == "agentic"
+
+    def test_two_phase_can_be_asked_for(self) -> None:
+        """The default before `agentic`, and what a config an earlier setup wrote says."""
+        assert self._compactor(strategy="two_phase").strategy_name == "two_phase"
 
     def test_pruning_only_can_be_asked_for(self) -> None:
         """For anyone who wants no model call on this path at all."""
@@ -639,7 +643,7 @@ class TestChoosingHowTheSessionShortensItself:
     def test_a_typo_falls_back_instead_of_killing_the_session(self) -> None:
         """One mistyped line of configuration should not stop someone working;
         the warning is what gets it fixed."""
-        assert self._compactor(strategy="prune_onyl").strategy_name == "two_phase"
+        assert self._compactor(strategy="prune_onyl").strategy_name == "agentic"
 
     def test_the_reserve_can_be_widened(self) -> None:
         assert self._compactor(reserve_tokens=32_000).policy.reserve_tokens == 32_000

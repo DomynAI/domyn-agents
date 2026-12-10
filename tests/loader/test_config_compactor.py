@@ -51,4 +51,4 @@ def test_an_omitted_compactor_keeps_the_framework_default():
     config = ConfigurationV1.from_dict(config_dict)
     agent = config.agents[0]
 
-    assert agent.planner.compactor.strategy_name == "two_phase"
+    assert agent.planner.compactor.strategy_name == "agentic"

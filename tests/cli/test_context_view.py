@@ -259,7 +259,7 @@ class TestDoNotPromiseACompactionThatWillNotHappen:
 
         usage = repl._state.last_usage
         assert usage is not None
-        assert usage.strategy == "two_phase"
+        assert usage.strategy == "agentic"
         assert usage.threshold_tokens == 128_000 - 16_384
 
     @pytest.mark.asyncio

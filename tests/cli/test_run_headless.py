@@ -14,8 +14,6 @@ from domyn.agents import BaseEvent, ExecutionEventType, Part, Runner
 from domyn.agents.cli.cli import app
 from domyn.agents.cli.commands.run_headless import command as run_headless
 from domyn.agents.cli.commands.run_headless.command import (
-    DEFAULT_COMPACTION_MAX_TOKENS,
-    DEFAULT_COMPACTION_PRUNE_TARGET,
     DEFAULT_INSTRUCTIONS,
     run_headless_config,
 )
@@ -25,7 +23,9 @@ from domyn.agents.interfaces.cli.state import CliState
 from domyn.agents.loader import load_application_from_file
 from domyn.agents.planner_strategy.context_management.budget import CONTEXT_USAGE_METADATA_KEY
 from domyn.agents.planner_strategy.context_management.compaction import (
+    DEFAULT_FALLBACK_PRUNE_TARGET,
     DEFAULT_RESERVE_TOKENS,
+    DEFAULT_TARGET_TOKENS,
     AgenticCompaction,
     TwoPhaseCompaction,
 )
@@ -64,13 +64,13 @@ class TestTheConfiguration:
         assert provider["generation_params"] == {"max_tokens": None, "temperature": None}
         assert _config()["planner_strategies"][0]["compactor"] == {
             "strategy": "agentic",
-            "max_context_tokens": DEFAULT_COMPACTION_MAX_TOKENS,
-            "prune_target": DEFAULT_COMPACTION_PRUNE_TARGET,
+            "max_context_tokens": DEFAULT_TARGET_TOKENS,
+            "prune_target": DEFAULT_FALLBACK_PRUNE_TARGET,
         }
 
     def test_compaction_starts_at_128k_unless_told_otherwise(self) -> None:
         compactor = _config()["planner_strategies"][0]["compactor"]
-        assert compactor["max_context_tokens"] == DEFAULT_COMPACTION_MAX_TOKENS == 128_000
+        assert compactor["max_context_tokens"] == DEFAULT_TARGET_TOKENS == 128_000
         lowered = _config(compaction_max_tokens=64_000)["planner_strategies"][0]["compactor"]
         assert lowered["max_context_tokens"] == 64_000
         assert (
@@ -80,7 +80,7 @@ class TestTheConfiguration:
 
     def test_pruning_is_enough_only_under_80_percent_unless_told_otherwise(self) -> None:
         compactor = _config()["planner_strategies"][0]["compactor"]
-        assert compactor["prune_target"] == DEFAULT_COMPACTION_PRUNE_TARGET == 0.8
+        assert compactor["prune_target"] == DEFAULT_FALLBACK_PRUNE_TARGET == 0.8
         raised = _config(compaction_prune_target=0.5)["planner_strategies"][0]["compactor"]
         assert raised["prune_target"] == 0.5
         assert (
@@ -133,11 +133,11 @@ class TestTheConfiguration:
         manager = agent.planner.context_manager  # type: ignore[attr-defined]
         assert "FORWARD_VERBATIM" not in manager._build_system_prompt(agent, None, "task")
         compactor = agent.planner.compactor  # type: ignore[attr-defined]
-        assert compactor.policy.max_context_tokens == DEFAULT_COMPACTION_MAX_TOKENS
+        assert compactor.policy.max_context_tokens == DEFAULT_TARGET_TOKENS
         # The model compacts its own context, and two_phase at the threshold.
         assert isinstance(compactor.strategy, AgenticCompaction)
         assert isinstance(compactor.strategy.fallback, TwoPhaseCompaction)
-        assert compactor.strategy.fallback.prune_target == DEFAULT_COMPACTION_PRUNE_TARGET
+        assert compactor.strategy.fallback.prune_target == DEFAULT_FALLBACK_PRUNE_TARGET
         assert "compact_context" in {tool.name for tool in compactor.strategy.model_tools()}
         loaded = await load_declared(agent)
         assert loaded is not None

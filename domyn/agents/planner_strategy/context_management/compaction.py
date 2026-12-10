@@ -185,8 +185,9 @@ class CompactionPolicy(BaseModel):
             "where this says. It applies only when the window is known: without one "
             "nothing is compacted before a rejection, as before. Under a strategy that "
             "lets the model compact (`agentic`), it is the size the model is asked to "
-            "keep the context under, and the automatic compaction waits for what the "
-            "window holds (`CompactionStrategy.caps_threshold`)."
+            "keep the context under (`None`: the strategy's own, "
+            "`AgenticCompaction.target_tokens`), and the automatic compaction waits for "
+            "what the window holds (`CompactionStrategy.caps_threshold`)."
         ),
     )
     keep_recent_tokens: int = Field(
@@ -1071,19 +1072,19 @@ class Compactor(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     policy: CompactionPolicy = CompactionPolicy()
-    strategy: CompactionStrategy = Field(default_factory=lambda: TwoPhaseCompaction())
-    """Prune, and summarize only if pruning was not enough.
+    strategy: CompactionStrategy = Field(default_factory=lambda: AgenticCompaction())
+    """The model chooses what to compact, with ``compact_context``, and is asked to
+    keep its context under ``AgenticCompaction.target_tokens``; at the threshold its
+    fallback, ``two_phase``, prunes and summarizes as it would on its own.
 
     It was inert once, on the reasoning that a behaviour change should be opted
     into. That reasoning was wrong: at the threshold the alternative is not
     "leave things alone" — it is a rejected request and a lost turn.
 
-    `two_phase` rather than `prune_only` because it *is* `prune_only` with a
-    fallback, and the fallback only runs once the free, deterministic phase has
-    demonstrably failed to get under the limit. The extra request is spent at the
-    one moment when not spending it means losing the conversation. Both
-    `prune_only` and `noop` remain selectable for anyone who wants no model call
-    on this path, or nothing at all.
+    `agentic` rather than `two_phase`, the default before it, because evaluated
+    against it, it did better: the model knows which stretch of its work it is done
+    with, a size does not. `two_phase`, `prune_only` and `noop` remain selectable for
+    anyone who wants no extra tool, no model call on this path, or nothing at all.
     """
     estimator: Any = Field(default_factory=lambda: HeuristicEstimator())
     """Replaceable: the heuristic by default, or anything with the same three methods."""
@@ -1219,9 +1220,19 @@ class Compactor(BaseModel):
                 _threshold_floor(self.policy, agent, window, reserve) if window is not None else 0
             ),
             max_context_tokens=self._threshold_cap,
-            target_tokens=None if self.strategy.caps_threshold else self.policy.max_context_tokens,
+            target_tokens=None if self.strategy.caps_threshold else self._target_tokens,
             estimator=self.estimator,
         )
+
+    @property
+    def _target_tokens(self) -> int | None:
+        """The size the model is asked to keep the request under, under a strategy that
+        lets it compact: ``CompactionPolicy.max_context_tokens`` when set, else the
+        strategy's own (``AgenticCompaction.target_tokens``)."""
+        if self.policy.max_context_tokens is not None:
+            return self.policy.max_context_tokens
+        target = getattr(self.strategy, "target_tokens", None)
+        return target if isinstance(target, int) else None
 
     @property
     def _threshold_cap(self) -> int | None:
@@ -2626,8 +2637,22 @@ TARGET_USAGE_NOTICE = (
     "done and you no longer need it word for word, compact_context can free room. A "
     "short stretch that would save few tokens is not worth compacting.]"
 )
-"""The same, when ``CompactionPolicy.max_context_tokens`` sets a size below the
-threshold for the model to keep the context under (``Budget.target_tokens``)."""
+"""The same, when the size the model is asked to keep the context under
+(``Budget.target_tokens``) is below the threshold."""
+
+DEFAULT_TARGET_TOKENS = 128_000
+"""The size `AgenticCompaction` asks the model to keep its context under when
+``CompactionPolicy.max_context_tokens`` sets none, however large the window."""
+
+DEFAULT_FALLBACK_PRUNE_TARGET = 0.8
+"""The ``prune_target`` of `AgenticCompaction`'s `two_phase` fallback: below 1, so that a
+pruning leaving the request just under the threshold does not have the next requests
+compact again, one after the other, over a long task."""
+
+
+def default_fallback() -> "TwoPhaseCompaction":
+    """`AgenticCompaction`'s fallback when none is given, or `two_phase` is named."""
+    return TwoPhaseCompaction(prune_target=DEFAULT_FALLBACK_PRUNE_TARGET)
 
 
 class AgenticCompaction(CompactionStrategy):
@@ -2639,8 +2664,8 @@ class AgenticCompaction(CompactionStrategy):
     (``request_notice``), since the model has no other way to know how full its
     context is: a suggestion, not an order. ``CompactionPolicy.max_context_tokens`` does not lower the threshold
     here (``caps_threshold``): it is the size the line asks the model to keep the
-    context under, and ``fallback`` compacts only once a request would not fit the
-    window. The summary is written by ``summarizer``, as the automatic path
+    context under (``target_tokens`` when it sets none), and ``fallback`` compacts only
+    once a request would not fit the window. The summary is written by ``summarizer``, as the automatic path
     writes it, the reasoning included: the model chooses the stretch but does not
     see the reasoning of the messages in it. The summaries it makes are recorded like
     any other and put back by ``Compactor.replay`` whatever the strategy, so changing
@@ -2649,8 +2674,16 @@ class AgenticCompaction(CompactionStrategy):
 
     type: ClassVar[str] = "agentic"
 
-    fallback: CompactionStrategy = Field(default_factory=lambda: TwoPhaseCompaction())
+    fallback: CompactionStrategy = Field(default_factory=lambda: default_fallback())
     """What happens at the threshold, when the model did not compact in time."""
+    target_tokens: int | None = Field(
+        default=DEFAULT_TARGET_TOKENS,
+        gt=0,
+        description=(
+            "The size the usage line asks the model to keep the context under when "
+            "`CompactionPolicy.max_context_tokens` sets none. `None`: the threshold."
+        ),
+    )
     usage_notice_share: float = Field(
         default=0.8,
         gt=0,
@@ -3008,23 +3041,22 @@ class CompactionConfig(BaseModel):
     """How the session shortens itself when it approaches the model's limit."""
 
     strategy: str = Field(
-        default="two_phase",
+        default="agentic",
         description=(
-            "`two_phase` (prune, then summarize if pruning was not enough, see "
-            "`prune_target`), "
-            "`prune_only` (never calls a model), `noop` (do nothing and let "
-            "the request be rejected), or `agentic` (the model chooses what to "
-            "summarize with `compact_context`; at the threshold `fallback` compacts). "
-            "Default is `two_phase` because it *is* "
-            "`prune_only` plus a fallback that only runs once the free phase has "
-            "demonstrably failed — at which point the alternative is a lost turn."
+            "`agentic` (the model chooses what to compact with `compact_context`, "
+            "asked to keep the context under `max_context_tokens`; at the threshold "
+            "`fallback` compacts), `two_phase` (prune, then summarize if pruning was "
+            "not enough, see `prune_target`), `prune_only` (never calls a model), or "
+            "`noop` (do nothing and let the request be rejected). Default is `agentic`: "
+            "evaluated against `two_phase`, it did better."
         ),
     )
     fallback: str | None = Field(
         default=None,
         description=(
             "`agentic` only: the strategy that compacts at the threshold, when the "
-            "model did not. `None` uses `two_phase`."
+            "model did not. `None` uses `two_phase`, with a `prune_target` of 0.8 "
+            "unless `prune_target` says otherwise."
         ),
     )
     usage_notice_share: float | None = Field(
@@ -3052,7 +3084,9 @@ class CompactionConfig(BaseModel):
         gt=0,
         description=(
             "Compact once a request passes this many tokens, even when the window "
-            "holds more. `None` leaves it to the window."
+            "holds more. `None` leaves it to the window. Under `agentic` it is the "
+            "size the model is asked to keep the context under instead, and `None` "
+            "is 128,000."
         ),
     )
     reasoning: SummaryReasoning | None = Field(
@@ -3069,10 +3103,11 @@ class CompactionConfig(BaseModel):
         ge=0,
         le=1,
         description=(
-            "With `two_phase`, the share of the threshold pruning alone has to bring "
-            "the request under for the compaction to stop there; above it the middle "
-            "is summarized (`TwoPhaseCompaction.prune_target`). `None` uses the "
-            "framework default, 1: the threshold itself."
+            "With `two_phase`, or `agentic` whose fallback is `two_phase`, the share of "
+            "the threshold pruning alone has to bring the request under for the "
+            "compaction to stop there; above it the middle is summarized "
+            "(`TwoPhaseCompaction.prune_target`). `None` uses the framework default: "
+            "1, the threshold itself, for `two_phase`; 0.8 for `agentic`'s fallback."
         ),
     )
 
@@ -3140,10 +3175,13 @@ def _fallback_strategy(name: str) -> CompactionStrategy:
     unknown, or is `agentic` itself, with a warning, as for the strategy itself."""
     if name == AgenticCompaction.type:
         get_logger().warning("the fallback of `agentic` cannot be `agentic`; using `two_phase`")
-        return TwoPhaseCompaction()
+        return default_fallback()
+    # Named or left out, `two_phase` is the same fallback: with the fallback's prune target.
+    if name == TwoPhaseCompaction.type:
+        return default_fallback()
     try:
         return build_strategy(name)
     except ValueError as exc:
         # The error names the configured strategy and the known ones: configuration, no content.
         get_logger().warning(f"{exc}; using `two_phase` as the fallback instead")
-        return TwoPhaseCompaction()
+        return default_fallback()
