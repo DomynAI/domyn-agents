@@ -41,6 +41,7 @@ from domyn.agents.planner_strategy.context_management.compaction.messages import
 )
 from domyn.agents.planner_strategy.context_management.compaction.plan import (
     Budget,
+    CompactionOutcome,
     CompactionPlan,
 )
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
@@ -51,6 +52,9 @@ from domyn.agents.planner_strategy.context_management.compaction.state import (
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     AgenticCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.base import (
+    CompactionStrategy,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.compact_context import (
     COMPACT_CONTEXT,
@@ -67,6 +71,9 @@ from domyn.agents.planner_strategy.context_management.compaction.strategies.comp
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.prune_only import (
     PruneOnlyCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.registry import (
+    STRATEGIES,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.two_phase import (
     TwoPhaseCompaction,
@@ -963,11 +970,20 @@ def _plan(
 _OFFERED = [COMPACT_CONTEXT.tool_definition]
 
 
+def _notice(
+    strategy: CompactionStrategy, plan: CompactionPlan, tool_defs: list[dict[str, Any]]
+) -> str | None:
+    """The text ``prepare_request`` adds to a request of one question, or ``None``."""
+    request = [LLMMessage(role="system", content="s"), LLMMessage(role="user", content="q")]
+    out = strategy.prepare_request(list(request), request, plan, tool_defs, HeuristicEstimator())
+    return None if out == request else str(out[-1].content)
+
+
 class TestTheUsageLine:
     def test_from_the_share_of_the_threshold(self) -> None:
         compactor = Compactor(strategy=AgenticCompaction())
 
-        notice = compactor.request_notice(_plan(8_500), _OFFERED)
+        notice = _notice(compactor.strategy, _plan(8_500), _OFFERED)
 
         assert notice is not None
         assert "8,500 of 10,000 tokens (85%)" in notice
@@ -976,37 +992,37 @@ class TestTheUsageLine:
     def test_not_below_it(self) -> None:
         compactor = Compactor(strategy=AgenticCompaction())
 
-        assert compactor.request_notice(_plan(7_900), _OFFERED) is None
+        assert _notice(compactor.strategy, _plan(7_900), _OFFERED) is None
 
     def test_the_share_is_configurable(self) -> None:
         compactor = Compactor(strategy=AgenticCompaction(usage_notice_share=0.5))
 
-        assert compactor.request_notice(_plan(5_100), _OFFERED) is not None
+        assert _notice(compactor.strategy, _plan(5_100), _OFFERED) is not None
 
     def test_not_when_a_compaction_runs_on_this_request(self) -> None:
         compactor = Compactor(strategy=AgenticCompaction())
 
-        assert compactor.request_notice(_plan(12_000, needed=True), _OFFERED) is None
+        assert _notice(compactor.strategy, _plan(12_000, needed=True), _OFFERED) is None
 
     def test_not_when_the_tool_is_not_offered(self) -> None:
         compactor = Compactor(strategy=AgenticCompaction())
 
-        assert compactor.request_notice(_plan(9_000), []) is None
+        assert _notice(compactor.strategy, _plan(9_000), []) is None
 
     def test_with_a_target_it_counts_against_the_target(self) -> None:
         compactor = Compactor(strategy=AgenticCompaction())
 
-        notice = compactor.request_notice(_plan(4_200, target=5_000), _OFFERED)
+        notice = _notice(compactor.strategy, _plan(4_200, target=5_000), _OFFERED)
 
         assert notice is not None
         assert "about 4,200 tokens used, 84% of the 5,000 to keep the context under" in notice
         assert "compacted" not in notice
-        assert compactor.request_notice(_plan(3_900, target=5_000), _OFFERED) is None
+        assert _notice(compactor.strategy, _plan(3_900, target=5_000), _OFFERED) is None
 
     def test_past_the_target_it_keeps_saying_so(self) -> None:
         compactor = Compactor(strategy=AgenticCompaction())
 
-        notice = compactor.request_notice(_plan(7_000, target=5_000), _OFFERED)
+        notice = _notice(compactor.strategy, _plan(7_000, target=5_000), _OFFERED)
 
         assert notice is not None
         assert "140% of the 5,000" in notice
@@ -1014,7 +1030,7 @@ class TestTheUsageLine:
     def test_a_target_above_the_threshold_is_the_threshold(self) -> None:
         compactor = Compactor(strategy=AgenticCompaction())
 
-        notice = compactor.request_notice(_plan(8_500, target=50_000), _OFFERED)
+        notice = _notice(compactor.strategy, _plan(8_500, target=50_000), _OFFERED)
 
         assert notice is not None
         assert "8,500 of 10,000 tokens (85%)" in notice
@@ -1023,14 +1039,13 @@ class TestTheUsageLine:
         compactor = Compactor(strategy=AgenticCompaction())
 
         for plan in (_plan(8_500), _plan(4_200, target=5_000)):
-            notice = compactor.request_notice(plan, _OFFERED)
+            notice = _notice(compactor.strategy, plan, _OFFERED)
             assert notice is not None
             assert "Call compact_context" not in notice
             assert "would save few tokens is not worth compacting" in notice
 
     def test_not_under_another_strategy(self) -> None:
-        compactor = Compactor(strategy=TwoPhaseCompaction())
-        assert compactor.request_notice(_plan(9_000), _OFFERED) is None
+        assert _notice(TwoPhaseCompaction(), _plan(9_000), _OFFERED) is None
 
     def test_it_joins_the_last_user_message(self) -> None:
         messages = [LLMMessage(role="system", content="s"), LLMMessage(role="user", content="q")]
@@ -1206,6 +1221,68 @@ class TestConfiguration:
     def test_a_share_out_of_range_is_refused(self) -> None:
         with pytest.raises(ValueError):
             CompactionConfig(strategy="agentic", usage_notice_share=1.5)
+
+
+class _Marks(CompactionStrategy):
+    """A strategy of its own: it reads one key of the configuration and marks every
+    request it lets out."""
+
+    type: ClassVar[str] = "marks"
+    mark: str = "[marked]"
+
+    @classmethod
+    def from_config(cls, config: CompactionConfig) -> "_Marks":
+        return cls(mark=f"[marked {config.reserve_tokens}]")
+
+    async def compact(self, messages: list[LLMMessage], **kwargs: Any) -> CompactionOutcome:
+        return CompactionOutcome(messages=messages)
+
+    def prepare_request(
+        self,
+        request: list[LLMMessage],
+        rendered: list[LLMMessage],
+        plan: CompactionPlan,
+        tool_defs: list[dict[str, Any]] | None,
+        estimator: Any,
+    ) -> list[LLMMessage]:
+        return [
+            *request[:-1],
+            request[-1].model_copy(update={"content": f"{request[-1].content} {self.mark}"}),
+        ]
+
+
+class TestAStrategyOfItsOwn:
+    """Registered under a name, it is built and asked like the shipped ones: nothing
+    else names it."""
+
+    @pytest.mark.asyncio
+    async def test_it_builds_itself_and_shapes_every_request(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(STRATEGIES, "marks", _Marks)
+        provider = _Script(replies=[*_first_turn()])
+
+        await _turn(
+            Runner(),
+            _agent(provider, {"strategy": "marks", "reserve_tokens": 7}),
+            "list a and b",
+            "x",
+        )
+
+        assert len(provider.requests) == 2
+        assert all("[marked 7]" in str(r[-1].content) for r in provider.requests)
+
+    def test_the_agentic_keys_are_ignored_with_a_warning(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level("WARNING"):
+            strategy = build_compactor(
+                CompactionConfig(strategy="two_phase", fallback="noop", prune_target=0.8)
+            ).strategy
+
+        assert isinstance(strategy, TwoPhaseCompaction)
+        assert strategy.prune_target == 0.8
+        assert "apply to the `agentic` strategy only, not to `two_phase`" in caplog.text
 
 
 # --- automatic summaries beside the model's ---------------------------------------

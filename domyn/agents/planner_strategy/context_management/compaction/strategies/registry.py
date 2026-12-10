@@ -42,16 +42,20 @@ def compaction_strategy(name: str) -> Any:
     return register
 
 
-def build_strategy(name: str, **kwargs: Any) -> CompactionStrategy:
-    """Instantiate a strategy by name.
+def strategy_class(name: str) -> type[CompactionStrategy]:
+    """The strategy registered under ``name``.
 
     An unknown name **raises**: silently falling back to `noop` would give
     someone who mistyped a line of configuration the illusion of an active
     compaction.
     """
     try:
-        cls = STRATEGIES[name]
+        return STRATEGIES[name]
     except KeyError:
         known = ", ".join(sorted(STRATEGIES))
         raise ValueError(f"unknown compaction strategy {name!r}; known: {known}") from None
-    return cls(**kwargs)
+
+
+def build_strategy(name: str, **kwargs: Any) -> CompactionStrategy:
+    """Instantiate a strategy by name (``strategy_class``)."""
+    return strategy_class(name)(**kwargs)

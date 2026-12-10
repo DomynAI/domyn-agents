@@ -26,7 +26,7 @@ through the reserved ``context_compaction`` argument.
 
 # No `from __future__ import annotations`: FunctionTool reads the annotations.
 from itertools import pairwise
-from typing import Any, Self
+from typing import Any, Protocol, Self, runtime_checkable
 
 from pydantic import BaseModel, Field
 
@@ -51,8 +51,8 @@ from domyn.agents.planner_strategy.context_management.compaction.state import (
     SummarySpan,
     compaction_key,
 )
-from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
-    AgenticCompaction,
+from domyn.agents.planner_strategy.context_management.compaction.strategies.summarizer import (
+    ConversationSummarizer,
 )
 from domyn.agents.planner_strategy.context_management.compaction.summaries import (
     absorb_adjacent_summaries,
@@ -67,6 +67,15 @@ from domyn.agents.tools.function_tool import FunctionTool
 
 # How many characters of a message a description of it quotes.
 _QUOTED = 50
+
+
+@runtime_checkable
+class SummarizingStrategy(Protocol):
+    """What ``compact_context`` needs of the strategy that offers it: the summarizer
+    and the model it runs on (``None``: the agent's)."""
+
+    summarizer: ConversationSummarizer
+    llm_provider: Any
 
 
 class CompactionRefusedError(ValueError):
@@ -419,7 +428,10 @@ class ContextCompaction:
         if (
             manager is None
             or not isinstance(compactor, Compactor)
-            or not isinstance(compactor.strategy, AgenticCompaction)
+            or not isinstance(compactor.strategy, SummarizingStrategy)
+            or not any(
+                tool.name == COMPACT_CONTEXT.name for tool in compactor.strategy.model_tools()
+            )
         ):
             raise CompactionRefusedError("This agent cannot compact its context.")
         strategy = compactor.strategy

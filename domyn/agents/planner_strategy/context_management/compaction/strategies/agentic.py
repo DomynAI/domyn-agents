@@ -1,10 +1,12 @@
 """``agentic``: the model chooses what to compact, with ``compact_context``."""
 
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from pydantic import Field, model_validator
 
 from domyn.agents.llm.base import LLMMessage
+from domyn.agents.logger import get_logger
+from domyn.agents.planner_strategy.context_management.compaction.estimation import TokenEstimator
 from domyn.agents.planner_strategy.context_management.compaction.plan import (
     Budget,
     CompactionOutcome,
@@ -20,6 +22,11 @@ from domyn.agents.planner_strategy.context_management.compaction.strategies.summ
 from domyn.agents.planner_strategy.context_management.compaction.strategies.two_phase import (
     TwoPhaseCompaction,
 )
+
+if TYPE_CHECKING:
+    from domyn.agents.planner_strategy.context_management.compaction.config import (
+        CompactionConfig,
+    )
 
 USAGE_NOTICE = (
     "[Context usage, written automatically, not by the user: about {current:,} of "
@@ -59,8 +66,9 @@ class AgenticCompaction(CompactionStrategy):
     """The model chooses what to summarize, with ``compact_context``; at the threshold,
     ``fallback`` compacts as it would on its own.
 
-    Offers the tool (``model_tools``) and, once a request reaches
-    ``usage_notice_share`` of the threshold, a line saying so at its end
+    Offers the tool (``model_tools``), tags each tool result of a request with the
+    number of its call (``prepare_request``), and once a request reaches
+    ``usage_notice_share`` of the threshold adds a line saying so at its end
     (``request_notice``), since the model has no other way to know how full its
     context is: a suggestion, not an order. ``CompactionPolicy.max_context_tokens`` does not lower the threshold
     here (``caps_threshold``): it is the size the line asks the model to keep the
@@ -103,6 +111,42 @@ class AgenticCompaction(CompactionStrategy):
         ),
     )
 
+    @classmethod
+    def from_config(cls, config: "CompactionConfig") -> Self:
+        strategy = cls(fallback=cls._fallback_from(config))
+        if config.usage_notice_share is not None:
+            strategy.usage_notice_share = config.usage_notice_share
+        if config.reasoning is not None:
+            strategy.summarizer = strategy.summarizer.model_copy(
+                update={"reasoning": config.reasoning}
+            )
+        return strategy
+
+    @classmethod
+    def _fallback_from(cls, config: "CompactionConfig") -> CompactionStrategy:
+        """The strategy ``config`` names as the fallback, built from the same block, its
+        own keys aside: ``two_phase`` when it names none, or an unknown one, or this one,
+        with a warning for those two, as for the strategy itself."""
+        # The registry names every strategy, this one included.
+        from domyn.agents.planner_strategy.context_management.compaction.strategies.registry import (
+            strategy_class,
+        )
+
+        fallback: type[CompactionStrategy] = TwoPhaseCompaction
+        if config.fallback == cls.type:
+            get_logger().warning("the fallback of `agentic` cannot be `agentic`; using `two_phase`")
+        elif config.fallback is not None:
+            try:
+                fallback = strategy_class(config.fallback)
+            except ValueError as exc:
+                # The error names the configured strategy and the known ones: no content.
+                get_logger().warning(f"{exc}; using `two_phase` as the fallback instead")
+        update: dict[str, Any] = {"fallback": None, "usage_notice_share": None}
+        # Named or left out, `two_phase` is the same fallback: with the fallback's prune target.
+        if fallback is TwoPhaseCompaction and config.prune_target is None:
+            update["prune_target"] = DEFAULT_FALLBACK_PRUNE_TARGET
+        return fallback.from_config(config.model_copy(update=update))
+
     @model_validator(mode="after")
     def _not_its_own_fallback(self) -> "AgenticCompaction":
         if isinstance(self.fallback, AgenticCompaction):
@@ -128,6 +172,30 @@ class AgenticCompaction(CompactionStrategy):
         )
 
         return [COMPACT_CONTEXT]
+
+    def prepare_request(
+        self,
+        request: list[LLMMessage],
+        rendered: list[LLMMessage],
+        plan: CompactionPlan,
+        tool_defs: list[dict[str, Any]] | None,
+        estimator: TokenEstimator,
+    ) -> list[LLMMessage]:
+        """With ``compact_context`` among the request's tools: each tool result starts
+        with the number of its call, counted on ``rendered`` so a call keeps its number
+        once pruned or summarized, and the usage line (``request_notice``) ends the
+        request. Nothing else is tagged, as a model imitates what it reads as its own."""
+        if not self.offered(tool_defs):
+            return request
+        from domyn.agents.planner_strategy.context_management.compaction.strategies.compact_context import (
+            call_numbers,
+            with_call_numbers,
+            with_usage_notice,
+        )
+
+        request = with_call_numbers(request, call_numbers(rendered), estimator)
+        notice = self.request_notice(plan)
+        return with_usage_notice(request, notice) if notice else request
 
     def request_notice(self, plan: CompactionPlan) -> str | None:
         """The usage line, from ``usage_notice_share`` of the size to keep the context
