@@ -50,6 +50,7 @@ Channel values
                      token_env: WHATSAPP_TOKEN
                      phone_number_id_env: WHATSAPP_PHONE_ID
                      verify_token_env: WHATSAPP_VERIFY_TOKEN
+                     app_secret_env: WHATSAPP_APP_SECRET  # checks Meta's signature
 
                agents:
                  - name: MyAgent
@@ -768,10 +769,13 @@ def _build_channel_from_config(entry: dict[str, Any]) -> Any:
         token = _env("token_env", "WHATSAPP_TOKEN")
         phone_number_id = _env("phone_number_id_env", "WHATSAPP_PHONE_ID")
         verify_token = _env("verify_token_env", "WHATSAPP_VERIFY_TOKEN")
+        # Every webhook request is checked against it: without it, the server does not start.
+        app_secret = _env("app_secret_env", "WHATSAPP_APP_SECRET")
         return WhatsAppChannel(
             token=token,
             phone_number_id=phone_number_id,
             verify_token=verify_token,
+            app_secret=app_secret,
             webhook_host=entry.get("webhook_host", "0.0.0.0"),
             webhook_port=entry.get("webhook_port", 8080),
             transcriber=_channel_transcriber(entry),

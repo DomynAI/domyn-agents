@@ -308,16 +308,32 @@ class TestBuildChannelFromConfig:
         monkeypatch.setenv("WHATSAPP_TOKEN", "wa-token")
         monkeypatch.setenv("WHATSAPP_PHONE_ID", "phone-1")
         monkeypatch.setenv("WHATSAPP_VERIFY_TOKEN", "verify-1")
+        monkeypatch.setenv("WHATSAPP_APP_SECRET", "secret-1")
         with patch("domyn.agents.channels.whatsapp.WhatsAppChannel") as mock_cls:
             _build_channel_from_config({"type": "whatsapp"})
         mock_cls.assert_called_once_with(
             token="wa-token",
             phone_number_id="phone-1",
             verify_token="verify-1",
+            app_secret="secret-1",
             webhook_host="0.0.0.0",
             webhook_port=8080,
             transcriber=None,
         )
+
+    def test_whatsapp_without_the_app_secret_does_not_start(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import typer
+
+        from domyn.agents.cli.commands.serve.command import _build_channel_from_config
+
+        monkeypatch.setenv("WHATSAPP_TOKEN", "wa-token")
+        monkeypatch.setenv("WHATSAPP_PHONE_ID", "phone-1")
+        monkeypatch.setenv("WHATSAPP_VERIFY_TOKEN", "verify-1")
+        monkeypatch.delenv("WHATSAPP_APP_SECRET", raising=False)
+        with pytest.raises(typer.Exit):
+            _build_channel_from_config({"type": "whatsapp"})
 
     def test_kafka_channel_takes_its_settings_from_the_entry(self) -> None:
         from domyn.agents.cli.commands.serve.command import _build_channel_from_config

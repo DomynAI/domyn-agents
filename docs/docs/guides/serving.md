@@ -168,7 +168,7 @@ Slack shows no "typing…" for a bot outside its assistant threads, so `progress
 
 ### WhatsApp
 
-WhatsApp Business, through Meta's Cloud API. From a Meta app with WhatsApp enabled, you need a permanent access token, the id of the phone number the bot sends from, and a verification token you choose for the webhook:
+WhatsApp Business, through Meta's Cloud API. From a Meta app with WhatsApp enabled, you need a permanent access token, the id of the phone number the bot sends from, a verification token you choose for the webhook, and the app's secret (*App settings → Basic → App secret*):
 
 ```yaml
 serve:
@@ -177,6 +177,7 @@ serve:
       token_env: WHATSAPP_TOKEN                   # the default
       phone_number_id_env: WHATSAPP_PHONE_ID      # the default
       verify_token_env: WHATSAPP_VERIFY_TOKEN     # the default
+      app_secret_env: WHATSAPP_APP_SECRET         # the default; required
       webhook_host: 0.0.0.0                       # the default
       webhook_port: 8080                          # the default
 ```
@@ -185,7 +186,9 @@ Meta sends the messages to a webhook, so the server must be reachable from the i
 
 An approval request is an interactive message with two reply buttons; the chat is then told what was decided. Its text holds at most 1,024 characters, so a request longer than that is sent as a message of its own just before the buttons. WhatsApp lets a business send such a message only within 24 hours of the user's last message, which a request always is: it answers what the user just asked.
 
-The channel does not check the signature of the requests it receives, and drops a button reply Meta delivers twice but not another message delivered twice: put both checks in front of it for production use.
+**Only Meta's requests are read.** Meta signs every request to the webhook with the app's secret (the `X-Hub-Signature-256` header). The channel checks it, and refuses with 403 a request whose signature is missing or wrong: without the check, anyone who knows the webhook's address could write in the conversation of any number, as that number, and have the agent answer it. So `domyn serve` does not start without `WHATSAPP_APP_SECRET`. Keep it with the access token: whoever has it can sign requests too, and if it leaks, reset it in the Meta app.
+
+The signature proves that a message comes from the number it names, not that the number may use the agent: anyone can write to the bot's number. The channel drops a button reply Meta delivers twice, but not another message delivered twice.
 
 ### Kafka
 

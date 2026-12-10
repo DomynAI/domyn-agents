@@ -24,6 +24,7 @@ from domyn.agents.core import (
 )
 
 NUMBER = "15550100001"
+SECRET = "app-secret"
 
 
 @pytest.fixture
@@ -41,7 +42,7 @@ def typing() -> list[dict[str, Any]]:
 def channel(
     sent: list[dict[str, Any]], typing: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[WhatsAppChannel]:
-    channel = WhatsAppChannel(token="t", phone_number_id="p", verify_token="v")
+    channel = WhatsAppChannel(token="t", phone_number_id="p", verify_token="v", app_secret=SECRET)
 
     async def send(payload: dict[str, Any], quiet: bool = False) -> bool:
         (typing if payload.get("status") == "read" else sent).append(payload)
@@ -317,3 +318,113 @@ async def test_a_reaction_leaves_the_request_waiting(
     await channel._handle_webhook(_reply(_button_id(sent)))
     _, feedback = channel._queue.get_nowait()
     assert feedback.action.approve is True
+
+
+# --- The webhook reads only what Meta signed ---------------------------------------------
+
+
+class _Writer:
+    """Stands in for the connection's ``StreamWriter``: keeps what is written."""
+
+    def __init__(self) -> None:
+        self.written = b""
+
+    def write(self, data: bytes) -> None:
+        self.written += data
+
+    async def drain(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+def _signature(body: bytes, secret: str = SECRET) -> str:
+    import hashlib
+    import hmac
+
+    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+async def _post(
+    channel: WhatsAppChannel, body: bytes, signature: str | None, pieces: int = 1
+) -> bytes:
+    """A POST to the webhook over a connection, the request arriving in ``pieces``."""
+    head = f"POST /webhook HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body)}\r\n"
+    if signature is not None:
+        head += f"X-Hub-Signature-256: {signature}\r\n"
+    raw = head.encode() + b"\r\n" + body
+    reader = asyncio.StreamReader()
+    size = -(-len(raw) // pieces)
+    for start in range(0, len(raw), size):
+        reader.feed_data(raw[start : start + size])
+    reader.feed_eof()
+    writer = _Writer()
+    await channel._handle_connection(reader, writer)  # type: ignore[arg-type]
+    return writer.written
+
+
+def _text(body: str = "hello") -> bytes:
+    return _webhook({"id": "wamid.s", "type": "text", "text": {"body": body}})
+
+
+@pytest.mark.asyncio
+async def test_a_request_signed_by_meta_starts_a_turn(channel: WhatsAppChannel) -> None:
+    body = _text()
+    answer = await _post(channel, body, _signature(body))
+
+    assert answer.startswith(b"HTTP/1.1 200")
+    _, start = channel._queue.get_nowait()
+    assert start.event_type == ExecutionEventType.AGENT_START
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "signature",
+    [None, "", "sha256=" + "0" * 64, _signature(_text(), secret="another app")],
+    ids=["missing", "empty", "wrong", "another secret"],
+)
+async def test_a_request_without_a_valid_signature_is_refused(
+    channel: WhatsAppChannel, signature: str | None
+) -> None:
+    answer = await _post(channel, _text(), signature)
+
+    assert answer.startswith(b"HTTP/1.1 403")
+    assert channel._queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_a_signed_body_changed_on_the_way_is_refused(channel: WhatsAppChannel) -> None:
+    signed = _text("hello")
+    answer = await _post(channel, _text("transfer everything"), _signature(signed))
+
+    assert answer.startswith(b"HTTP/1.1 403")
+    assert channel._queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_a_request_arriving_in_pieces_is_read_whole(channel: WhatsAppChannel) -> None:
+    body = _text("x" * 5000)
+    answer = await _post(channel, body, _signature(body), pieces=7)
+
+    assert answer.startswith(b"HTTP/1.1 200")
+    _, start = channel._queue.get_nowait()
+    assert start.content[0].text == "x" * 5000
+
+
+@pytest.mark.asyncio
+async def test_meta_verifying_the_webhook_needs_no_signature(channel: WhatsAppChannel) -> None:
+    query = "hub.mode=subscribe&hub.verify_token=v&hub.challenge=42"
+    reader = asyncio.StreamReader()
+    reader.feed_data(f"GET /webhook?{query} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+    reader.feed_eof()
+    writer = _Writer()
+    await channel._handle_connection(reader, writer)  # type: ignore[arg-type]
+
+    assert writer.written.startswith(b"HTTP/1.1 200")
+    assert writer.written.endswith(b"42")
+
+
+def test_the_channel_does_not_start_without_the_app_secret() -> None:
+    with pytest.raises(ValueError, match="secret"):
+        WhatsAppChannel(token="t", phone_number_id="p", verify_token="v", app_secret="")

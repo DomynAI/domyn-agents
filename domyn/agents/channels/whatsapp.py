@@ -6,6 +6,8 @@ Setup
    - ``WHATSAPP_TOKEN``      — permanent system user token
    - ``WHATSAPP_PHONE_ID``   — phone number ID (sender)
    - ``WHATSAPP_VERIFY_TOKEN`` — arbitrary string you set for webhook verification
+   - ``WHATSAPP_APP_SECRET`` — the app's secret (App settings → Basic), which Meta signs
+     every webhook request with
 2. No extra dependencies needed — uses ``httpx`` (already a core dependency) for
    outbound HTTP and the stdlib ``asyncio`` HTTP server for the inbound webhook.
 
@@ -21,6 +23,7 @@ Setup
            token=os.environ["WHATSAPP_TOKEN"],
            phone_number_id=os.environ["WHATSAPP_PHONE_ID"],
            verify_token=os.environ["WHATSAPP_VERIFY_TOKEN"],
+           app_secret=os.environ["WHATSAPP_APP_SECRET"],
            webhook_host="0.0.0.0",
            webhook_port=8080,
        )
@@ -63,6 +66,13 @@ How it works
   or a failure, and given up after ``TYPING_SECONDS``. There is no status message:
   WhatsApp does not let a business edit a message it sent, so each step would be a
   message of its own.
+* **Only Meta's requests are read.** Meta signs every webhook request with the app's
+  secret (``X-Hub-Signature-256``, an HMAC-SHA256 of the body); a request whose
+  signature is missing or wrong is refused with 403 and starts nothing. Without the
+  check, anyone who knows the webhook's address could write in the conversation of any
+  number, as that number, and have the agent answer it. The request is read whole, by
+  its ``Content-Length`` (at most ``MAX_BODY_BYTES``), since the signature covers every
+  byte of it.
 * ``conversation_id`` is the sender's WhatsApp phone number (wa_id).
 
 Limitations
@@ -72,12 +82,15 @@ Limitations
   implemented.
 * Downloading the resolved media URL requires the same Bearer token used for
   the Graph API — the URL alone is not enough (Meta signs it to the app).
-* No message deduplication (Meta may deliver the same message more than once).
-* No signature verification of incoming webhooks (add ``X-Hub-Signature-256``
-  check for production).
+* No deduplication of ordinary messages (Meta may deliver the same message more than
+  once); button replies are deduplicated.
+* Anyone can write to the bot's number: the signature proves a message comes from
+  that number, not that the number may use the agent.
 """
 
 import asyncio
+import hashlib
+import hmac
 import json
 import urllib.parse
 from asyncio import StreamReader, StreamWriter
@@ -111,6 +124,7 @@ TYPING_SECONDS = 600
 TYPING_RENEW_SECONDS = 20  # WhatsApp drops the indicator after 25 s
 MAX_TEXT_CHARS = 4000  # a text message's body holds at most 4096 characters
 MAX_BUTTON_TEXT_CHARS = 1024  # an interactive message's body
+MAX_BODY_BYTES = 1_000_000  # a webhook request's body; Meta's are a few kilobytes
 _SEEN_REPLIES = 256  # button replies remembered, to drop one Meta delivers again
 
 _WHATSAPP_MEDIA_TYPES: dict[str, FileType] = {
@@ -132,6 +146,9 @@ class WhatsAppChannel:
         The WhatsApp sender phone number ID (from Meta App dashboard).
     verify_token:
         The verification token you registered in the Meta webhook settings.
+    app_secret:
+        The Meta app's secret, which every webhook request is signed with: a request
+        without its signature is refused. Required.
     webhook_host:
         Host to bind the local webhook server.  Default: ``"0.0.0.0"``.
     webhook_port:
@@ -147,6 +164,7 @@ class WhatsAppChannel:
         token: str,
         phone_number_id: str,
         verify_token: str,
+        app_secret: str,
         webhook_host: str = "0.0.0.0",
         webhook_port: int = 8080,
         transcriber: Transcriber | Mapping[str, Any] | None = None,
@@ -154,6 +172,12 @@ class WhatsAppChannel:
         self._token = token
         self._phone_number_id = phone_number_id
         self._verify_token = verify_token
+        if not app_secret:
+            raise ValueError(
+                "WhatsAppChannel needs the Meta app's secret (App settings → Basic): "
+                "without it, anyone who knows the webhook's address could write as any number."
+            )
+        self._app_secret = app_secret.encode()
         self._webhook_host = webhook_host
         self._webhook_port = webhook_port
         self.transcriber = as_transcriber(transcriber)
@@ -219,19 +243,27 @@ class WhatsAppChannel:
     async def _handle_connection(self, reader: StreamReader, writer: StreamWriter) -> None:
         """Handle one HTTP connection from Meta's webhook."""
         try:
-            raw = await reader.read(65536)
-            if not raw:
-                return
-            request_line, rest = raw.split(b"\r\n", 1)
+            head = await reader.readuntil(b"\r\n\r\n")
+            request_line, _, header_block = head.partition(b"\r\n")
             method, path, _ = request_line.decode().split(" ", 2)
-
-            # Split headers from body
-            _header_block, _, body = rest.partition(b"\r\n\r\n")
+            headers = _headers(header_block)
 
             if method == "GET":
                 response = self._handle_verification(path)
             elif method == "POST":
-                response = await self._handle_webhook(body)
+                length = int(headers.get("content-length", "0") or 0)
+                if not 0 <= length <= MAX_BODY_BYTES:
+                    response = b"HTTP/1.1 413 Content Too Large\r\n\r\n"
+                else:
+                    # The whole body: the signature covers every byte of it.
+                    body = await reader.readexactly(length)
+                    if self._signed(body, headers.get("x-hub-signature-256", "")):
+                        response = await self._handle_webhook(body)
+                    else:
+                        logger.warning(
+                            "WhatsAppChannel: refused a request without a valid signature"
+                        )
+                        response = b"HTTP/1.1 403 Forbidden\r\n\r\n"
             else:
                 response = b"HTTP/1.1 405 Method Not Allowed\r\n\r\n"
 
@@ -241,6 +273,11 @@ class WhatsAppChannel:
             logger.debug("WhatsAppChannel: connection handler error: %s", exc)
         finally:
             writer.close()
+
+    def _signed(self, body: bytes, signature: str) -> bool:
+        """Whether Meta signed this body with the app's secret (``sha256=<hex>``)."""
+        expected = hmac.new(self._app_secret, body, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(f"sha256={expected}", signature.strip())
 
     def _handle_verification(self, path: str) -> bytes:
         """Respond to Meta's hub.challenge verification request."""
@@ -499,6 +536,16 @@ _FILE_TYPE_TO_WHATSAPP = {
     FileType.VIDEO: "video",
     FileType.DOCUMENT: "document",
 }
+
+
+def _headers(block: bytes) -> dict[str, str]:
+    """An HTTP request's headers, by lowercase name."""
+    headers: dict[str, str] = {}
+    for line in block.decode("latin-1").split("\r\n"):
+        name, sep, value = line.partition(":")
+        if sep:
+            headers[name.strip().lower()] = value.strip()
+    return headers
 
 
 def _button_reply(message: dict[str, Any]) -> str | None:
