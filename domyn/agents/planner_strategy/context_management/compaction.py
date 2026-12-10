@@ -80,6 +80,12 @@ the correction that belongs to the text it kept (``_rescale``); a record changed
 other way retires it, and so does another deployment, whose tokenizer counts the same
 text differently."""
 
+_TAGS_KEY = "context_tags"
+"""The context size each tool result was tagged with, per agent (``compaction_key``), in
+``InteractionContext.state``: ``{source: [estimated prefix, text]}``. A tag is written
+once and kept while everything before its result is unchanged, so the tags never cost
+the provider's prompt cache anything (``with_call_numbers``)."""
+
 _COPY_MARK = "#copy:"
 """Between an agent's name and an interaction id in the key of a copy's record and
 anchor (``compaction_key``)."""
@@ -114,7 +120,7 @@ def compaction_key(agent_name: str, context: Any) -> str:
 
 
 def forget_copy(state: dict[str, Any] | None, agent_name: str, interaction_id: str | None) -> bool:
-    """Drop the record and anchor a copy of ``agent_name`` kept under its own key,
+    """Drop the record, anchor and tags a copy of ``agent_name`` kept under its own key,
     once it has ended, and say whether there was any. The key names the copy's
     interaction, so nothing reads them again; kept, they would pile up in the
     conversation state with every batch. Nothing to drop for an agent that was
@@ -123,7 +129,13 @@ def forget_copy(state: dict[str, Any] | None, agent_name: str, interaction_id: s
         return False
     key = f"{agent_name}{_COPY_MARK}{interaction_id}"
     dropped = False
-    for table in (state.get(_RECORDS_KEY), state.get(_ANCHORS_KEY), state.get(_DECLINED_KEY)):
+    tables = (
+        state.get(_RECORDS_KEY),
+        state.get(_ANCHORS_KEY),
+        state.get(_DECLINED_KEY),
+        state.get(_TAGS_KEY),
+    )
+    for table in tables:
         if table and key in table:
             del table[key]
             dropped = True
@@ -551,7 +563,7 @@ class Budget(BaseModel):
     target_tokens: int | None = None
     """The size the model is asked to keep the request under, when the strategy lets it
     compact and leaves ``CompactionPolicy.max_context_tokens`` out of the threshold
-    (``CompactionStrategy.caps_threshold``). Read by the usage line only."""
+    (``CompactionStrategy.caps_threshold``)."""
     estimator: Any
 
     @property
@@ -606,6 +618,51 @@ class Budget(BaseModel):
         if self.correction_tokens and self.correction_base_tokens > 0 and measured > 0:
             room = room * self.correction_base_tokens // measured
         return min(keep_recent_tokens, room // 2)
+
+
+class ContextSizes(BaseModel):
+    """What the tag of each tool result measures the context against, under a strategy
+    that lets the model compact (``with_call_numbers``): the request as
+    ``Compactor.usage_metadata`` measures it, so the tag of the latest result is the
+    number the threshold is checked against."""
+
+    tool_definition_tokens: int = 0
+    """Estimated: they travel with every request, before every message."""
+    correction_tokens: int = 0
+    """The provider's count of the last request minus our estimate of it."""
+    correction_base_tokens: int = 0
+    """Our estimate of the request the correction was measured on."""
+    target_tokens: int | None = None
+    """The size the model is asked to try to keep the context under, when below
+    ``limit_tokens``."""
+    limit_tokens: int | None = None
+    """Where the context is compacted automatically; ``None`` when nothing will be."""
+
+    def total(self, prefix: int) -> int:
+        """The context up to a point estimated at ``prefix`` tokens (tool definitions
+        included), with the share of the correction that belongs to it: all of it once
+        ``prefix`` reaches past the text it was measured on, as every new result does."""
+        if self.correction_base_tokens <= 0:
+            return max(0, prefix + self.correction_tokens)
+        share = self.correction_tokens * min(prefix, self.correction_base_tokens)
+        return max(0, prefix + share // self.correction_base_tokens)
+
+    def describe(self, prefix: int) -> str:
+        """The tag's words for the context up to ``prefix`` (``CONTEXT_SO_FAR``)."""
+        text = CONTEXT_SO_FAR.format(total=self.total(prefix))
+        if self.target_tokens is not None:
+            text += KEEP_UNDER.format(target=self.target_tokens)
+        if self.limit_tokens is not None:
+            text += COMPACTED_AT.format(limit=self.limit_tokens)
+        return text
+
+
+CONTEXT_SO_FAR = "context so far ~{total:,} tokens"
+"""How large the context is up to a tool result, in its tag."""
+KEEP_UNDER = ", try to keep it under {target:,}"
+"""The size the model is asked to keep the context under, after ``CONTEXT_SO_FAR``."""
+COMPACTED_AT = " · compacted automatically at {limit:,}"
+"""Where the context is compacted automatically, after ``CONTEXT_SO_FAR``."""
 
 
 class CompactionOutcome(BaseModel):
@@ -1027,13 +1084,6 @@ class CompactionStrategy(ABC, BaseModel):
         resolves it, so a strategy that offers nothing changes no request."""
         return []
 
-    def request_notice(self, plan: "CompactionPlan") -> str | None:
-        """A line on the context's usage for the end of the request, or ``None``.
-
-        Asked by the planner after ``assess`` with the plan it made, so the number is
-        the one the threshold is checked against. ``None`` by default."""
-        return None
-
 
 class NoOpCompaction(CompactionStrategy):
     """Does nothing. Useful to switch off without dismantling the
@@ -1340,16 +1390,6 @@ class Compactor(BaseModel):
         """Carry the provider's last count over a change to the record made outside
         ``run`` (``compact_context``): ``_carry_anchor``."""
         return self._carry_anchor(state, key, generation, dropped)
-
-    def request_notice(
-        self, plan: CompactionPlan, tool_defs: list[dict[str, Any]] | None
-    ) -> str | None:
-        """The strategy's line on the context's usage, when it offered the model a tool
-        to act on it in this request (``tool_defs``): a line pointing to a tool the
-        model does not have would only mislead it."""
-        if not self.offers_model_tools(tool_defs):
-            return None
-        return self.strategy.request_notice(plan)
 
     def offers_model_tools(self, tool_defs: list[dict[str, Any]] | None) -> bool:
         """Whether a tool of the strategy (``model_tools``) is among ``tool_defs``."""
@@ -1700,6 +1740,42 @@ class Compactor(BaseModel):
             f"{usage.context_window or 'unknown'}"
         )
         return {CONTEXT_USAGE_METADATA_KEY: usage.model_dump()}
+
+    def context_sizes(
+        self,
+        usage: dict[str, Any],
+        agent: Any,
+        state: dict[str, Any] | None = None,
+        key: str | None = None,
+    ) -> ContextSizes:
+        """What the tags of a request's tool results measure the context against, from
+        the ``usage_metadata`` that goes out with it: the same correction and the same
+        threshold, so the tags and ``/context`` agree. The target is
+        ``CompactionPolicy.max_context_tokens`` when the strategy leaves it out of the
+        threshold (``caps_threshold``) and it is below the threshold."""
+        raw = usage.get(CONTEXT_USAGE_METADATA_KEY) or {}
+        limit = raw.get("threshold_tokens")
+        target = None if self.strategy.caps_threshold else self.policy.max_context_tokens
+        if target is not None and limit is not None and target >= limit:
+            target = None
+        correction, base = self._anchor(state, agent, key)
+        return ContextSizes(
+            tool_definition_tokens=int(raw.get("tool_definition_tokens") or 0),
+            correction_tokens=correction,
+            correction_base_tokens=base,
+            target_tokens=target,
+            limit_tokens=int(limit) if limit is not None else None,
+        )
+
+    def tags(self, state: dict[str, Any] | None, key: str) -> dict[str, Any] | None:
+        """Where the tags of ``key``'s tool results are kept (``_TAGS_KEY``)."""
+        if state is None:
+            return None
+        table = state.setdefault(_TAGS_KEY, {})
+        tags = table.get(key)
+        if not isinstance(tags, dict):
+            tags = table[key] = {}
+        return tags
 
     # --- messages no request can carry ---------------------------------------
     #
@@ -2611,36 +2687,16 @@ class TwoPhaseCompaction(CompactionStrategy):
         )
 
 
-USAGE_NOTICE = (
-    "[Context usage, written automatically, not by the user: about {current:,} of "
-    "{threshold:,} tokens ({share}%) used before the conversation is compacted "
-    "automatically. If earlier work is done and you no longer need it word for word, "
-    "compact_context lets you choose yourself what to compact. A short stretch that "
-    "would save few tokens is not worth compacting.]"
-)
-"""What `AgenticCompaction` adds at the end of a request near the threshold."""
-
-TARGET_USAGE_NOTICE = (
-    "[Context usage, written automatically, not by the user: about {current:,} tokens "
-    "used, {share}% of the {target:,} to keep the context under. If earlier work is "
-    "done and you no longer need it word for word, compact_context can free room. A "
-    "short stretch that would save few tokens is not worth compacting.]"
-)
-"""The same, when ``CompactionPolicy.max_context_tokens`` sets a size below the
-threshold for the model to keep the context under (``Budget.target_tokens``)."""
-
-
 class AgenticCompaction(CompactionStrategy):
     """The model chooses what to summarize, with ``compact_context``; at the threshold,
     ``fallback`` compacts as it would on its own.
 
-    Offers the tool (``model_tools``) and, once a request reaches
-    ``usage_notice_share`` of the threshold, a line saying so at its end
-    (``request_notice``), since the model has no other way to know how full its
-    context is: a suggestion, not an order. ``CompactionPolicy.max_context_tokens`` does not lower the threshold
-    here (``caps_threshold``): it is the size the line asks the model to keep the
-    context under, and ``fallback`` compacts only once a request would not fit the
-    window. The summary is written by ``summarizer``, as the automatic path
+    Offers the tool (``model_tools``); every tool result the model is shown then says
+    how large the context is up to it (``with_call_numbers``), since the model has no
+    other way to know. ``CompactionPolicy.max_context_tokens`` does not lower the
+    threshold here (``caps_threshold``): it is the size those tags ask the model to try
+    to keep the context under, and ``fallback`` compacts only once a request would not
+    fit the window. The summary is written by ``summarizer``, as the automatic path
     writes it, the reasoning included: the model chooses the stretch but does not
     see the reasoning of the messages in it. The summaries it makes are recorded like
     any other and put back by ``Compactor.replay`` whatever the strategy, so changing
@@ -2651,15 +2707,6 @@ class AgenticCompaction(CompactionStrategy):
 
     fallback: CompactionStrategy = Field(default_factory=lambda: TwoPhaseCompaction())
     """What happens at the threshold, when the model did not compact in time."""
-    usage_notice_share: float = Field(
-        default=0.8,
-        gt=0,
-        le=1,
-        description=(
-            "Share of the threshold from which a request ends with a line on the "
-            "context's usage (`USAGE_NOTICE`)."
-        ),
-    )
     summarizer: ConversationSummarizer = ConversationSummarizer()
     """Writes the summaries the model asks for."""
     llm_provider: Any = Field(
@@ -2700,25 +2747,6 @@ class AgenticCompaction(CompactionStrategy):
         return [COMPACT_CONTEXT]
 
     caps_threshold: ClassVar[bool] = False
-
-    def request_notice(self, plan: CompactionPlan) -> str | None:
-        """The usage line, from ``usage_notice_share`` of the size to keep the context
-        under: ``Budget.target_tokens`` when it is below the threshold, else the
-        threshold. None when a compaction is about to run on this very request: it will
-        say what it did."""
-        if plan.needed or plan.budget is None:
-            return None
-        threshold = plan.budget.threshold_tokens
-        target = plan.budget.target_tokens
-        current = plan.budget.current_tokens
-        on_target = target is not None and 0 < target < threshold
-        size = target if on_target and target is not None else threshold
-        if size <= 0 or current < self.usage_notice_share * size:
-            return None
-        share = round(100 * current / size)
-        if on_target:
-            return TARGET_USAGE_NOTICE.format(current=current, target=size, share=share)
-        return USAGE_NOTICE.format(current=current, threshold=size, share=share)
 
 
 def absorb_adjacent_summaries(messages: list[LLMMessage], begin: int, end: int) -> tuple[int, int]:
@@ -3027,15 +3055,6 @@ class CompactionConfig(BaseModel):
             "model did not. `None` uses `two_phase`."
         ),
     )
-    usage_notice_share: float | None = Field(
-        default=None,
-        gt=0,
-        le=1,
-        description=(
-            "`agentic` only: the share of the threshold from which a request ends with "
-            "a line on the context's usage. `None` uses the framework default, 0.8."
-        ),
-    )
     reserve_tokens: int | None = Field(
         default=None,
         description=(
@@ -3115,12 +3134,10 @@ def build_compactor(config: CompactionConfig) -> Compactor:
     if isinstance(strategy, AgenticCompaction):
         if config.fallback is not None:
             strategy.fallback = _fallback_strategy(config.fallback)
-        if config.usage_notice_share is not None:
-            strategy.usage_notice_share = config.usage_notice_share
-    elif config.fallback is not None or config.usage_notice_share is not None:
+    elif config.fallback is not None:
         get_logger().warning(
-            f"`fallback` and `usage_notice_share` apply to the `agentic` strategy only, "
-            f"not to `{config.strategy}`: ignored"
+            f"`fallback` applies to the `agentic` strategy only, not to `{config.strategy}`: "
+            "ignored"
         )
     if config.reasoning is not None:
         for summarizing in (strategy, getattr(strategy, "fallback", None)):

@@ -10,6 +10,7 @@ later rendering puts it back whatever the conversation has become.
 # No `from __future__ import annotations`: builds real agents.
 import json
 import re
+from datetime import UTC, datetime, timedelta, timezone
 from itertools import pairwise
 from typing import Any, ClassVar
 
@@ -33,11 +34,12 @@ from domyn.agents.planner_strategy.context_management.agentic import (
     choose_calls,
     compact_context,
     describe_message,
+    format_elapsed,
     numbered_responses,
     offered_compaction_tools,
+    result_times,
     select_span,
     with_call_numbers,
-    with_usage_notice,
 )
 from domyn.agents.planner_strategy.context_management.budget import HeuristicEstimator
 from domyn.agents.planner_strategy.context_management.compaction import (
@@ -52,6 +54,7 @@ from domyn.agents.planner_strategy.context_management.compaction import (
     CompactionPolicy,
     CompactionRecord,
     Compactor,
+    ContextSizes,
     PruneOnlyCompaction,
     SummaryOrigin,
     SummarySpan,
@@ -59,6 +62,7 @@ from domyn.agents.planner_strategy.context_management.compaction import (
     _summary_message,
     absorb_adjacent_summaries,
     build_compactor,
+    forget_copy,
     read_record,
     record_summary,
     restore_summaries,
@@ -910,131 +914,224 @@ class TestWhenTheToolIsOffered:
             await compact_context(1, 2)
 
 
-# --- the usage line -----------------------------------------------------------
+# --- the context in the tags ------------------------------------------------------
 
 
-def _plan(
-    current: int, threshold: int = 10_000, needed: bool = False, target: int | None = None
-) -> CompactionPlan:
-    budget = Budget(
-        context_window=threshold + 1_000,
-        reserve_tokens=1_000,
-        current_tokens=current,
-        target_tokens=target,
-        estimator=HeuristicEstimator(),
-    )
-    return CompactionPlan(needed=needed, budget=budget)
+def _tagged(message: LLMMessage) -> str:
+    content = message.content
+    text = content[0]["text"] if isinstance(content, list) else str(content)  # type: ignore[index]
+    return text.split("\n")[0]
 
 
-_OFFERED = [COMPACT_CONTEXT.tool_definition]
+def _context_total(tag: str) -> int:
+    found = re.search(r"context so far ~([\d,]+) tokens", tag)
+    assert found is not None, tag
+    return int(found.group(1).replace(",", ""))
 
 
-class TestTheUsageLine:
-    def test_from_the_share_of_the_threshold(self) -> None:
-        compactor = Compactor(strategy=AgenticCompaction())
+class _Counting(_Script):
+    """Reports a prompt count ``factors[i]`` times the estimate of request ``i``'s
+    messages, so the correction changes from one request to the next."""
 
-        notice = compactor.request_notice(_plan(8_500), _OFFERED)
+    factors: list[float] = Field(default_factory=list)
 
-        assert notice is not None
-        assert "8,500 of 10,000 tokens (85%)" in notice
-        assert "compact_context" in notice
+    async def generate(self, messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:
+        reply = await super().generate(messages, **kwargs)
+        factor = self.factors[len(self.requests) - 1]
+        counted = int(HeuristicEstimator().estimate_messages(messages) * factor)
+        return reply.model_copy(update={"usage": {"prompt_tokens": counted}})
 
-    def test_not_below_it(self) -> None:
-        compactor = Compactor(strategy=AgenticCompaction())
 
-        assert compactor.request_notice(_plan(7_900), _OFFERED) is None
+class TestTheContextInTheTags:
+    def test_the_size_to_aim_for_and_where_it_compacts(self) -> None:
+        sizes = ContextSizes(target_tokens=128_000, limit_tokens=180_000)
 
-    def test_the_share_is_configurable(self) -> None:
-        compactor = Compactor(strategy=AgenticCompaction(usage_notice_share=0.5))
+        assert sizes.describe(104_000) == (
+            "context so far ~104,000 tokens, try to keep it under 128,000 · "
+            "compacted automatically at 180,000"
+        )
+        assert ContextSizes(limit_tokens=180_000).describe(5) == (
+            "context so far ~5 tokens · compacted automatically at 180,000"
+        )
+        assert ContextSizes(target_tokens=9).describe(5) == (
+            "context so far ~5 tokens, try to keep it under 9"
+        )
 
-        assert compactor.request_notice(_plan(5_100), _OFFERED) is not None
+    def test_the_correction_goes_with_the_text_it_was_measured_on(self) -> None:
+        sizes = ContextSizes(correction_tokens=1_000, correction_base_tokens=4_000)
 
-    def test_not_when_a_compaction_runs_on_this_request(self) -> None:
-        compactor = Compactor(strategy=AgenticCompaction())
+        assert sizes.total(2_000) == 2_500, "half the text, half the correction"
+        assert sizes.total(4_000) == 5_000
+        assert sizes.total(6_000) == 7_000, "what was added since has no correction"
+        assert ContextSizes(correction_tokens=-50).total(20) == 0
 
-        assert compactor.request_notice(_plan(12_000, needed=True), _OFFERED) is None
+    def test_each_result_says_the_context_up_to_it(self) -> None:
+        estimator = HeuristicEstimator()
+        messages = [
+            LLMMessage(role="system", content="s"),
+            LLMMessage(role="user", content="list a"),
+            _call("c1", "s1", "a"),
+            _result("c1", "e1", "x" * 3_000),
+            LLMMessage(role="user", content="and b"),
+            _call("c2", "s2", "b"),
+            _result("c2", "e2", "y" * 30),
+        ]
+        sizes = ContextSizes(tool_definition_tokens=500, limit_tokens=50_000)
 
-    def test_not_when_the_tool_is_not_offered(self) -> None:
-        compactor = Compactor(strategy=AgenticCompaction())
+        out = with_call_numbers(list(messages), call_numbers(messages), estimator, sizes)
 
-        assert compactor.request_notice(_plan(9_000), []) is None
+        first, second = _tagged(out[3]), _tagged(out[6])
+        assert first.startswith("[call 1 · context so far ~")
+        assert second.startswith("[call 2 · context so far ~")
+        assert _context_total(first) == 500 + estimator.estimate_messages(messages[:4])
+        assert _context_total(second) == 500 + estimator.estimate_messages(messages)
+        assert first.endswith("compacted automatically at 50,000]")
 
-    def test_with_a_target_it_counts_against_the_target(self) -> None:
-        compactor = Compactor(strategy=AgenticCompaction())
+    def test_a_tag_is_written_again_while_what_precedes_it_is_unchanged(self) -> None:
+        estimator = HeuristicEstimator()
+        messages = [
+            LLMMessage(role="user", content="list a"),
+            _call("c1", "s1", "a"),
+            _result("c1", "e1", "out"),
+        ]
+        tags: dict[str, Any] = {}
+        before = ContextSizes(limit_tokens=10_000)
+        with_call_numbers(list(messages), call_numbers(messages), estimator, before, tags)
 
-        notice = compactor.request_notice(_plan(4_200, target=5_000), _OFFERED)
+        # A new count and another threshold: the tag already sent stays as it was.
+        after = ContextSizes(correction_tokens=900, correction_base_tokens=100, limit_tokens=20_000)
+        longer = [
+            *messages,
+            LLMMessage(role="user", content="more"),
+            _call("c2", "s2", "b"),
+            _result("c2", "e2", "x"),
+        ]
+        out = with_call_numbers(list(longer), call_numbers(longer), estimator, after, tags)
 
-        assert notice is not None
-        assert "about 4,200 tokens used, 84% of the 5,000 to keep the context under" in notice
-        assert "compacted" not in notice
-        assert compactor.request_notice(_plan(3_900, target=5_000), _OFFERED) is None
+        assert _tagged(out[2]).endswith("compacted automatically at 10,000]")
+        assert _tagged(out[5]).endswith("compacted automatically at 20,000]")
+        assert set(tags) == {"e1", "e2"}
 
-    def test_past_the_target_it_keeps_saying_so(self) -> None:
-        compactor = Compactor(strategy=AgenticCompaction())
+        # Something before it changed: the cache is lost from there anyway, so it is
+        # written again, and a result no longer in the request is forgotten.
+        changed = [LLMMessage(role="user", content="list a, please"), *longer[1:3]]
+        out = with_call_numbers(list(changed), call_numbers(changed), estimator, after, tags)
 
-        notice = compactor.request_notice(_plan(7_000, target=5_000), _OFFERED)
+        assert _tagged(out[2]).endswith("compacted automatically at 20,000]")
+        assert set(tags) == {"e1"}
 
-        assert notice is not None
-        assert "140% of the 5,000" in notice
+    def test_the_time_into_the_turn(self) -> None:
+        start = datetime(2026, 1, 1, 9, 0, 0)
 
-    def test_a_target_above_the_threshold_is_the_threshold(self) -> None:
-        compactor = Compactor(strategy=AgenticCompaction())
+        def event(event_id: str, turn: str | None, seconds: int) -> BaseEvent:
+            return BaseEvent(
+                event_type=ExecutionEventType.TOOL_END,
+                author=AGENT,
+                event_id=event_id,
+                turn_id=turn,
+                timestamp=start + timedelta(seconds=seconds),
+            )
 
-        notice = compactor.request_notice(_plan(8_500, target=50_000), _OFFERED)
+        aware = event("aware", "t1", 0).model_copy(
+            update={"timestamp": datetime(2026, 1, 1, 10, tzinfo=UTC)}
+        )
+        times = result_times(
+            [
+                event("a", "t1", 0),
+                event("b", "t1", 725),
+                event("c", "t2", 900),
+                event("d", "t2", 945),
+                event("e", None, 5),
+                aware,
+            ]
+        )
 
-        assert notice is not None
-        assert "8,500 of 10,000 tokens (85%)" in notice
+        assert times == {
+            "a": timedelta(0),
+            "b": timedelta(seconds=725),
+            "c": timedelta(0),
+            "d": timedelta(seconds=45),
+        }
+        assert [format_elapsed(timedelta(seconds=n)) for n in (45, 725, 3_780)] == [
+            "45s",
+            "12m 05s",
+            "1h 03m",
+        ]
 
-    def test_it_reads_as_a_suggestion_against_short_stretches(self) -> None:
-        compactor = Compactor(strategy=AgenticCompaction())
+        messages = [
+            LLMMessage(role="user", content="list a"),
+            _call("c1", "s1", "a"),
+            _result("c1", "b", "x"),
+        ]
+        out = with_call_numbers(
+            list(messages), call_numbers(messages), HeuristicEstimator(), times=times
+        )
+        assert _tagged(out[2]).startswith("[call 1 · 12m 05s into the turn · context so far ~")
 
-        for plan in (_plan(8_500), _plan(4_200, target=5_000)):
-            notice = compactor.request_notice(plan, _OFFERED)
-            assert notice is not None
-            assert "Call compact_context" not in notice
-            assert "would save few tokens is not worth compacting" in notice
+    def test_a_copy_forgets_its_tags_with_its_record(self) -> None:
+        state: dict[str, Any] = {}
+        Compactor(strategy=AgenticCompaction()).tags(state, f"{AGENT}#copy:i1")["e1"] = [1, "x"]
 
-    def test_not_under_another_strategy(self) -> None:
-        assert Compactor().request_notice(_plan(9_000), _OFFERED) is None
-
-    def test_it_joins_the_last_user_message(self) -> None:
-        messages = [LLMMessage(role="system", content="s"), LLMMessage(role="user", content="q")]
-        original = messages[-1]
-
-        out = with_usage_notice(messages, "[usage]")
-
-        assert [m.role for m in out] == ["system", "user"]
-        assert out[-1].content == "q\n\n[usage]"
-        assert original.content == "q", "the original was changed"
-
-    def test_it_is_a_message_of_its_own_after_tool_results(self) -> None:
-        messages = [_call("c1", "s1", "x"), _result("c1", "e1", "out")]
-
-        out = with_usage_notice(messages, "[usage]")
-
-        assert (out[-1].role, out[-1].content) == ("user", "[usage]")
+        assert forget_copy(state, AGENT, "i1")
+        assert state["context_tags"] == {}
 
     @pytest.mark.asyncio
-    async def test_it_ends_a_request_near_the_threshold_and_is_never_stored(self) -> None:
-        provider = _Script(replies=[_answer("one"), _answer("two")])
+    async def test_through_a_runner_with_the_size_to_aim_for(self) -> None:
+        provider = _Script(replies=[*_first_turn()])
         provider.context_window = 100_000
-        agent = _agent(provider, {"strategy": "agentic", "usage_notice_share": 0.001})
-        runner = Runner()
+        agent = _agent(provider, {"strategy": "agentic", "max_context_tokens": 5_000})
 
-        await _turn(runner, agent, "hello", "notice")
-        await _turn(runner, agent, "again", "notice")
+        await _turn(Runner(), agent, "list a and b", "aim")
 
-        assert "[Context usage" in str(provider.requests[0][-1].content)
-        second = provider.requests[1]
-        assert sum("[Context usage" in str(m.content) for m in second) == 1
-        assert "[Context usage" in str(second[-1].content)
+        tags = [_tagged(m) for m in provider.requests[1] if m.role == "tool"]
+        assert len(tags) == 2
+        assert all(re.match(r"\[call 1 · \d+s into the turn · context so far ~", t) for t in tags)
+        threshold = agent.planner.compactor.assess(provider.requests[1], agent).threshold_tokens  # type: ignore[attr-defined]
+        for tag in tags:
+            assert (
+                f", try to keep it under 5,000 · compacted automatically at {threshold:,}]" in tag
+            )
+        assert _context_total(tags[0]) < _context_total(tags[1])
+
+    @pytest.mark.asyncio
+    async def test_without_a_known_window_it_says_the_size_alone(self) -> None:
+        provider = _Script(replies=[*_first_turn()])
+        await _turn(Runner(), _agent(provider), "list a and b", "unknown")
+
+        tags = [_tagged(m) for m in provider.requests[1] if m.role == "tool"]
+        assert tags and all(tag.endswith(" tokens]") for tag in tags)
+
+    @pytest.mark.asyncio
+    async def test_a_new_count_changes_no_request_already_sent(self) -> None:
+        provider = _Counting(
+            replies=[
+                *_first_turn(),
+                _calls(_tool_call("c3", "look", {"path": "c.txt", "reasoning": "look at c"})),
+                _answer("Done."),
+            ],
+            factors=[1.5, 2.0, 2.5, 3.0],
+        )
+        provider.context_window = 100_000
+        runner, agent = Runner(), _agent(provider)
+        await _turn(runner, agent, "list a and b", "counted")
+
+        await _turn(runner, agent, "now read c", "counted")
+
+        for earlier, later in pairwise(provider.requests):
+            assert [m.model_dump() for m in later[: len(earlier)]] == [
+                m.model_dump() for m in earlier
+            ]
+        # The latest result carries the provider's correction: more than the estimate.
+        last = provider.requests[-1]
+        latest = _context_total(_tagged([m for m in last if m.role == "tool"][-1]))
+        assert latest > HeuristicEstimator().estimate_messages(last)
 
 
 # --- the call numbers -----------------------------------------------------------
 
 
 class TestTheCallNumbers:
-    def test_each_result_carries_its_number_and_both_sizes(self) -> None:
+    def test_each_result_carries_its_number_and_the_context_up_to_it(self) -> None:
         estimator = HeuristicEstimator()
         both = LLMMessage(
             role="assistant",
@@ -1051,25 +1148,17 @@ class TestTheCallNumbers:
             _result("c2", "e2", [{"type": "text", "text": "y"}]),  # type: ignore[arg-type]
             LLMMessage(role="assistant", content="done"),
         ]
-        outputs = [estimator.estimate_messages([m]) for m in messages[3:5]]
-
         out = with_call_numbers(list(messages), call_numbers(messages), estimator)
 
-        first = re.match(
-            r"\[call 1 · call ~([\d,]+) tokens · output ~([\d,]+) tokens\]\n", str(out[3].content)
-        )
+        first = re.match(r"\[call 1 · context so far ~([\d,]+) tokens\]\n", str(out[3].content))
         assert first is not None
-        assert int(first.group(2).replace(",", "")) == outputs[0]
+        assert int(first.group(1).replace(",", "")) == estimator.estimate_messages(messages[:4])
         second = re.match(
-            r"\[call 1 · call ~([\d,]+) tokens · output ~([\d,]+) tokens\]",
-            out[4].content[0]["text"],
-        )  # type: ignore[index]
+            r"\[call 1 · context so far ~([\d,]+) tokens\]$",
+            out[4].content[0]["text"],  # type: ignore[index]
+        )
         assert second is not None
-        assert int(second.group(2).replace(",", "")) == outputs[1]
-        # The two calls add up to their message: its text and reasoning on the first.
-        calls = int(first.group(1).replace(",", "")) + int(second.group(1).replace(",", ""))
-        assert calls == estimator.estimate_messages([both])
-        assert int(first.group(1).replace(",", "")) > int(second.group(1).replace(",", ""))
+        assert int(second.group(1).replace(",", "")) == estimator.estimate_messages(messages[:5])
         for index in (0, 1, 2, 5):
             assert out[index] is messages[index], "a message other than a result was changed"
         assert str(messages[3].content).startswith("xxx"), "the original was changed"
@@ -1137,14 +1226,11 @@ class TestConfiguration:
         assert isinstance(compactor.strategy.fallback, TwoPhaseCompaction)
         assert compactor.strategy_name == "agentic"
 
-    def test_its_fallback_and_share(self) -> None:
-        compactor = build_compactor(
-            CompactionConfig(strategy="agentic", fallback="prune_only", usage_notice_share=0.6)
-        )
+    def test_its_fallback(self) -> None:
+        compactor = build_compactor(CompactionConfig(strategy="agentic", fallback="prune_only"))
 
         assert isinstance(compactor.strategy, AgenticCompaction)
         assert isinstance(compactor.strategy.fallback, PruneOnlyCompaction)
-        assert compactor.strategy.usage_notice_share == 0.6
 
     def test_an_unknown_or_agentic_fallback_is_two_phase(self) -> None:
         for name in ("nonsense", "agentic"):
@@ -1167,10 +1253,6 @@ class TestConfiguration:
         compactor = build_compactor(CompactionConfig(strategy="prune_only", fallback="noop"))
 
         assert isinstance(compactor.strategy, PruneOnlyCompaction)
-
-    def test_a_share_out_of_range_is_refused(self) -> None:
-        with pytest.raises(ValueError):
-            CompactionConfig(strategy="agentic", usage_notice_share=1.5)
 
     def test_it_replays_with_the_fallbacks_pruner(self) -> None:
         strategy = AgenticCompaction()

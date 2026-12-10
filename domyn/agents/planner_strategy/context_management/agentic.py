@@ -4,7 +4,8 @@ Offered by ``AgenticCompaction`` (``compaction.py``), which the configuration se
 as its compaction strategy. The model names the calls to compact by number: every
 response of the model that called tools has one, from 1, shared by all its calls, and
 each tool result the model is shown starts with it (``with_call_numbers``), with the
-estimated size of the call and of the result. The numbers are counted on the
+time into the turn at which the result came and the size of the context up to and
+including it. The numbers are counted on the
 conversation rendered from its events, before any compaction is put back
 (``numbered_responses``), so they never change: a call compacted keeps its number, and
 so does every call after it.
@@ -25,6 +26,8 @@ through the reserved ``context_compaction`` argument.
 """
 
 # No `from __future__ import annotations`: FunctionTool reads the annotations.
+from collections.abc import Iterable
+from datetime import datetime, timedelta
 from itertools import pairwise
 from typing import Any, Self
 
@@ -47,6 +50,7 @@ from domyn.agents.planner_strategy.context_management.compaction import (
     AgenticCompaction,
     CompactionRecord,
     Compactor,
+    ContextSizes,
     SummaryOrigin,
     SummarySpan,
     ToolResultPruner,
@@ -585,49 +589,99 @@ def offered_compaction_tools(agent: BaseAgent) -> list[FunctionTool]:
     return [tool for tool in compactor.strategy.model_tools() if isinstance(tool, FunctionTool)]
 
 
-CALL_TAG = "[call {number} · call ~{call:,} tokens · output ~{output:,} tokens]"
-"""What starts each tool result the model is shown under `agentic`."""
+CALL_TAG = "[call {number} · {context}]"
+"""What starts each tool result the model is shown under `agentic`: the call's number,
+when the result came (``ELAPSED``) and the context up to and including it
+(``ContextSizes.describe``)."""
+
+ELAPSED = "{elapsed} into the turn · "
+"""How long after its turn started a result came, in its tag."""
 
 
-def _call_tokens(messages: list[LLMMessage], estimator: TokenEstimator) -> dict[str, int]:
-    """The estimated size of each call of ``messages``, by its id: its own arguments,
-    plus, for the first call of a response, the text and reasoning of the assistant
-    message carrying it, so that the calls of a response add up to its message."""
-    empty = estimator.estimate_messages([LLMMessage(role="assistant", content=None)])
-    sizes: dict[str, int] = {}
-    for message in messages:
-        if message.role != "assistant" or not message.tool_calls:
+def format_elapsed(elapsed: timedelta) -> str:
+    """``elapsed`` as ``45s``, ``12m 05s`` or ``1h 03m``."""
+    seconds = max(0, int(elapsed.total_seconds()))
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes:02d}m"
+    if minutes:
+        return f"{minutes}m {seconds:02d}s"
+    return f"{seconds}s"
+
+
+def result_times(events: Iterable[Any]) -> dict[str, timedelta]:
+    """How long after its turn started each event of ``events`` came, by event id: from
+    the earliest event of the same turn among them. A fact about the event, so a tag
+    that says it never changes. An event with no turn, or whose timestamp cannot be
+    compared with its turn's start (one naive, one aware), is left out."""
+    events = list(events)
+    starts: dict[str, datetime] = {}
+    for event in events:
+        turn, at = getattr(event, "turn_id", None), getattr(event, "timestamp", None)
+        if not turn or not isinstance(at, datetime):
             continue
-        for index, call in enumerate(message.tool_calls):
-            if index == 0:
-                alone = message.model_copy(update={"tool_calls": [call]})
-                size = estimator.estimate_messages([alone])
-            else:
-                alone = LLMMessage(role="assistant", content=None, tool_calls=[call])
-                size = estimator.estimate_messages([alone]) - empty
-            if call.id:
-                sizes[call.id] = size
-    return sizes
+        try:
+            if turn not in starts or at < starts[turn]:
+                starts[turn] = at
+        except TypeError:
+            continue
+    times: dict[str, timedelta] = {}
+    for event in events:
+        turn, event_id = getattr(event, "turn_id", None), getattr(event, "event_id", None)
+        if not turn or not event_id or turn not in starts:
+            continue
+        try:
+            times[event_id] = event.timestamp - starts[turn]
+        except TypeError:
+            continue
+    return times
 
 
 def with_call_numbers(
-    messages: list[LLMMessage], numbers: dict[str, int], estimator: TokenEstimator
+    messages: list[LLMMessage],
+    numbers: dict[str, int],
+    estimator: TokenEstimator,
+    sizes: ContextSizes | None = None,
+    tags: dict[str, Any] | None = None,
+    times: dict[str, timedelta] | None = None,
 ) -> list[LLMMessage]:
     """``messages`` with each tool result starting with the number of the call it
-    answers (``numbers``, from ``call_numbers``) and the estimated size of the call and
-    of the result (``CALL_TAG``). Nothing else is tagged: the model's own messages would
-    be text it reads as its own, and imitates. The list is changed in place and
-    returned; a message changed is a copy."""
-    sizes = _call_tokens(messages, estimator)
+    answers (``numbers``, from ``call_numbers``), how long into its turn it came
+    (``times``, by the result's source, ``result_times``) and the size of the context up
+    to and including it (``CALL_TAG``): ``sizes``' tool
+    definitions plus every message before it, with its share of the provider's
+    correction. Nothing else is tagged: the model's own messages would be text it reads
+    as its own, and imitates.
+
+    A tag depends only on what comes before its result, and is kept in ``tags`` (state,
+    by the result's source) with the estimate it was written for: while that estimate is
+    the same, the same words are written again, whatever the correction or the
+    threshold have become since. So a tag changes only where the request has already
+    changed before it, and never costs the provider's prompt cache anything; the latest
+    result's is the number the threshold is checked against. ``tags`` is left holding
+    the results of this request only.
+
+    The list is changed in place and returned; a message changed is a copy."""
+    sizes = sizes or ContextSizes()
+    kept: dict[str, Any] = {}
+    prefix = sizes.tool_definition_tokens
     for position, message in enumerate(messages):
+        prefix += int(estimator.estimate_messages([message]))
         call_id = message.tool_call_id or ""
         if message.role != "tool" or call_id not in numbers:
             continue
-        tag = CALL_TAG.format(
-            number=numbers[call_id],
-            call=sizes.get(call_id, 0),
-            output=estimator.estimate_messages([message]),
-        )
+        source = message.source_event_id or call_id
+        stored = (tags or {}).get(source)
+        if isinstance(stored, list) and len(stored) == 2 and stored[0] == prefix:
+            context = str(stored[1])
+        else:
+            elapsed = (times or {}).get(source)
+            context = sizes.describe(prefix)
+            if elapsed is not None:
+                context = ELAPSED.format(elapsed=format_elapsed(elapsed)) + context
+        kept[source] = [prefix, context]
+        tag = CALL_TAG.format(number=numbers[call_id], context=context)
         if isinstance(message.content, str):
             content: Any = f"{tag}\n{message.content}"
         elif isinstance(message.content, list):
@@ -635,22 +689,9 @@ def with_call_numbers(
         else:
             continue
         messages[position] = message.model_copy(update={"content": content})
-    return messages
-
-
-def with_usage_notice(messages: list[LLMMessage], notice: str) -> list[LLMMessage]:
-    """``messages`` ending with ``notice``: in the last message when it is the user's
-    text, so that two user messages are never sent in a row, else as a message of its
-    own. The list is changed in place and returned; a message changed is a copy."""
-    last = messages[-1] if messages else None
-    if last is not None and last.role == "user" and isinstance(last.content, str):
-        messages[-1] = last.model_copy(update={"content": f"{last.content}\n\n{notice}"})
-    elif last is not None and last.role == "user" and isinstance(last.content, list):
-        messages[-1] = last.model_copy(
-            update={"content": [*last.content, {"type": "text", "text": notice}]}
-        )
-    else:
-        messages.append(LLMMessage(role="user", content=notice))
+    if tags is not None:
+        tags.clear()
+        tags.update(kept)
     return messages
 
 
@@ -661,27 +702,32 @@ async def compact_context(
     summarize: bool = False,
     context_compaction: ContextCompaction | None = None,
 ) -> str:
-    """Compact earlier tool calls of this conversation, to keep context small.
+    """Compact earlier tool calls of this conversation, to keep the context small.
 
     Every response of yours that called tools has a number, from 1, shared by all its
-    calls. Each tool result starts with a tag, [call N · call ~C tokens · output ~O
-    tokens]: the number, the estimated size of the call and of the result. Numbers never
-    change: a compacted call keeps its number, and so does every other. Name the calls
-    to compact by number, from first to last, both included.
+    calls. Each tool result starts with a tag giving that number, how long into the turn
+    it came and the size of the context so far, that result included. Numbers never
+    change: a compacted call keeps its number, and so does every other. Name the calls to
+    compact by number, from first to last, both included.
+
+    Going over the size the tags ask you to keep the context under is fine if you need
+    all previous calls and they cannot be compacted. The best moment to compact is when
+    you finish a sub-task. Compact selectively. Decide which outputs you will need again
+    later (if any) and leave them as they are, compacting the stretches around them, one
+    call per stretch in the same response. Several calls in one response run in order,
+    and since numbers never change, every range stays valid.
+    Compacting changes earlier messages, so the cached prompt is lost from the earliest
+    change on: several stretches in one response cost no more than one, while compacting
+    again a step later loses the cache again.
 
     By default (summarize false) no model is called: each output of those calls is
     replaced by a line saying what it was and how to read it again, and the calls and
-    every message stay. This saves the output tokens. With summarize true the
-    model summarizes everything from call first to the results of call last into one
-    message, the messages between them included. A summary cannot include the user's
-    latest request: summarize the calls before it and those after it with a range each.
-    This also saves the call tokens: use it for finished work you need only the gist of.
-
-    Compact what you no longer need word for word: long tool outputs, file reads,
-    finished sub-tasks, abandoned attempts. A compaction changes earlier messages, so the
-    cached prompt is lost from there on: a range that would save little is not worth a
-    call. Pruned calls can be summarized later, when more room is needed. The result
-    says what was compacted.
+    every message stay. With summarize true another model summarizes everything from
+    call first to the results of call last into one message, the messages between them
+    included. That also removes the calls: use it for finished work you need only the
+    gist of. A summary cannot include the user's latest request: summarize the calls
+    before it and those after it with a range each. Pruned calls can be summarized
+    later. The result says what was compacted.
 
     Args:
         first: Number of the first call to compact.

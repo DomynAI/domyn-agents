@@ -74,8 +74,8 @@ from domyn.agents.planner_strategy.context_injection import (
 )
 from domyn.agents.planner_strategy.context_management.agentic import (
     call_numbers,
+    result_times,
     with_call_numbers,
-    with_usage_notice,
 )
 from domyn.agents.planner_strategy.context_management.compaction import (
     Compactor,
@@ -811,14 +811,25 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                 messages, tool_defs, agent, interaction_context.state, turn_context, key=record
             )
             # For a strategy that lets the model compact (`agentic`), the numbers it
-            # names calls by, and how full the context is, at the end of this request
-            # alone. Neither is stored, so they never pile up in the history, and the
-            # usage line goes once the context is smaller.
+            # names calls by and how large the context is up to each result. Added to
+            # the request only, never to the history; each tag is kept in the state
+            # and written again unchanged while what precedes its result is.
             if offers_tools:
-                messages = with_call_numbers(messages, numbers, self.compactor.estimator)
-            notice = self.compactor.request_notice(compaction_plan, tool_defs)
-            if notice:
-                messages = with_usage_notice(messages, notice)
+                messages = with_call_numbers(
+                    messages,
+                    numbers,
+                    self.compactor.estimator,
+                    self.compactor.context_sizes(
+                        usage_metadata, agent, interaction_context.state, record
+                    ),
+                    self.compactor.tags(interaction_context.state, record),
+                    result_times(
+                        [
+                            *interaction_context.conversation_history,
+                            *interaction_context.interaction_history,
+                        ]
+                    ),
+                )
 
             # ── LLM invocation ────────────────────────────────────────────────
             response: LLMResponse | None = None
