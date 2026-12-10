@@ -18,6 +18,7 @@ An LLM provider connects an agent to a model. Every `Agent` has one (`llm_provid
 | `vllm` | `VLLMProvider` | OpenAI Chat Completions, as served by vLLM | none, `url` is required | none |
 | `cerebras` | `CerebrasProvider` | Cerebras Chat Completions | `https://api.cerebras.ai/v1/chat/completions` | `CEREBRAS_API_KEY` |
 | `open_router` | `OpenRouterProvider` | OpenRouter Chat Completions | `https://openrouter.ai/api/v1/chat/completions` | `OPENROUTER_API_KEY` |
+| `opencode_go` | `OpenCodeGoProvider` | OpenCode Go Chat Completions | `https://opencode.ai/inference/go/openai/v1/chat/completions` | `OPENCODE_API_KEY` |
 | `custom` | `CustomLLMProvider` | Any OpenAI-compatible Chat Completions endpoint | none, `url` is required | none |
 
 The key variable is read when `api_key` is not given. For `openai` and `cerebras` it is read once, when `domyn.agents.llm` is first imported, so set it before that import, or pass `api_key` explicitly. `cerebras` refuses to start without a key; `openai` starts and sends no key.
@@ -167,6 +168,26 @@ llm_providers:
       temperature: 0.7
       max_tokens: 512
 ```
+
+### `opencode_go`
+
+Select OpenCode Go in `domyn setup` or `/model`, or declare it in YAML:
+
+```yaml
+llm_providers:
+  - name: coding
+    type: opencode_go
+    model_name: kimi-k3
+    api_key: ${OPENCODE_API_KEY}
+```
+
+This provider reuses `custom` for inference and streaming, including its `body`
+and `headers` options. During a runner turn, it derives `x-opencode-session` from
+the stored conversation ID as a UUID. The UUID stays the same for auxiliary
+requests and resumed turns in that conversation. Calls outside the runner get
+a random UUID per request.
+
+See [OpenCode Go](https://opencode.ai/docs/console/go/) for models and use requirements.
 
 ## Your own provider
 
