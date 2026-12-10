@@ -14,9 +14,10 @@ import httpx
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     ValidationError,
     field_validator,
-    PrivateAttr, model_validator,
+    model_validator,
 )
 
 from domyn.agents.core import TOKEN_USAGE_METADATA_KEY
