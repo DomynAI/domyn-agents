@@ -103,9 +103,10 @@ class TwoPhaseCompaction(CompactionStrategy):
             return CompactionOutcome(messages=messages, changed=False)
 
         # --- phase one: deterministic, free -------------------------------
-        after_pruning, pruned, pruned_ids = self.pruner.prune_split(
-            split, policy.prune_tool_results_over_chars, state
+        earlier, pruned, pruned_ids = self.pruner.prune_older(
+            split.head + split.middle, policy.prune_tool_results_over_chars, state
         )
+        after_pruning = earlier + split.tail
         pruned_note = f"context compacted: {pruned} old tool outputs dropped"
         if budget.tokens_for(after_pruning) <= budget.threshold_tokens * self.prune_target:
             if not pruned:
