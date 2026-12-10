@@ -7,21 +7,11 @@ from pydantic import BaseModel, Field, model_validator
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
-from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
-    AgenticCompaction,
-    default_fallback,
-)
-from domyn.agents.planner_strategy.context_management.compaction.strategies.base import (
-    CompactionStrategy,
-)
 from domyn.agents.planner_strategy.context_management.compaction.strategies.registry import (
-    build_strategy,
+    strategy_class,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.summarizer import (
     SummaryReasoning,
-)
-from domyn.agents.planner_strategy.context_management.compaction.strategies.two_phase import (
-    TwoPhaseCompaction,
 )
 
 
@@ -113,18 +103,19 @@ class CompactionConfig(BaseModel):
 
 
 def build_compactor(config: CompactionConfig) -> Compactor:
-    """Build the compactor described by the config.
+    """Build the compactor described by the config: the strategy builds itself
+    (``CompactionStrategy.from_config``).
 
     An unknown strategy name falls back to the default with a warning rather than
     killing the session: a typo in one configuration line should not stop someone
     from working, and the warning is what gets it fixed.
     """
     try:
-        strategy = build_strategy(config.strategy)
+        strategy = strategy_class(config.strategy)
     except ValueError as exc:
         # The error names the configured strategy and the known ones: configuration, no content.
         get_logger().warning(f"{exc}; using the default compaction strategy instead")
-        strategy = build_strategy(CompactionConfig().strategy)
+        strategy = strategy_class(CompactionConfig().strategy)
 
     # Built field by field rather than from a dict of overrides: `**kwargs` into a
     # model whose first field is a bool defeats type checking on every other one.
@@ -135,41 +126,4 @@ def build_compactor(config: CompactionConfig) -> Compactor:
         policy.keep_recent_tokens = config.keep_recent_tokens
     if config.max_context_tokens is not None:
         policy.max_context_tokens = config.max_context_tokens
-    if isinstance(strategy, AgenticCompaction):
-        if config.fallback is not None:
-            strategy.fallback = _fallback_strategy(config.fallback)
-        if config.usage_notice_share is not None:
-            strategy.usage_notice_share = config.usage_notice_share
-    elif config.fallback is not None or config.usage_notice_share is not None:
-        get_logger().warning(
-            f"`fallback` and `usage_notice_share` apply to the `agentic` strategy only, "
-            f"not to `{config.strategy}`: ignored"
-        )
-    if config.reasoning is not None:
-        for summarizing in (strategy, getattr(strategy, "fallback", None)):
-            if isinstance(summarizing, TwoPhaseCompaction | AgenticCompaction):
-                summarizing.summarizer = summarizing.summarizer.model_copy(
-                    update={"reasoning": config.reasoning}
-                )
-    if config.prune_target is not None:
-        for pruning in (strategy, getattr(strategy, "fallback", None)):
-            if isinstance(pruning, TwoPhaseCompaction):
-                pruning.prune_target = config.prune_target
-    return Compactor(strategy=strategy, policy=policy)
-
-
-def _fallback_strategy(name: str) -> CompactionStrategy:
-    """The strategy named as `agentic`'s fallback: the default one for a name that is
-    unknown, or is `agentic` itself, with a warning, as for the strategy itself."""
-    if name == AgenticCompaction.type:
-        get_logger().warning("the fallback of `agentic` cannot be `agentic`; using `two_phase`")
-        return default_fallback()
-    # Named or left out, `two_phase` is the same fallback: with the fallback's prune target.
-    if name == TwoPhaseCompaction.type:
-        return default_fallback()
-    try:
-        return build_strategy(name)
-    except ValueError as exc:
-        # The error names the configured strategy and the known ones: configuration, no content.
-        get_logger().warning(f"{exc}; using `two_phase` as the fallback instead")
-        return default_fallback()
+    return Compactor(strategy=strategy.from_config(config), policy=policy)
