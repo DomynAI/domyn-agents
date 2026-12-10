@@ -24,8 +24,10 @@ from domyn.agents.planner_strategy.context_management.compaction.state import (
     add_to_record,
     read_record,
 )
-from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+from domyn.agents.planner_strategy.context_management.compaction.strategies.noop import (
     NoOpCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.prune_only import (
     PruneOnlyCompaction,
 )
 from domyn.agents.planner_strategy.context_management.compaction.usage import (

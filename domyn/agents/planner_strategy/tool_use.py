@@ -73,13 +73,13 @@ from domyn.agents.planner_strategy.context_injection import (
     turn_context_messages,
     with_skills,
 )
-from domyn.agents.planner_strategy.context_management.compaction.agentic import (
+from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
+from domyn.agents.planner_strategy.context_management.compaction.state import compaction_key
+from domyn.agents.planner_strategy.context_management.compaction.strategies.compact_context import (
     call_numbers,
     with_call_numbers,
     with_usage_notice,
 )
-from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
-from domyn.agents.planner_strategy.context_management.compaction.state import compaction_key
 from domyn.agents.planner_strategy.context_management.compaction.window import (
     window_from_cut_answer,
 )

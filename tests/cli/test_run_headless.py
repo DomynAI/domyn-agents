@@ -21,10 +21,12 @@ from domyn.agents.instructions import load_declared
 from domyn.agents.interfaces.cli import config as cli_config
 from domyn.agents.interfaces.cli.state import CliState
 from domyn.agents.loader import load_application_from_file
-from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     DEFAULT_FALLBACK_PRUNE_TARGET,
     DEFAULT_TARGET_TOKENS,
     AgenticCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.two_phase import (
     TwoPhaseCompaction,
 )
 from domyn.agents.planner_strategy.context_management.compaction.usage import (

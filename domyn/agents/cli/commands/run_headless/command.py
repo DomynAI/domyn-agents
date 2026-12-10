@@ -69,7 +69,7 @@ from domyn.agents.interfaces.cli.config import (
     drop_credentials_from_environment,
     use_project,
 )
-from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     DEFAULT_FALLBACK_PRUNE_TARGET,
     DEFAULT_TARGET_TOKENS,
 )

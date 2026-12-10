@@ -45,14 +45,18 @@ from domyn.agents.planner_strategy.context_management.compaction.estimation impo
     HeuristicEstimator,
 )
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
-from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     AgenticCompaction,
-    PruneOnlyCompaction,
-    TwoPhaseCompaction,
 )
-from domyn.agents.planner_strategy.context_management.compaction.summarizer import (
+from domyn.agents.planner_strategy.context_management.compaction.strategies.prune_only import (
+    PruneOnlyCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.summarizer import (
     ConversationSummarizer,
     SummaryReasoning,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.two_phase import (
+    TwoPhaseCompaction,
 )
 from domyn.agents.planner_strategy.context_management.tool_use import (
     ToolUseWithThoughtContextManager,

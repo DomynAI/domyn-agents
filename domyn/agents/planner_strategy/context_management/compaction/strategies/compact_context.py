@@ -1,7 +1,7 @@
 """The model chooses what to compact: ``compact_context``.
 
-Offered by ``AgenticCompaction`` (``strategies.py``), which the configuration selects
-as its compaction strategy. The model names the calls to compact by number: every
+Offered by ``AgenticCompaction`` (``strategies/agentic.py``), which the configuration
+selects as its compaction strategy. The model names the calls to compact by number: every
 response of the model that called tools has one, from 1, shared by all its calls, and
 each tool result the model is shown starts with it (``with_call_numbers``), with the
 estimated size of the call and of the result. The numbers are counted on the
@@ -56,7 +56,9 @@ from domyn.agents.planner_strategy.context_management.compaction.state import (
     read_record,
     record_summary,
 )
-from domyn.agents.planner_strategy.context_management.compaction.strategies import AgenticCompaction
+from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
+    AgenticCompaction,
+)
 from domyn.agents.planner_strategy.context_management.compaction.summaries import (
     absorb_adjacent_summaries,
     restore_summaries,

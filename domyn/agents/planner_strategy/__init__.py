@@ -263,10 +263,10 @@ _LAZY_EXPORTS = {
     "ReactPlannerStrategy": "domyn.agents.planner_strategy.react",
     "ToolUsePlannerStrategy": "domyn.agents.planner_strategy.tool_use",
     "ToolUseWithThoughtPlannerStrategy": "domyn.agents.planner_strategy.tool_use_thought",
-    "AgenticCompaction": "domyn.agents.planner_strategy.context_management.compaction.strategies",
+    "AgenticCompaction": "domyn.agents.planner_strategy.context_management.compaction.strategies.agentic",
     "Compactor": "domyn.agents.planner_strategy.context_management.compaction.compactor",
     "CompactionPolicy": "domyn.agents.planner_strategy.context_management.compaction.policy",
-    "PruneOnlyCompaction": "domyn.agents.planner_strategy.context_management.compaction.strategies",
+    "PruneOnlyCompaction": "domyn.agents.planner_strategy.context_management.compaction.strategies.prune_only",
     "HeuristicEstimator": "domyn.agents.planner_strategy.context_management.compaction.estimation",
     "ToolUseContextManager": "domyn.agents.planner_strategy.context_management.tool_use",
     "ToolUseWithThoughtContextManager": "domyn.agents.planner_strategy.context_management.tool_use",
@@ -283,10 +283,10 @@ if TYPE_CHECKING:
     from domyn.agents.planner_strategy.context_management.compaction.policy import (
         CompactionPolicy as CompactionPolicy,
     )
-    from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+    from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
         AgenticCompaction as AgenticCompaction,
     )
-    from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+    from domyn.agents.planner_strategy.context_management.compaction.strategies.prune_only import (
         PruneOnlyCompaction as PruneOnlyCompaction,
     )
     from domyn.agents.planner_strategy.context_management.tool_use import (

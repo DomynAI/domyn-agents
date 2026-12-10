@@ -7,14 +7,22 @@ from pydantic import BaseModel, Field, model_validator
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
-from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     AgenticCompaction,
-    CompactionStrategy,
-    TwoPhaseCompaction,
-    build_strategy,
     default_fallback,
 )
-from domyn.agents.planner_strategy.context_management.compaction.summarizer import SummaryReasoning
+from domyn.agents.planner_strategy.context_management.compaction.strategies.base import (
+    CompactionStrategy,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.registry import (
+    build_strategy,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.summarizer import (
+    SummaryReasoning,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.two_phase import (
+    TwoPhaseCompaction,
+)
 
 
 class CompactionConfig(BaseModel):

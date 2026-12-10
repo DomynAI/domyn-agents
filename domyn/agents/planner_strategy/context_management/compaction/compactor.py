@@ -64,8 +64,10 @@ from domyn.agents.planner_strategy.context_management.compaction.state import (
     record_exclusion,
     record_summary,
 )
-from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     AgenticCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.base import (
     CompactionStrategy,
 )
 from domyn.agents.planner_strategy.context_management.compaction.summaries import restore_summaries
