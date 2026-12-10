@@ -42,7 +42,7 @@ _ANCHORS_KEY = "context_anchors"
 A count describes one rendering of the history, as one deployment tokenizes it
 (``deployment_key``: provider class, URL, model). ``generation`` is the record's at the
 time. A compaction since carries it over to the rendering it produced, with the share of
-the correction that belongs to the text it kept (``_rescale``); a record changed any
+the correction that belongs to the text it kept (``rescale``); a record changed any
 other way retires it, and so does another deployment, whose tokenizer counts the same
 text differently."""
 

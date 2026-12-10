@@ -6,8 +6,8 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from domyn.agents.llm.base import LLMMessage
-from domyn.agents.planner_strategy.context_management.compaction.counts import _rescale
-from domyn.agents.planner_strategy.context_management.compaction.window import _threshold
+from domyn.agents.planner_strategy.context_management.compaction.counts import rescale
+from domyn.agents.planner_strategy.context_management.compaction.window import compaction_threshold
 
 
 class Budget(BaseModel):
@@ -27,14 +27,14 @@ class Budget(BaseModel):
     """The conversation, as estimated: what a compaction can shorten."""
     correction_tokens: int = 0
     """The provider's count of the last request minus our estimate of it
-    (``Compactor.observe``), included in ``current_tokens``. It belongs to the text it
+    (``ContextMeter.observe``), included in ``current_tokens``. It belongs to the text it
     was measured on, so a compaction that drops some of that text drops its share of it
     (``tokens_for``)."""
     correction_base_tokens: int = 0
     """Our estimate of the text the correction was measured on."""
     threshold_floor_tokens: int = 0
     """The least the threshold may be: a tenth of the model's window
-    (``_threshold_floor``), none on the stand-in window a rejection is measured against,
+    (``threshold_floor``), none on the stand-in window a rejection is measured against,
     whose threshold is half the request whatever the reserve."""
     max_context_tokens: int | None = None
     """The most the threshold may be (``CompactionPolicy.max_context_tokens``)."""
@@ -46,7 +46,7 @@ class Budget(BaseModel):
 
     @property
     def threshold_tokens(self) -> int:
-        return _threshold(
+        return compaction_threshold(
             self.context_window,
             self.reserve_tokens,
             self.threshold_floor_tokens,
@@ -68,7 +68,7 @@ class Budget(BaseModel):
         conversation measured, and the number the next request starts from (the count
         is carried over the compaction, see ``Compactor.run``)."""
         conversation = int(self.estimator.estimate_messages(messages))
-        correction, _ = _rescale(
+        correction, _ = rescale(
             self.correction_tokens,
             self.correction_base_tokens,
             self.message_tokens - conversation,
