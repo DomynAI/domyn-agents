@@ -26,19 +26,6 @@ from domyn.agents.llm.base import (
     ToolCallFunction,
 )
 from domyn.agents.planner_strategy import PlannerStrategyFactory
-from domyn.agents.planner_strategy.context_management.compaction.agentic import (
-    COMPACT_CONTEXT,
-    CompactionRefusedError,
-    call_numbers,
-    choose_calls,
-    compact_context,
-    describe_message,
-    numbered_responses,
-    offered_compaction_tools,
-    select_span,
-    with_call_numbers,
-    with_usage_notice,
-)
 from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
 from domyn.agents.planner_strategy.context_management.compaction.config import (
     CompactionConfig,
@@ -63,9 +50,26 @@ from domyn.agents.planner_strategy.context_management.compaction.state import (
     read_record,
     record_summary,
 )
-from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     AgenticCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.compact_context import (
+    COMPACT_CONTEXT,
+    CompactionRefusedError,
+    call_numbers,
+    choose_calls,
+    compact_context,
+    describe_message,
+    numbered_responses,
+    offered_compaction_tools,
+    select_span,
+    with_call_numbers,
+    with_usage_notice,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.prune_only import (
     PruneOnlyCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.two_phase import (
     TwoPhaseCompaction,
 )
 from domyn.agents.planner_strategy.context_management.compaction.summaries import (

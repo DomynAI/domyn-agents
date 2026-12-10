@@ -21,11 +21,11 @@ from domyn.agents.planner_strategy.context_management.compaction.messages import
 from domyn.agents.planner_strategy.context_management.compaction.plan import Budget
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
 from domyn.agents.planner_strategy.context_management.compaction.state import read_record
-from domyn.agents.planner_strategy.context_management.compaction.strategies import (
-    TwoPhaseCompaction,
-)
-from domyn.agents.planner_strategy.context_management.compaction.summarizer import (
+from domyn.agents.planner_strategy.context_management.compaction.strategies.summarizer import (
     ConversationSummarizer,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.two_phase import (
+    TwoPhaseCompaction,
 )
 
 AGENT = "Assistant"
@@ -792,7 +792,7 @@ class TestTheSummarizerItself:
 
 class TestItIsSelectableByName:
     def test_the_registry_knows_it(self) -> None:
-        from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+        from domyn.agents.planner_strategy.context_management.compaction.strategies.registry import (
             build_strategy,
         )
 

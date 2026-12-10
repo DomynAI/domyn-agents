@@ -266,7 +266,7 @@ class TestDoNotPromiseACompactionThatWillNotHappen:
     async def test_from_the_planner_an_explicit_noop_still_promises_nothing(self) -> None:
         """Opting out has to keep working, and keep being honest about it."""
         from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
-        from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+        from domyn.agents.planner_strategy.context_management.compaction.strategies.noop import (
             NoOpCompaction,
         )
         from tests.cli.test_repl_session import _repl

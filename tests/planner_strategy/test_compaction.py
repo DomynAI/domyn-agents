@@ -46,21 +46,33 @@ from domyn.agents.planner_strategy.context_management.compaction.plan import (
 )
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
 from domyn.agents.planner_strategy.context_management.compaction.pruning import ToolResultPruner
-from domyn.agents.planner_strategy.context_management.compaction.splitter import TokenBudgetSplitter
 from domyn.agents.planner_strategy.context_management.compaction.state import (
     add_to_record,
     read_record,
 )
-from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     DEFAULT_FALLBACK_PRUNE_TARGET,
     DEFAULT_TARGET_TOKENS,
     AgenticCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.base import (
     CompactionStrategy,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.noop import (
     NoOpCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.prune_only import (
     PruneOnlyCompaction,
-    TwoPhaseCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.registry import (
     build_strategy,
     compaction_strategy,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.splitter import (
+    TokenBudgetSplitter,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.two_phase import (
+    TwoPhaseCompaction,
 )
 from domyn.agents.planner_strategy.context_management.compaction.usage import (
     CONTEXT_USAGE_METADATA_KEY,

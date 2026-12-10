@@ -19,7 +19,12 @@ from domyn.agents.planner_strategy.context_management.compaction.state import (
     read_record,
     record_summary,
 )
-from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+from domyn.agents.planner_strategy.context_management.compaction.strategies.summarizer import (
+    ConversationSummarizer,
+    SummaryReasoning,
+    _parse_summary,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.two_phase import (
     TwoPhaseCompaction,
 )
 from domyn.agents.planner_strategy.context_management.compaction.summaries import (
@@ -27,11 +32,6 @@ from domyn.agents.planner_strategy.context_management.compaction.summaries impor
     REASONING_SUMMARY_MARKER,
     _restore_summary,
     _with_reasoning_summary,
-)
-from domyn.agents.planner_strategy.context_management.compaction.summarizer import (
-    ConversationSummarizer,
-    SummaryReasoning,
-    _parse_summary,
 )
 
 AGENT = "Assistant"

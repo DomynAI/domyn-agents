@@ -22,7 +22,7 @@ from domyn.agents.planner_strategy import (
     Compactor,
     PruneOnlyCompaction,
 )
-from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+from domyn.agents.planner_strategy.context_management.compaction.strategies.two_phase import (
     TwoPhaseCompaction,
 )
 from domyn.agents.planner_strategy.context_management.compaction.window import (

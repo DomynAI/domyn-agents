@@ -175,7 +175,7 @@ class TestCompactionUsesIt:
         from domyn.agents.planner_strategy.context_management.compaction.policy import (
             CompactionPolicy,
         )
-        from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+        from domyn.agents.planner_strategy.context_management.compaction.strategies.prune_only import (
             PruneOnlyCompaction,
         )
 
@@ -216,7 +216,7 @@ class TestCompactionUsesIt:
         from domyn.agents.planner_strategy.context_management.compaction.policy import (
             CompactionPolicy,
         )
-        from domyn.agents.planner_strategy.context_management.compaction.strategies import (
+        from domyn.agents.planner_strategy.context_management.compaction.strategies.prune_only import (
             PruneOnlyCompaction,
         )
 
