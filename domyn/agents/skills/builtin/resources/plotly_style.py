@@ -7,6 +7,9 @@ module is imported, and pages saved as self-contained HTML.
     fig = px.bar(df, x="region", y="revenue", title="Revenue by region")
     plotly_style.save(fig, out, "revenue_by_region")   # revenue_by_region.html
 
+A page holding several charts (a report, an infographic) stays one file too: each chart is
+`div(fig)`, and the page carries plotly.js once, `script()` in its <head>.
+
 The static charts (PNG, for reports, slides and documents) are `seaborn_style.py`'s, beside
 this file, drawn with seaborn: this module writes no image, so it needs no kaleido and no
 Chrome. Both read the same palette, so a page and a PNG of the same data match.
@@ -39,6 +42,7 @@ from pathlib import Path
 
 import plotly.graph_objects as go
 import plotly.io as pio
+from plotly.offline import get_plotlyjs
 
 NAME = "house"
 
@@ -168,3 +172,22 @@ def save(fig: go.Figure, out: Path, name: str) -> str:
     base = safe_name(name)
     fig.write_html(Path(out) / f"{base}.html", include_plotlyjs=True, full_html=True)
     return f"{base}.html"
+
+
+def script() -> str:
+    """plotly.js, inline, for a page that holds several charts made with `div()`: put it once,
+    in the page's <head>. Inline for the reason `save()` gives: the page stays one file."""
+    return f'<script type="text/javascript">{get_plotlyjs()}</script>'
+
+
+def div(fig: go.Figure, height: int = 450) -> str:
+    """One chart as markup to place inside a page, without plotly.js (the page has it once,
+    from `script()`): the full width of where it is placed, `height` pixels tall unless the
+    figure sets its own, redrawn when the window is resized."""
+    return fig.to_html(
+        full_html=False,
+        include_plotlyjs=False,
+        default_width="100%",
+        default_height=f"{height}px",
+        config={"responsive": True, "displaylogo": False},
+    )
