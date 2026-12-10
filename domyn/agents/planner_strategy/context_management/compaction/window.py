@@ -17,7 +17,7 @@ DEFAULT_RESERVE_TOKENS = 16_384
 
 
 THRESHOLD_FLOOR_DIVISOR = 10
-"""The threshold is never below a tenth of the model's window (``_threshold_floor``)."""
+"""The threshold is never below a tenth of the model's window (``threshold_floor``)."""
 
 
 def window_from_cut_answer(provider: Any, response: Any) -> int | None:
@@ -38,7 +38,7 @@ def window_from_cut_answer(provider: Any, response: Any) -> int | None:
     return usage.input_tokens + usage.output_tokens
 
 
-def _context_window(agent: Any) -> int | None:
+def context_window_of(agent: Any) -> int | None:
     """The window the agent's provider declares, or `None` if it declares none.
 
     Only a positive integer counts, because the value comes from an attribute on
@@ -50,11 +50,11 @@ def _context_window(agent: Any) -> int | None:
     return positive_int(getattr(getattr(agent, "llm_provider", None), "context_window", None))
 
 
-def _reserve(policy: "CompactionPolicy", agent: Any) -> int:
+def reply_reserve(policy: "CompactionPolicy", agent: Any) -> int:
     """The room kept for the reply: the policy's when it sets one, else the provider's
     reply ceiling, else ``DEFAULT_RESERVE_TOKENS``.
 
-    Validated as ``_context_window`` validates the window, for the same reason: a test
+    Validated as ``context_window_of`` validates the window, for the same reason: a test
     double's attribute is a mock, and must not become a reserve.
     """
     if policy.reserve_tokens is not None:
@@ -68,11 +68,11 @@ def _reply_ceiling(agent: Any) -> int | None:
 
 
 _warned_reserves: set[tuple[Any, ...]] = set()
-"""The deployments, windows and reserves already warned about by ``_threshold_floor``:
+"""The deployments, windows and reserves already warned about by ``threshold_floor``:
 each once per process, as the threshold is worked out before every request."""
 
 
-def _threshold_floor(policy: "CompactionPolicy", agent: Any, window: int, reserve: int) -> int:
+def threshold_floor(policy: "CompactionPolicy", agent: Any, window: int, reserve: int) -> int:
     """The least the threshold may be on the model's window: a tenth of it.
 
     Without it a reserve as large as the window (a ``max_tokens`` set to the server's
@@ -109,14 +109,14 @@ def _threshold_floor(policy: "CompactionPolicy", agent: Any, window: int, reserv
     return floor
 
 
-def _threshold(
+def compaction_threshold(
     context_window: int,
     reserve_tokens: int,
     floor_tokens: int = 0,
     max_tokens: int | None = None,
 ) -> int:
     """Request size beyond which we act: the window less the reserve, never below
-    ``floor_tokens`` (``_threshold_floor`` on the model's window) and never negative,
+    ``floor_tokens`` (``threshold_floor`` on the model's window) and never negative,
     and never above ``max_tokens`` (``CompactionPolicy.max_context_tokens``) when set:
     the cap is a choice, so it wins over the floor."""
     threshold = max(0, floor_tokens, context_window - reserve_tokens)

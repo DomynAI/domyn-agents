@@ -19,7 +19,7 @@ class CompactionPolicy(BaseModel):
             "threshold ask for more than the window holds. Absolute rather than a "
             "percentage: it reserves what *one* reply needs, which does not scale "
             "with the window. However large it is, the threshold stays at a tenth of "
-            "the window at least (`_threshold_floor`), with a warning."
+            "the window at least, with a warning."
         ),
     )
     max_context_tokens: int | None = Field(
