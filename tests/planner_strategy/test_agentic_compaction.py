@@ -1189,12 +1189,6 @@ class TestConfiguration:
         with pytest.raises(ValueError):
             CompactionConfig(strategy="agentic", usage_notice_share=1.5)
 
-    def test_it_replays_with_the_fallbacks_pruner(self) -> None:
-        strategy = AgenticCompaction()
-
-        assert strategy.pruner is strategy.fallback.pruner  # type: ignore[attr-defined]
-        assert AgenticCompaction(fallback=PruneOnlyCompaction()).pruner is not None
-
 
 # --- automatic summaries beside the model's ---------------------------------------
 

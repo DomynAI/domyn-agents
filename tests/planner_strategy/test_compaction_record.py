@@ -18,9 +18,11 @@ import pytest
 from domyn.agents.core import BaseEvent, ExecutionEventType, Part, ToolAction
 from domyn.agents.llm import LLMMessage, LLMToolCall, ToolCallFunction
 from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
+from domyn.agents.planner_strategy.context_management.compaction.counts import ProviderCount
 from domyn.agents.planner_strategy.context_management.compaction.plan import CompactionPlan
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
 from domyn.agents.planner_strategy.context_management.compaction.state import (
+    SummarySpan,
     add_to_record,
     read_record,
 )
@@ -207,6 +209,43 @@ class TestReplayAcrossARerender:
         original = str(messages[1].content)
         Compactor().replay(messages, state, AGENT)
         assert str(messages[1].content) == original
+
+
+class TestPersisting:
+    """Every compaction writes through `Compactor.persist`: the record, then the
+    provider's count carried over to the rendering the change produced."""
+
+    def _counted(self) -> dict[str, Any]:
+        state: dict[str, Any] = {}
+        ProviderCount(reported=1200, estimated=1000, generation=0).save(state, AGENT)
+        return state
+
+    def test_the_count_moves_to_the_new_record_with_what_was_kept(self) -> None:
+        state = self._counted()
+
+        gone = Compactor().persist(state, AGENT, 500, pruned=["evt_0"])
+
+        count = ProviderCount.read(state, AGENT)
+        assert gone == 100
+        assert count is not None
+        assert (count.generation, count.correction) == (1, 100)
+        assert read_record(state, AGENT).pruned_event_ids == ["evt_0"]
+
+    def test_a_summary_is_recorded_under_its_own_id(self) -> None:
+        state = self._counted()
+        span = SummarySpan(text="what happened", event_ids=["evt_0", "evt_1"])
+
+        Compactor().persist(state, AGENT, 0, summary=span)
+
+        record = read_record(state, AGENT)
+        assert [s.id for s in record.summaries] == [span.id]
+        assert ProviderCount.read(state, AGENT).generation == 1  # type: ignore[union-attr]
+
+    def test_nothing_to_record_carries_nothing(self) -> None:
+        state = self._counted()
+
+        assert Compactor().persist(state, AGENT, 500) == 0
+        assert ProviderCount.read(state, AGENT).generation == 0  # type: ignore[union-attr]
 
 
 class TestCompactingOnRequest:
