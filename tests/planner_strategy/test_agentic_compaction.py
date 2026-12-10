@@ -277,8 +277,8 @@ class TestRestoringSeveralSummaries:
             state, AGENT, SummarySpan(text="about the lexer", event_ids=["u2", "s2", "e2", "a2"])
         )
 
-        out = Compactor().replay(_view(), state, AGENT)
-        again = Compactor().replay(out, state, AGENT)
+        out = Compactor().ledger.replay(_view(), state, AGENT)
+        again = Compactor().ledger.replay(out, state, AGENT)
 
         assert sum(SUMMARY_MARKER in str(m.content) for m in out) == 2
         assert [m.content for m in again] == [m.content for m in out]
@@ -1250,7 +1250,7 @@ class TestTheAutomaticPathAbsorbsTheModels:
             strategy=TwoPhaseCompaction(),
             policy=CompactionPolicy(reserve_tokens=1_000, keep_recent_tokens=1_000),
         )
-        replayed = compactor.replay(conversation, state, AGENT)
+        replayed = compactor.ledger.replay(conversation, state, AGENT)
         plan = compactor.assess(replayed, _Agent())
         out, _ = await compactor.run(replayed, plan, state, AGENT)
 

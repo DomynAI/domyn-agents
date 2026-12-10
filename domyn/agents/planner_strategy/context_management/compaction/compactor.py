@@ -14,15 +14,22 @@ Two properties hold for every strategy and are not negotiable:
   history is used. Compressing when it is not needed is a free loss.
 """
 
-from collections.abc import Iterable
+from collections.abc import AsyncGenerator, Iterable
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from domyn.agents.core import BaseEvent, ExecutionEventType, Part
-from domyn.agents.llm.base import LLMMessage, context_limit_from_error
-from domyn.agents.llm.context_window import adopt_stated_window
+from domyn.agents.core import BaseEvent, ExecutionEventType, InteractionContext, Part
+from domyn.agents.llm.base import (
+    LLMMessage,
+    context_limit_from_error,
+    is_context_overflow,
+    may_be_context_overflow,
+)
+from domyn.agents.llm.context_window import adopt_stated_window, doubt_assumed_window
 from domyn.agents.logger import get_logger
+from domyn.agents.planner_strategy.context_injection import insert_turn_context
 from domyn.agents.planner_strategy.context_management.compaction.estimation import (
     HeuristicEstimator,
 )
@@ -30,6 +37,7 @@ from domyn.agents.planner_strategy.context_management.compaction.exclusion impor
     Exclusion,
     ExclusionError,
     OversizeGuard,
+    own_request_ids,
 )
 from domyn.agents.planner_strategy.context_management.compaction.ledger import Ledger
 from domyn.agents.planner_strategy.context_management.compaction.messages import last_requests
@@ -40,7 +48,10 @@ from domyn.agents.planner_strategy.context_management.compaction.plan import (
     CompactionPlan,
 )
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
-from domyn.agents.planner_strategy.context_management.compaction.state import SummarySpan
+from domyn.agents.planner_strategy.context_management.compaction.state import (
+    SummarySpan,
+    compaction_key,
+)
 from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     AgenticCompaction,
 )
@@ -48,6 +59,52 @@ from domyn.agents.planner_strategy.context_management.compaction.strategies.base
     CompactionStrategy,
 )
 from domyn.agents.planner_strategy.context_management.compaction.window import context_window_of
+
+
+class Recovery(StrEnum):
+    """What ``Compactor.recover`` made of a failed request."""
+
+    NONE = "none"
+    """Not a rejection it can act on: the planner reports the failure."""
+    RETRY = "retry"
+    """The same request is to be sent again, shorter."""
+    ENDED = "ended"
+    """A refusal ended the turn."""
+
+
+class CompactionTurn(BaseModel):
+    """One agent's turn, as compaction follows it from one request to the next: made by
+    the planner once a turn (``Compactor.turn``) and handed to ``Compactor.prepare``,
+    ``recover`` and ``observe``, which keep in it what the next one reads."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    agent: Any
+    context: InteractionContext
+    key: str
+    """Where the agent's record and count are kept (``compaction_key``)."""
+    tool_defs: list[dict[str, Any]] | None = None
+    turn_context: list[LLMMessage] | None = None
+    conversation: list[LLMMessage] = Field(default_factory=list)
+    """The last request's conversation, compacted, without the turn context."""
+    messages: list[LLMMessage] = Field(default_factory=list)
+    """The last request, as it goes out."""
+    usage: dict[str, Any] = Field(default_factory=dict)
+    """The last request measured, for ``LLM_START`` (``usage_metadata``)."""
+    ended: bool = False
+    """A refusal ended the turn before its request was sent (``prepare``)."""
+    recovery: Recovery = Recovery.NONE
+    """What ``recover`` made of the last failed request."""
+    recompacted: bool = False
+    """The compaction a rejection buys, once a turn, has been spent."""
+
+    @property
+    def state(self) -> dict[str, Any]:
+        return self.context.state
+
+    @property
+    def own_requests(self) -> set[str]:
+        return own_request_ids(self.context, self.agent.name)
 
 
 class Compactor(BaseModel):
@@ -60,8 +117,9 @@ class Compactor(BaseModel):
     channel instead of the framework's own. For an operation that loses
     information and will take seconds, being invisible is a defect.
 
-    So a planner drives it in five lines: ask whether it is needed, announce,
-    apply, announce the result. The six ``ContextManager`` classes stay untouched.
+    So a planner drives it in three calls, which hold every sequence that spans the
+    components below: ``prepare`` before a request, ``recover`` after a rejection,
+    ``observe`` after a response. The six ``ContextManager`` classes stay untouched.
 
     Measuring is ``ContextMeter``'s (``meter``), the record ``Ledger``'s (``ledger``)
     and leaving out what no request can carry ``OversizeGuard``'s (``guard``): this
@@ -250,27 +308,6 @@ class Compactor(BaseModel):
         """``CompactionPolicy.max_context_tokens`` when it lowers the threshold."""
         return self.policy.max_context_tokens if self.strategy.caps_threshold else None
 
-    def observe(
-        self,
-        usage: dict[str, Any] | None,
-        measured: dict[str, Any] | None,
-        state: dict[str, Any] | None,
-        agent_name: str,
-        provider: Any = None,
-    ) -> bool:
-        """``ContextMeter.observe``, for the request rendered with ``agent_name``'s record."""
-        generation = self.ledger.record(state, agent_name).generation
-        return self.meter.observe(usage, measured, state, agent_name, generation, provider)
-
-    def carry_count(
-        self, state: dict[str, Any] | None, key: str, generation: int, dropped: int
-    ) -> int:
-        """``ContextMeter.carry``, over a change to ``key``'s record made since
-        ``generation``."""
-        return self.meter.carry(
-            state, key, generation, self.ledger.record(state, key).generation, dropped
-        )
-
     def persist(
         self,
         state: dict[str, Any] | None,
@@ -352,12 +389,6 @@ class Compactor(BaseModel):
             )
         return outcome
 
-    def replay(
-        self, messages: list[LLMMessage], state: dict[str, Any] | None, agent_name: str
-    ) -> list[LLMMessage]:
-        """``Ledger.replay``."""
-        return self.ledger.replay(messages, state, agent_name)
-
     def request_from_history(
         self,
         events: list[Any],
@@ -427,17 +458,211 @@ class Compactor(BaseModel):
             metadata=metadata,
         )
 
-    def tokens_after(self, messages: list[LLMMessage]) -> int:
-        return self.meter.tokens(messages)
-
     # --- for a planner to use ---------------------------------------------
     #
-    # The `yield` has to live in the planner's generator, but everything else
-    # lives here. The reason is concrete: `ToolUseWithThoughtPlannerStrategy` was
-    # a full copy of its parent's loop, so logic written inside one of them was
-    # silently missing from the other — which is exactly how this measurement
-    # came to not work on the planner the CLI actually uses. They share one loop
-    # now; keeping the logic here still keeps it usable by any other planner.
+    # A planner only forwards what these yield. The reason is concrete:
+    # `ToolUseWithThoughtPlannerStrategy` was a full copy of its parent's loop, so
+    # logic written inside one of them was silently missing from the other — which
+    # is exactly how this measurement came to not work on the planner the CLI
+    # actually uses. They share one loop now; keeping the logic here still keeps it
+    # usable by any other planner.
+
+    def turn(self, agent: Any, context: InteractionContext) -> CompactionTurn:
+        """What ``prepare``, ``recover`` and ``observe`` follow ``agent``'s turn with."""
+        return CompactionTurn(agent=agent, context=context, key=compaction_key(agent.name, context))
+
+    async def prepare(
+        self,
+        turn: CompactionTurn,
+        messages: list[LLMMessage],
+        tool_defs: list[dict[str, Any]] | None,
+        turn_context: list[LLMMessage] | None,
+    ) -> AsyncGenerator[BaseEvent, None]:
+        """Before each request: ``messages``, the conversation as rendered from the
+        events, made into the request to send (``turn.messages``), measured
+        (``turn.usage``). Yields the events to emit; a refusal ends the turn
+        (``turn.ended``). ``tool_defs`` and ``turn_context`` go with every request and
+        are only counted.
+
+        The order is the point at every step:
+
+        1. The calls are numbered, when the strategy offers the model a tool that names
+           them, before the record is replayed: a call keeps its number once pruned or
+           summarized.
+        2. The record is replayed before anything is measured, or the threshold is
+           checked on text that is already gone.
+        3. A message over twice the window is left out before compacting: a summary
+           would buy nothing.
+        4. Decide, compact, record (``run``).
+        5. Measured before the call tags and the usage line are added: the provider
+           counts them, so the correction its count gives carries them.
+        """
+        # The numbering and the tags are `compact_context`'s, a module that needs this one.
+        from domyn.agents.planner_strategy.context_management.compaction.strategies.compact_context import (
+            call_numbers,
+            with_call_numbers,
+            with_usage_notice,
+        )
+
+        turn.tool_defs, turn.turn_context, turn.ended = tool_defs, turn_context, False
+        agent, state, key = turn.agent, turn.state, turn.key
+        offers_tools = self.offers_model_tools(tool_defs)
+        numbers = call_numbers(messages) if offers_tools else {}
+        messages = self.ledger.replay(messages, state, key)
+        messages, exclusion = self.guard.exclude_oversized(
+            messages, agent, tool_defs, turn_context, state, key, own_requests=turn.own_requests
+        )
+        if exclusion is not None:
+            event = self.exclusion_event_for(exclusion, agent.name)
+            yield event
+            # The current request refused: the turn ends. Earlier messages: it goes on.
+            if event.event_type == ExecutionEventType.ERROR_OCCURRED:
+                turn.ended = True
+                return
+        plan = self.assess(
+            messages, agent, tool_defs=tool_defs, turn_context=turn_context, state=state, key=key
+        )
+        over_cap = plan.budget is not None and plan.budget.over_cap
+        if plan.needed and not self.guard.waits_for_rejection(
+            messages, agent, tool_defs, turn_context, over_cap
+        ):
+            yield self.start_event(plan, agent.name)
+            messages, done = await self.run(messages, plan, state, agent.name, key)
+            yield done
+        turn.conversation = messages
+        messages = insert_turn_context(list(messages), turn_context or [])
+        turn.usage = self.usage_metadata(messages, tool_defs, agent, state, turn_context, key)
+        # The numbers the model names calls by and how full the context is, for a
+        # strategy that lets it compact (`agentic`), at the end of this request alone:
+        # neither is stored, so they never pile up in the history, and the usage line
+        # goes once the context is smaller.
+        if offers_tools:
+            messages = with_call_numbers(messages, numbers, self.estimator)
+        notice = self.request_notice(plan, tool_defs)
+        if notice:
+            messages = with_usage_notice(messages, notice)
+        turn.messages = messages
+
+    async def recover(
+        self, turn: CompactionTurn, error: BaseException
+    ) -> AsyncGenerator[BaseEvent, None]:
+        """After the provider failed ``turn``'s request with ``error``. A rejection as too
+        long means the estimate under-counted: yields the events to emit, and says in
+        ``turn.recovery`` whether the same request is to be sent again or a refusal ended
+        the turn; ``Recovery.NONE`` for any other error, which the planner reports as it
+        reports any failure.
+
+        In order: the window the rejection states is adopted (``overflow_plan``) and a
+        message over twice it left out; then, once a turn, the conversation is compacted
+        toward half the request and retried if that changed it or lowered
+        ``max_tokens``; after that each rejection leaves out a message it proves too
+        long, or the last request, or ends the turn, so the turn ends.
+        """
+        turn.recovery = Recovery.NONE
+        agent, state, key = turn.agent, turn.state, turn.key
+        provider = getattr(agent, "llm_provider", None)
+        # Adopting the window a rejection states can lower `max_tokens`.
+        max_reply_before = getattr(provider, "max_reply_tokens", None)
+        recovery = (
+            self.overflow_plan(
+                turn.conversation,
+                agent,
+                tool_defs=turn.tool_defs,
+                turn_context=turn.turn_context,
+                state=state,
+                error=error,
+                key=key,
+            )
+            if is_context_overflow(error)
+            else None
+        )
+        if recovery is None:
+            if may_be_context_overflow(error):
+                # Maybe too long in words we do not read: an assumed window that was a
+                # lower bound is a limit again, and compacts.
+                doubt_assumed_window(provider)
+            return
+        own_requests = turn.own_requests
+        # The window the rejection stated is the agent's now: a message over twice it is
+        # left out before compacting for it.
+        _, exclusion = self.guard.exclude_oversized(
+            turn.conversation,
+            agent,
+            turn.tool_defs,
+            turn.turn_context,
+            state,
+            key,
+            own_requests=own_requests,
+        )
+        if exclusion is not None:
+            yield self._settle(turn, self.exclusion_event_for(exclusion, agent.name, True))
+            return
+        if not turn.recompacted:
+            turn.recompacted = True
+            get_logger().warning("request rejected as too long: compacting, then retrying")
+            yield self.start_event(recovery, agent.name)
+            _, done = await self.run(turn.conversation, recovery, state, agent.name, key)
+            yield done
+            # Shorter, or with less room asked for the reply: may fit now.
+            lowered = getattr(provider, "max_reply_tokens", None) != max_reply_before
+            if done.metadata.get("changed") or lowered:
+                turn.recovery = Recovery.RETRY
+                return
+        # The same request would be rejected again. A message the rejection proves too
+        # big is left out, or the turn ends: each round leaves one out or ends it.
+        stated = context_limit_from_error(error)
+        # Without the correction, like each message's estimate: with it, a dense paste
+        # the provider counted high would raise the half above the paste itself, and
+        # nothing would be left out.
+        rejected = recovery.estimated_tokens
+        _, exclusion = self.guard.exclude_oversized(
+            turn.conversation,
+            agent,
+            turn.tool_defs,
+            turn.turn_context,
+            state,
+            key,
+            window=stated or rejected // 2,
+            window_stated=stated is not None,
+            own_requests=own_requests,
+        )
+        if exclusion is None:
+            exclusion = self.guard.exclude_last(
+                turn.conversation, state, key, rejected, own_requests
+            )
+        yield self._settle(turn, self.exclusion_event_for(exclusion, agent.name, True))
+
+    def observe(
+        self, turn: CompactionTurn, usage: dict[str, Any] | None, messages: list[LLMMessage]
+    ) -> dict[str, Any]:
+        """After a response: keep what the provider counted for ``turn``'s request
+        (``usage``, as it reported it) as the base the next one is measured from
+        (``ContextMeter.observe``), and return ``messages``, the request, measured again
+        with it, for ``LLM_END``: what a front-end shows is the size the model took,
+        against the window after it. Empty when the count was not kept."""
+        state, key, agent = turn.state, turn.key, turn.agent
+        counted = self.meter.observe(
+            usage,
+            turn.usage,
+            state,
+            key,
+            self.ledger.record(state, key).generation,
+            getattr(agent, "llm_provider", None),
+        )
+        if not counted:
+            return {}
+        return self.usage_metadata(messages, turn.tool_defs, agent, state, turn.turn_context, key)
+
+    @staticmethod
+    def _settle(turn: CompactionTurn, event: BaseEvent) -> BaseEvent:
+        """``event``, having marked ``turn``: a refusal ends it, anything else sends the
+        request again without what was left out."""
+        turn.recovery = (
+            Recovery.ENDED
+            if event.event_type == ExecutionEventType.ERROR_OCCURRED
+            else Recovery.RETRY
+        )
+        return event
 
     def start_event(self, plan: CompactionPlan, author: str) -> BaseEvent:
         """The announcement, to emit **before** acting.
@@ -473,7 +698,7 @@ class Compactor(BaseModel):
         after = (
             plan.budget.tokens_for(outcome.messages)
             if plan.budget is not None
-            else self.tokens_after(outcome.messages)
+            else self.meter.tokens(outcome.messages)
         )
         # Recorded so the automatic path is monotonic too: without this the same
         # decision is recomputed every turn and reverses itself the moment the
@@ -482,7 +707,7 @@ class Compactor(BaseModel):
         # the count keeps the share of its correction that belongs to the text kept,
         # which is the share `after` was computed with.
         dropped = (
-            plan.budget.message_tokens - self.tokens_after(outcome.messages)
+            plan.budget.message_tokens - self.meter.tokens(outcome.messages)
             if plan.budget is not None
             else 0
         )
@@ -568,87 +793,6 @@ class Compactor(BaseModel):
     # A message larger than the window is not shortened: it is excluded from every
     # later request, a one-line note in its place, or every request would carry it
     # and be rejected.
-
-    def oversized_requests(
-        self,
-        messages: list[LLMMessage],
-        agent: Any,
-        tool_defs: list[dict[str, Any]] | None = None,
-        turn_context: list[LLMMessage] | None = None,
-        window: int | None = None,
-        window_stated: bool = True,
-        include_assumed: bool = False,
-    ) -> dict[str, int]:
-        """``OversizeGuard.oversized``."""
-        return self.guard.oversized(
-            messages, agent, tool_defs, turn_context, window, window_stated, include_assumed
-        )
-
-    def waits_for_rejection(
-        self,
-        messages: list[LLMMessage],
-        agent: Any,
-        tool_defs: list[dict[str, Any]] | None,
-        turn_context: list[LLMMessage] | None,
-        budget: Budget | None = None,
-    ) -> bool:
-        """``OversizeGuard.waits_for_rejection``, unless ``budget`` is over the cap."""
-        over_cap = budget is not None and budget.over_cap
-        return self.guard.waits_for_rejection(messages, agent, tool_defs, turn_context, over_cap)
-
-    def exclude_oversized(
-        self,
-        messages: list[LLMMessage],
-        agent: Any,
-        tool_defs: list[dict[str, Any]] | None,
-        turn_context: list[LLMMessage] | None,
-        state: dict[str, Any] | None,
-        key: str,
-        window: int | None = None,
-        window_stated: bool = True,
-        rejected: bool = False,
-        own_requests: set[str] | None = None,
-    ) -> tuple[list[LLMMessage], BaseEvent | None]:
-        """``OversizeGuard.exclude_oversized``, with the event to yield: a
-        ``REQUEST_TOO_LONG`` refusal ending the turn, or a ``CONTEXT_COMPACTED``.
-        ``rejected`` says a rejection came first."""
-        messages, exclusion = self.guard.exclude_oversized(
-            messages,
-            agent,
-            tool_defs,
-            turn_context,
-            state,
-            key,
-            window,
-            window_stated,
-            own_requests,
-        )
-        if exclusion is None:
-            return messages, None
-        return messages, self.exclusion_event_for(exclusion, agent.name, rejected)
-
-    def exclude_last_or_refuse(
-        self,
-        conversation: list[LLMMessage],
-        state: dict[str, Any] | None,
-        key: str,
-        author: str,
-        rejected_tokens: int,
-        own_requests: set[str] | None = None,
-    ) -> BaseEvent:
-        """``OversizeGuard.exclude_last``, with the event that says it."""
-        exclusion = self.guard.exclude_last(conversation, state, key, rejected_tokens, own_requests)
-        return self.exclusion_event_for(exclusion, author, rejected=True)
-
-    def exclude(
-        self,
-        messages: list[LLMMessage],
-        excluded: dict[str, int],
-        state: dict[str, Any] | None,
-        key: str,
-    ) -> list[LLMMessage]:
-        """``OversizeGuard.exclude``."""
-        return self.guard.exclude(messages, excluded, state, key)
 
     def exclusion_event_for(
         self, exclusion: Exclusion, author: str, rejected: bool = False

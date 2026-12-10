@@ -169,15 +169,17 @@ class TestReplayAcrossARerender:
 
         messages = _rendered(6)
         before = compactor.estimator.estimate_messages(messages)
-        after = compactor.estimator.estimate_messages(compactor.replay(messages, state, AGENT))
+        after = compactor.estimator.estimate_messages(
+            compactor.ledger.replay(messages, state, AGENT)
+        )
         assert after < before / 1.5
 
     def test_replay_is_idempotent(self) -> None:
         state: dict[str, Any] = {}
         compactor = Compactor()
         Ledger().add_pruned(state, AGENT, ["evt_0", "evt_1"])
-        once = compactor.replay(_rendered(4), state, AGENT)
-        twice = compactor.replay(once, state, AGENT)
+        once = compactor.ledger.replay(_rendered(4), state, AGENT)
+        twice = compactor.ledger.replay(once, state, AGENT)
         assert [m.content for m in once] == [m.content for m in twice]
 
     def test_an_empty_record_returns_the_very_same_list(self) -> None:
@@ -185,14 +187,14 @@ class TestReplayAcrossARerender:
         case."""
         compactor = Compactor()
         messages = _rendered(3)
-        assert compactor.replay(messages, {}, AGENT) is messages
+        assert compactor.ledger.replay(messages, {}, AGENT) is messages
 
     def test_replay_ignores_another_agents_record(self) -> None:
         state: dict[str, Any] = {}
         Ledger().add_pruned(state, "Researcher", ["evt_0", "evt_1"])
         compactor = Compactor()
         messages = _rendered(4)
-        assert compactor.replay(messages, state, AGENT) is messages
+        assert compactor.ledger.replay(messages, state, AGENT) is messages
 
     def test_size_no_longer_matters_once_recorded(self) -> None:
         """The question changes from "is this big enough to drop" to "was this
@@ -208,14 +210,14 @@ class TestReplayAcrossARerender:
                 content="ok",
             )
         ]
-        assert "dropped" in str(Compactor().replay(small, state, AGENT)[0].content)
+        assert "dropped" in str(Compactor().ledger.replay(small, state, AGENT)[0].content)
 
     def test_the_record_outlives_a_change_of_strategy(self) -> None:
         """Un-pruning would restore text the agent has already been told is gone."""
         state: dict[str, Any] = {}
         Ledger().add_pruned(state, AGENT, ["evt_0", "evt_1"])
         inert = Compactor(strategy=NoOpCompaction())
-        replayed = inert.replay(_rendered(4), state, AGENT)
+        replayed = inert.ledger.replay(_rendered(4), state, AGENT)
         assert sum("dropped" in str(m.content) for m in replayed) == 2
 
     def test_the_originals_are_not_modified(self) -> None:
@@ -223,7 +225,7 @@ class TestReplayAcrossARerender:
         Ledger().add_pruned(state, AGENT, ["evt_0"])
         messages = _rendered(2)
         original = str(messages[1].content)
-        Compactor().replay(messages, state, AGENT)
+        Compactor().ledger.replay(messages, state, AGENT)
         assert str(messages[1].content) == original
 
 
@@ -355,14 +357,16 @@ class TestCompactingOnRequest:
             return ContextUsage.model_validate(metadata[CONTEXT_USAGE_METADATA_KEY]).total_tokens
 
         sent = compactor.usage_metadata(rendered, None, agent, state)
-        compactor.observe({"prompt_tokens": int(shown(rendered) * 2.4)}, sent, state, AGENT)
+        compactor.meter.observe(
+            {"prompt_tokens": int(shown(rendered) * 2.4)}, sent, state, AGENT, 0
+        )
         before = shown(rendered)
 
         history = [_tool_end(i, size=400) for i in range(6)]
         event = compactor.request_from_history(history, state, AGENT, rendered=rendered)
 
         assert event.metadata["changed"] is True
-        after = shown(compactor.replay(rendered, state, AGENT))
+        after = shown(compactor.ledger.replay(rendered, state, AGENT))
         assert after == before - event.metadata["tokens_saved"]
 
 

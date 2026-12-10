@@ -58,27 +58,19 @@ from domyn.agents.llm.base import (
     LLMToolCall,
     TokenUsage,
     add_token_usage,
-    context_limit_from_error,
     filter_run_config,
-    is_context_overflow,
     is_transient,
-    may_be_context_overflow,
     token_usage_metadata,
 )
-from domyn.agents.llm.context_window import doubt_assumed_window
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.base import BasePlannerStrategy
 from domyn.agents.planner_strategy.context_injection import (
-    insert_turn_context,
     turn_context_messages,
     with_skills,
 )
-from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
-from domyn.agents.planner_strategy.context_management.compaction.state import compaction_key
-from domyn.agents.planner_strategy.context_management.compaction.strategies.compact_context import (
-    call_numbers,
-    with_call_numbers,
-    with_usage_notice,
+from domyn.agents.planner_strategy.context_management.compaction.compactor import (
+    Compactor,
+    Recovery,
 )
 from domyn.agents.planner_strategy.context_management.compaction.window import (
     window_from_cut_answer,
@@ -490,26 +482,6 @@ def _source_event_is_agent_end(context: InteractionContext, source_id: str) -> b
     return False
 
 
-def _own_request_ids(context: InteractionContext, agent_name: str) -> set[str]:
-    """Ids of the events that are this agent's own requests: the user's messages and the
-    tasks given to it (its ``AGENT_START``). A sub-agent's report, or a task one sub-agent
-    gave another, also reaches a caller without STOP as a user message, but is not its
-    request."""
-    visible = [*context.interaction_history, *context.conversation_history]
-    # Called outside a runner, the task can be in no history.
-    if context.agent_input:
-        visible.append(context.agent_input)
-    return {
-        event.event_id
-        for event in visible
-        if event.event_id
-        and (
-            event.event_type == ExecutionEventType.USER_INPUT
-            or (event.event_type == ExecutionEventType.AGENT_START and event.author == agent_name)
-        )
-    }
-
-
 def _hard_miss_event(agent: BaseAgent, use_stop: bool, stop_tool_name: str) -> BaseEvent:
     """Build the terminal event for an unrecoverable ``FORWARD_VERBATIM`` miss.
 
@@ -733,9 +705,8 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
         # from history; the FV miss feedback isn't in history (no ERROR_OCCURRED
         # was emitted), so it would otherwise be lost.
         fv_soft_miss_carry: list[LLMMessage] = []
-        # A request the provider rejects as too long is compacted and retried
-        # once per turn; this records that the once has been spent.
-        overflow_retried = False
+        # What compaction keeps from one request of the turn to the next.
+        compaction = self.compactor.turn(agent, interaction_context)
 
         while iteration < self.max_iterations:
             iteration += 1
@@ -750,76 +721,22 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
             if fv_soft_miss_carry:
                 messages.extend(fv_soft_miss_carry)
 
-            # Shorten the conversation if it no longer fits. The logic lives in
-            # the compactor; only the `yield`s stay here, because they can only
-            # live in a generator. Nothing fires without a known window and a
-            # strategy that acts.
-            # Decisions already taken come back first: the message list is
-            # rebuilt from events every turn, so without this it arrives with the
-            # dropped text restored and a past compaction silently undoes itself.
-            # Tool definitions and the turn's injected context are built first:
-            # the threshold is checked on the whole request, but only the
-            # conversation is compacted.
+            # Shorten the conversation if it no longer fits: the compactor yields what it
+            # did. Tool definitions and the turn's injected context are built first: the
+            # threshold is checked on the whole request, but only the conversation is
+            # compacted.
             tool_defs = self.context_manager.get_tool_definitions(agent, interaction_context)
             turn_context = await turn_context_messages(agent, interaction_context)
-            # A copy of the agent called alongside another keeps its own.
-            record = compaction_key(agent.name, interaction_context)
-            # The calls are numbered before what was compacted is put back, so a call
-            # keeps its number once it is pruned or summarized.
-            offers_tools = self.compactor.offers_model_tools(tool_defs)
-            numbers = call_numbers(messages) if offers_tools else {}
-            messages = self.compactor.replay(messages, interaction_context.state, record)
-            # Before compacting: the current request estimated over twice the window is
-            # refused unsent, an earlier message that size is left out and the turn goes
-            # on. A summary would buy nothing.
-            messages, outcome = self.compactor.exclude_oversized(
-                messages,
-                agent,
-                tool_defs,
-                turn_context,
-                interaction_context.state,
-                record,
-                own_requests=_own_request_ids(interaction_context, agent.name),
-            )
-            if outcome is not None:
-                yield outcome
-                if outcome.event_type == ExecutionEventType.ERROR_OCCURRED:
-                    break
-            compaction_plan = self.compactor.assess(
-                messages,
-                agent,
-                tool_defs=tool_defs,
-                turn_context=turn_context,
-                state=interaction_context.state,
-                key=record,
-            )
-            if compaction_plan.needed and not self.compactor.waits_for_rejection(
-                messages, agent, tool_defs, turn_context, compaction_plan.budget
+            async for event in self.compactor.prepare(
+                compaction, messages, tool_defs, turn_context
             ):
-                yield self.compactor.start_event(compaction_plan, agent.name)
-                messages, compaction_done = await self.compactor.run(
-                    messages, compaction_plan, interaction_context.state, agent.name, record
-                )
-                yield compaction_done
-            conversation = messages
-            messages = insert_turn_context(list(conversation), turn_context)
-
-            # The context measurement for LLM_START metadata: a front-end has no
-            # other way to know it without rebuilding the context itself. Taken
-            # before the numbers and the usage line below, as `assess` takes it: the
-            # provider counts them, so the correction its count gives carries them.
-            usage_metadata = self.compactor.usage_metadata(
-                messages, tool_defs, agent, interaction_context.state, turn_context, key=record
-            )
-            # For a strategy that lets the model compact (`agentic`), the numbers it
-            # names calls by, and how full the context is, at the end of this request
-            # alone. Neither is stored, so they never pile up in the history, and the
-            # usage line goes once the context is smaller.
-            if offers_tools:
-                messages = with_call_numbers(messages, numbers, self.compactor.estimator)
-            notice = self.compactor.request_notice(compaction_plan, tool_defs)
-            if notice:
-                messages = with_usage_notice(messages, notice)
+                yield event
+            if compaction.ended:
+                break
+            messages = compaction.messages
+            # The context measurement for LLM_START metadata: a front-end has no other
+            # way to know it without rebuilding the context itself.
+            usage_metadata = compaction.usage
 
             # ── LLM invocation ────────────────────────────────────────────────
             response: LLMResponse | None = None
@@ -1045,110 +962,16 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                                 generation_complete = True
 
                 except Exception as e:
-                    # Rejected as too long: the estimate under-counted. Compact
-                    # harder and go round again, once; after that, or when nothing
-                    # compacted, a message the rejection proves too big is excluded.
-                    # Adopting the window a rejection states can lower `max_tokens`.
-                    max_reply_before = getattr(
-                        getattr(agent, "llm_provider", None), "max_reply_tokens", None
-                    )
-                    recovery = (
-                        None
-                        if not is_context_overflow(e)
-                        else self.compactor.overflow_plan(
-                            conversation,
-                            agent,
-                            tool_defs=tool_defs,
-                            turn_context=turn_context,
-                            state=interaction_context.state,
-                            error=e,
-                            key=record,
-                        )
-                    )
-                    if recovery is not None:
-                        # The window the rejection stated is the agent's now: a message
-                        # over twice it is left out before compacting for it.
-                        _, outcome = self.compactor.exclude_oversized(
-                            conversation,
-                            agent,
-                            tool_defs,
-                            turn_context,
-                            interaction_context.state,
-                            record,
-                            rejected=True,
-                            own_requests=_own_request_ids(interaction_context, agent.name),
-                        )
-                        if outcome is not None:
-                            yield outcome
-                            if outcome.event_type == ExecutionEventType.ERROR_OCCURRED:
-                                break
-                            # The same step again, without it.
-                            iteration -= 1
-                            continue
-                        if not overflow_retried:
-                            overflow_retried = True
-                            logger.warning(
-                                "request rejected as too long: compacting, then retrying"
-                            )
-                            yield self.compactor.start_event(recovery, agent.name)
-                            _, compaction_done = await self.compactor.run(
-                                conversation,
-                                recovery,
-                                interaction_context.state,
-                                agent.name,
-                                record,
-                            )
-                            yield compaction_done
-                            reply_room_lowered = (
-                                getattr(
-                                    getattr(agent, "llm_provider", None), "max_reply_tokens", None
-                                )
-                                != max_reply_before
-                            )
-                            # Shorter, or with less room asked for the reply: may fit now.
-                            if compaction_done.metadata.get("changed") or reply_room_lowered:
-                                # The same step again, not another iteration.
-                                iteration -= 1
-                                continue
-                        # The same request would be rejected again. A message the
-                        # rejection proves too big is excluded, or the turn ends: each
-                        # round excludes one or ends it.
-                        stated_window = context_limit_from_error(e)
-                        # Without the correction, like each message's estimate: with it, a
-                        # dense paste the provider counted high would raise the half above
-                        # the paste itself, and nothing would be excluded.
-                        rejected_estimate = recovery.estimated_tokens
-                        own_requests = _own_request_ids(interaction_context, agent.name)
-                        _, outcome = self.compactor.exclude_oversized(
-                            conversation,
-                            agent,
-                            tool_defs,
-                            turn_context,
-                            interaction_context.state,
-                            record,
-                            window=stated_window or rejected_estimate // 2,
-                            window_stated=stated_window is not None,
-                            rejected=True,
-                            own_requests=own_requests,
-                        )
-                        if outcome is None:
-                            outcome = self.compactor.exclude_last_or_refuse(
-                                conversation,
-                                interaction_context.state,
-                                record,
-                                agent.name,
-                                rejected_estimate,
-                                own_requests,
-                            )
-                        yield outcome
-                        if outcome.event_type == ExecutionEventType.ERROR_OCCURRED:
-                            break
+                    # Rejected as too long: the estimate under-counted, and the compactor
+                    # says whether the same step goes again, or the turn ends.
+                    async for event in self.compactor.recover(compaction, e):
+                        yield event
+                    if compaction.recovery == Recovery.ENDED:
+                        break
+                    if compaction.recovery == Recovery.RETRY:
+                        # The same step again, not another iteration.
                         iteration -= 1
                         continue
-                    if may_be_context_overflow(e):
-                        # Maybe too long in words we do not read: an assumed window that
-                        # was a lower bound is a limit again, and compacts.
-                        doubt_assumed_window(getattr(agent, "llm_provider", None))
                     logger.error(f"LLM generation failed: {type(e).__name__}")
                     logger.debug(
                         f"LLM generation failed: {e}",
@@ -1169,23 +992,10 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
             # front-end says so, with the window to declare. Read before `observe`
             # raises the assumed window to it.
             cut_at = window_from_cut_answer(getattr(agent, "llm_provider", None), response)
-            # What the provider counted for this request: the base the next one is
-            # measured from (see `Compactor.observe`).
-            counted = self.compactor.observe(
-                getattr(response, "usage", None),
-                usage_metadata,
-                interaction_context.state,
-                record,
-                getattr(agent, "llm_provider", None),
-            )
-            # The request measured again, now that the count is its correction: what a
-            # front-end shows is the size the model took, against the window after it.
-            measured = (
-                self.compactor.usage_metadata(
-                    messages, tool_defs, agent, interaction_context.state, turn_context, key=record
-                )
-                if counted
-                else {}
+            # What the provider counted for this request, the base the next one is
+            # measured from, and the request measured again with it.
+            measured = self.compactor.observe(
+                compaction, getattr(response, "usage", None), messages
             )
 
             # With thought, reasoning is normally carried by the action it produced,
