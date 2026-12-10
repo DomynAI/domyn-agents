@@ -16,7 +16,7 @@ from domyn.agents.planner_strategy.context_management.compaction.messages import
     is_summary_source,
 )
 
-RECORDS_KEY = "compaction_records"
+_RECORDS_KEY = "compaction_records"
 """Where the durable decisions live inside ``InteractionContext.state``.
 
 `state` is persisted per conversation by the runner and reloaded into every new
@@ -30,12 +30,12 @@ than tidiness: `context_visibility` means two agents can see different slices of
 the same history, so "what has been dropped" is not a property they share.
 """
 
-DECLINED_KEY = "declined_summary"
+_DECLINED_KEY = "declined_summary"
 """The event ids of the last span whose summary was no shorter than the text, per
 agent (``compaction_key``), in ``InteractionContext.state``: every later request
 still over the threshold would pay for the same summary again."""
 
-ANCHORS_KEY = "context_anchors"
+_ANCHORS_KEY = "context_anchors"
 """Where the provider's count of the last request lives, per agent, in
 ``InteractionContext.state``: ``{"reported", "estimated", "generation", "deployment"}``.
 
@@ -89,7 +89,7 @@ def forget_copy(state: dict[str, Any] | None, agent_name: str, interaction_id: s
         return False
     key = f"{agent_name}{_COPY_MARK}{interaction_id}"
     dropped = False
-    for table in (state.get(RECORDS_KEY), state.get(ANCHORS_KEY), state.get(DECLINED_KEY)):
+    for table in (state.get(_RECORDS_KEY), state.get(_ANCHORS_KEY), state.get(_DECLINED_KEY)):
         if table and key in table:
             del table[key]
             dropped = True
@@ -213,7 +213,7 @@ def read_record(state: dict[str, Any] | None, agent_name: str) -> CompactionReco
     """Never raises and never returns `None`: an absent record is an empty one."""
     if not state:
         return CompactionRecord()
-    raw = _lookup(state.get(RECORDS_KEY), agent_name)
+    raw = _lookup(state.get(_RECORDS_KEY), agent_name)
     if not raw:
         return CompactionRecord()
     try:
@@ -298,23 +298,23 @@ def record_exclusion(
 def _save(state: dict[str, Any], agent_name: str, record: CompactionRecord) -> CompactionRecord:
     """Store a changed record, its ``generation`` bumped."""
     record.generation += 1
-    state.setdefault(RECORDS_KEY, {})[agent_name] = record.model_dump()
+    state.setdefault(_RECORDS_KEY, {})[agent_name] = record.model_dump()
     return record
 
 
 def read_anchor(state: dict[str, Any], key: str) -> Any:
-    """The provider's last count kept for ``key`` (``ANCHORS_KEY``), as stored: for a
+    """The provider's last count kept for ``key`` (``_ANCHORS_KEY``), as stored: for a
     copy that has none yet, its agent's (``_lookup``)."""
-    return _lookup(state.get(ANCHORS_KEY), key)
+    return _lookup(state.get(_ANCHORS_KEY), key)
 
 
 def save_anchor(state: dict[str, Any], key: str, anchor: dict[str, Any]) -> None:
     """Keep ``anchor`` as the provider's last count for ``key``."""
-    state.setdefault(ANCHORS_KEY, {})[key] = anchor
+    state.setdefault(_ANCHORS_KEY, {})[key] = anchor
 
 
 def declined_summaries(state: dict[str, Any]) -> dict[str, Any]:
-    """The spans whose summary was no shorter than the text, by key (``DECLINED_KEY``),
+    """The spans whose summary was no shorter than the text, by key (``_DECLINED_KEY``),
     created empty when missing. A copy reads only its own: no ``_lookup``."""
-    table: dict[str, Any] = state.setdefault(DECLINED_KEY, {})
+    table: dict[str, Any] = state.setdefault(_DECLINED_KEY, {})
     return table
