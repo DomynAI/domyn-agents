@@ -52,9 +52,10 @@ class PruneOnlyCompaction(CompactionStrategy):
             # saying so beats returning a "changed" list identical to the input.
             return CompactionOutcome(messages=messages, changed=False)
 
-        pruned_messages, pruned, event_ids = self.pruner.prune_split(
-            split, policy.prune_tool_results_over_chars, state
+        earlier, pruned, event_ids = self.pruner.prune_older(
+            split.head + split.middle, policy.prune_tool_results_over_chars, state
         )
+        pruned_messages = earlier + split.tail
         if not pruned:
             return CompactionOutcome(messages=messages, changed=False)
 

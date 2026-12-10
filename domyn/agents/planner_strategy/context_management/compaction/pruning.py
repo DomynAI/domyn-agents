@@ -9,7 +9,6 @@ from pydantic import BaseModel
 
 from domyn.agents.llm.base import LLMMessage
 from domyn.agents.planner_strategy.context_management.compaction.messages import is_tool_result
-from domyn.agents.planner_strategy.context_management.compaction.strategies.splitter import Split
 
 _DROPPED_MARKER = "to save context"
 """Substring that identifies a placeholder this module wrote.
@@ -90,18 +89,16 @@ class ToolResultPruner(BaseModel):
             return messages, 0, []
         return self.prune_recorded(messages, ids)
 
-    def prune_split(
-        self, split: Split, over_chars: int, state: dict[str, Any]
+    def prune_older(
+        self, messages: list[LLMMessage], over_chars: int, state: dict[str, Any]
     ) -> tuple[list[LLMMessage], int, list[str]]:
-        """The first phase of a compaction, on the head and middle of ``split``: what a
-        decision model judged no longer needed (``prune_irrelevant``), then the results
-        over ``over_chars``. Returns the pruned head and middle followed by the tail, how
-        many results were pruned, and their event ids."""
-        earlier, by_relevance, relevance_ids = self.prune_irrelevant(
-            split.head + split.middle, state
-        )
-        head_and_middle, by_size, size_ids = self.prune_reporting(earlier, over_chars=over_chars)
-        return head_and_middle + split.tail, by_relevance + by_size, relevance_ids + size_ids
+        """The first phase of a compaction, on what comes before the tail kept verbatim:
+        what a decision model judged no longer needed (``prune_irrelevant``), then the
+        results over ``over_chars``. Returns the pruned messages, how many results were
+        pruned, and their event ids."""
+        earlier, by_relevance, relevance_ids = self.prune_irrelevant(messages, state)
+        pruned, by_size, size_ids = self.prune_reporting(earlier, over_chars=over_chars)
+        return pruned, by_relevance + by_size, relevance_ids + size_ids
 
     def _apply(
         self, messages: list[LLMMessage], *, keep: Callable[[LLMMessage], bool]
