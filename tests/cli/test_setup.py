@@ -282,7 +282,9 @@ class TestTheDomynProvider:
         self, console: MagicMock, theme: Theme, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(setup, "sdk_installed", lambda: False)
-        with patch("builtins.input", side_effect=_domyn_answers(space="s")):
+        # The picker greys `domyn` out without the SDK; this is the later, kept-config path.
+        monkeypatch.setattr(setup, "_choose_provider", lambda console, theme, current: "domyn")
+        with patch("builtins.input", side_effect=_domyn_answers(space="s")[1:]):
             setup.run_setup(console, theme, path=tmp_path / "config.yaml")
 
         assert "domyn-platform-sdk>=" in _printed(console)
@@ -493,12 +495,15 @@ class TestDiscoveringTheSpacesModels:
             monkeypatch.delenv("DOMYN_API_KEY")
         if missing == "sdk":
             monkeypatch.setattr(setup, "sdk_installed", lambda: False)
+            monkeypatch.setattr(setup, "_choose_provider", lambda console, theme, current: "domyn")
         answers = _domyn_answers(
             url="" if missing == "url" else "https://p.example.com",
             space="" if missing == "space" else "space-1",
             key="" if missing == "key" else None,
             model="typed-model",
         )
+        if missing == "sdk":
+            answers = answers[1:]  # the picker is stubbed, so its answer is not asked
         with patch("builtins.input", side_effect=answers):
             result = setup.run_setup(console, theme, path=tmp_path / "config.yaml")
 
@@ -903,6 +908,7 @@ class TestErasingAFieldGivesItsDefault:
             cfg.CompactionConfig(),
         )
         monkeypatch.setattr(setup, "read_line", _erasing("Configuration id"))
+        monkeypatch.setattr(setup, "_choose_provider", lambda console, theme, current: "domyn")
         with patch("builtins.input", return_value=""):
             result = setup.run_setup(console, theme, existing, path=tmp_path / "config.yaml")
 
