@@ -15,8 +15,8 @@ last is summarized by the strategy's ``ConversationSummarizer``, the reasoning i
 A response is a whole: its assistant message and all its results, so a stretch from one
 response to another never separates a call from its result.
 
-What is recorded is the events the stretch stands for (``record_summary``,
-``add_to_record``), so the record holds whatever the conversation becomes later.
+What is recorded is the events the stretch stands for (``Compactor.persist``), so the
+record holds whatever the conversation becomes later.
 
 No agent lists the tool. The tool-use context manager offers it when the agent's
 planner has the strategy (``offered_compaction_tools``), ``Agent.get_tool_by_name``
@@ -45,15 +45,11 @@ from domyn.agents.planner_strategy.context_management.compaction.messages import
     is_summary_message,
     last_requests,
 )
-from domyn.agents.planner_strategy.context_management.compaction.pruning import ToolResultPruner
 from domyn.agents.planner_strategy.context_management.compaction.state import (
     CompactionRecord,
     SummaryOrigin,
     SummarySpan,
-    add_to_record,
     compaction_key,
-    read_record,
-    record_summary,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     AgenticCompaction,
@@ -392,20 +388,13 @@ class ContextCompaction:
         return self
 
     def _prune(
-        self,
-        compactor: Compactor,
-        pruner: ToolResultPruner | None,
-        key: str,
-        view: list[LLMMessage],
-        positions: list[int],
+        self, compactor: Compactor, key: str, view: list[LLMMessage], positions: list[int]
     ) -> tuple[int, int]:
         """The deterministic phase of `two_phase` on the tool results at ``positions``:
         those over the size limit become the pruner's placeholders, recorded. How many
         were pruned and about how many tokens that saved; ``(0, 0)``, with nothing
         recorded, when there was nothing to prune."""
-        state = self._context.state
-        generation = read_record(state, key).generation
-        pruned, _, event_ids = (pruner or ToolResultPruner()).prune_reporting(
+        pruned, _, event_ids = compactor.ledger.pruner.prune_reporting(
             [view[position] for position in positions],
             over_chars=compactor.policy.prune_tool_results_over_chars,
         )
@@ -414,9 +403,8 @@ class ContextCompaction:
         after = list(view)
         for position, message in zip(positions, pruned, strict=True):
             after[position] = message
-        dropped = compactor.tokens_after(view) - compactor.tokens_after(after)
-        add_to_record(state, key, event_ids)
-        saved = dropped + compactor.carry_count(state, key, generation, dropped)
+        dropped = compactor.meter.tokens(view) - compactor.meter.tokens(after)
+        saved = dropped + compactor.persist(self._context.state, key, dropped, pruned=event_ids)
         get_logger().info(
             f"compact_context for {self._agent.name}: {len(event_ids)} tool outputs pruned, "
             f"about {saved} tokens saved"
@@ -442,8 +430,8 @@ class ContextCompaction:
         # what has been compacted is put back, as the request counted them; the stretch
         # is taken from the conversation as the model was shown it.
         rendered = await manager.get_context(context=context, agent=agent)
-        view = compactor.replay(rendered, state, key)
-        record = read_record(state, key)
+        view = compactor.ledger.replay(rendered, state, key)
+        record = compactor.ledger.record(state, key)
         responses = numbered_responses(rendered)
         own = next((r.number for r in responses if self._call_id in r.call_ids), None)
         chosen = choose_calls(responses, first, last, own)
@@ -463,7 +451,7 @@ class ContextCompaction:
 
         if not summarize:
             positions = _results_of(view, chosen.responses)
-            outputs, saved = self._prune(compactor, strategy.pruner, key, view, positions)
+            outputs, saved = self._prune(compactor, key, view, positions)
             warning = _warning(first, last, chosen.warnings)
             if not outputs:
                 over = compactor.policy.prune_tool_results_over_chars
@@ -491,8 +479,7 @@ class ContextCompaction:
             )
             stretch = f"{covered.named()} ({stretch})"
         notes = "".join(f"; {note}" for note in selection.notes)
-        generation = record.generation
-        before = compactor.tokens_after(view)
+        before = compactor.meter.tokens(view)
 
         new = SummarySpan(text="", event_ids=selection.event_ids, origin=SummaryOrigin.MODEL)
         provider = strategy.llm_provider or getattr(agent, "llm_provider", None)
@@ -510,7 +497,7 @@ class ContextCompaction:
             failed = f"the summary could not be written ({type(exc).__name__})"
             # What needs no model is still done: the outputs of the calls are pruned.
             positions = _results_of(view, chosen.responses)
-            outputs, saved = self._prune(compactor, strategy.pruner, key, view, positions)
+            outputs, saved = self._prune(compactor, key, view, positions)
             if not outputs:
                 raise CompactionRefusedError(
                     f"Nothing was compacted: {failed}, and none of the outputs of "
@@ -521,17 +508,8 @@ class ContextCompaction:
             return f"Not summarized: {failed}, so the outputs were pruned instead. {pruning}"
 
         new = new.model_copy(update={"text": summary.text, "reasoning": summary.reasoning})
-        dropped = before - compactor.tokens_after(restore_summaries(view, [new]))
-        record_summary(
-            state,
-            key,
-            summary.text,
-            selection.event_ids,
-            summary.reasoning,
-            origin=SummaryOrigin.MODEL,
-            summary_id=new.id,
-        )
-        saved = dropped + compactor.carry_count(state, key, generation, dropped)
+        dropped = before - compactor.meter.tokens(restore_summaries(view, [new]))
+        saved = dropped + compactor.persist(state, key, dropped, summary=new)
         get_logger().info(
             f"compact_context for {agent.name}: {size} messages summarized, "
             f"about {saved} tokens saved"

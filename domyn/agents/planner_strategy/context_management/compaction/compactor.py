@@ -14,6 +14,7 @@ Two properties hold for every strategy and are not negotiable:
   history is used. Compressing when it is not needed is a free loss.
 """
 
+from collections.abc import Iterable
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -29,8 +30,8 @@ from domyn.agents.planner_strategy.context_management.compaction.exclusion impor
     Exclusion,
     ExclusionError,
     OversizeGuard,
-    with_exclusion_notes,
 )
+from domyn.agents.planner_strategy.context_management.compaction.ledger import Ledger
 from domyn.agents.planner_strategy.context_management.compaction.messages import last_requests
 from domyn.agents.planner_strategy.context_management.compaction.meter import ContextMeter
 from domyn.agents.planner_strategy.context_management.compaction.plan import (
@@ -39,35 +40,14 @@ from domyn.agents.planner_strategy.context_management.compaction.plan import (
     CompactionPlan,
 )
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
-from domyn.agents.planner_strategy.context_management.compaction.pruning import ToolResultPruner
-from domyn.agents.planner_strategy.context_management.compaction.state import (
-    add_to_record,
-    read_record,
-    record_summary,
-)
+from domyn.agents.planner_strategy.context_management.compaction.state import SummarySpan
 from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     AgenticCompaction,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.base import (
     CompactionStrategy,
 )
-from domyn.agents.planner_strategy.context_management.compaction.summaries import restore_summaries
 from domyn.agents.planner_strategy.context_management.compaction.window import context_window_of
-
-
-def _history_text_size(event: Any) -> int:
-    """How much text an event contributes, measured where it actually lives.
-
-    A tool result keeps its payload in ``action.observation``, not in ``content``
-    — measuring ``content`` would find almost nothing and the manual compaction
-    would decide there was never anything worth dropping.
-    """
-    action = getattr(event, "action", None)
-    observation = getattr(action, "observation", None) if action else None
-    if observation:
-        return len(str(observation))
-    parts = getattr(event, "content", None) or []
-    return sum(len(getattr(part, "text", "") or "") for part in parts)
 
 
 class Compactor(BaseModel):
@@ -83,9 +63,10 @@ class Compactor(BaseModel):
     So a planner drives it in five lines: ask whether it is needed, announce,
     apply, announce the result. The six ``ContextManager`` classes stay untouched.
 
-    Measuring is ``ContextMeter``'s (``meter``) and leaving out what no request can
-    carry ``OversizeGuard``'s (``guard``): this class gives them what the strategy and
-    the record decide, as values, and says what happened with events.
+    Measuring is ``ContextMeter``'s (``meter``), the record ``Ledger``'s (``ledger``)
+    and leaving out what no request can carry ``OversizeGuard``'s (``guard``): this
+    class gives them what the strategy and the record decide, as values, writes what a
+    compaction did (``persist``), and says what happened with events.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -128,9 +109,14 @@ class Compactor(BaseModel):
         return ContextMeter(self.estimator, self.policy)
 
     @property
+    def ledger(self) -> Ledger:
+        """What has been decided for each agent's view of the conversation."""
+        return Ledger()
+
+    @property
     def guard(self) -> OversizeGuard:
         """The messages no request can carry."""
-        return OversizeGuard(self.estimator, self.active)
+        return OversizeGuard(self.estimator, self.active, self.ledger)
 
     def assess(
         self,
@@ -244,6 +230,10 @@ class Compactor(BaseModel):
             target=None if self.strategy.caps_threshold else self._target_tokens,
         )
 
+    def _generation(self, state: dict[str, Any] | None, agent: Any, key: str | None) -> int:
+        """The generation of the record the next request renders with."""
+        return self.ledger.generation(state, key or getattr(agent, "name", None) or "")
+
     @property
     def _target_tokens(self) -> int | None:
         """The size the model is asked to keep the request under, under a strategy that
@@ -259,11 +249,6 @@ class Compactor(BaseModel):
         """``CompactionPolicy.max_context_tokens`` when it lowers the threshold."""
         return self.policy.max_context_tokens if self.strategy.caps_threshold else None
 
-    @staticmethod
-    def _generation(state: dict[str, Any] | None, agent: Any, key: str | None) -> int:
-        """The generation of the record the next request renders with."""
-        return read_record(state, key or getattr(agent, "name", None) or "").generation
-
     def observe(
         self,
         usage: dict[str, Any] | None,
@@ -273,7 +258,7 @@ class Compactor(BaseModel):
         provider: Any = None,
     ) -> bool:
         """``ContextMeter.observe``, for the request rendered with ``agent_name``'s record."""
-        generation = read_record(state, agent_name).generation
+        generation = self.ledger.generation(state, agent_name)
         return self.meter.observe(usage, measured, state, agent_name, generation, provider)
 
     def carry_count(
@@ -281,7 +266,31 @@ class Compactor(BaseModel):
     ) -> int:
         """``ContextMeter.carry``, over a change to ``key``'s record made since
         ``generation``."""
-        return self.meter.carry(state, key, generation, read_record(state, key).generation, dropped)
+        return self.meter.carry(state, key, generation, self.ledger.generation(state, key), dropped)
+
+    def persist(
+        self,
+        state: dict[str, Any] | None,
+        key: str,
+        dropped: int,
+        pruned: Iterable[str] = (),
+        summary: SummarySpan | None = None,
+    ) -> int:
+        """Record what a compaction did to ``key``'s record (``pruned``, ``summary``),
+        then carry the provider's count over to the rendering it produced: of its
+        correction, the share that went with the ``dropped`` estimated tokens leaves,
+        and is returned.
+
+        Every compaction goes through here, the automatic one (``run``), the one on
+        request (``request_from_history``) and the model's (``compact_context``), as
+        the order is the point: the generation the count was measured on is read
+        before the record changes. Done any other way, every later measurement is off.
+        """
+        before = self.ledger.generation(state, key)
+        self.ledger.add_pruned(state, key, pruned)
+        if summary is not None:
+            self.ledger.add_summary(state, key, summary)
+        return self.meter.carry(state, key, before, self.ledger.generation(state, key), dropped)
 
     def request_notice(
         self, plan: CompactionPlan, tool_defs: list[dict[str, Any]] | None
@@ -339,41 +348,8 @@ class Compactor(BaseModel):
     def replay(
         self, messages: list[LLMMessage], state: dict[str, Any] | None, agent_name: str
     ) -> list[LLMMessage]:
-        """Re-apply what has already been dropped for this agent.
-
-        Called on every render, before the threshold is even considered, because
-        the message list is rebuilt from events each turn and would otherwise
-        arrive with the full text restored. Cheap when the record is empty, which
-        is the common case.
-        """
-        record = read_record(state, agent_name)
-        if not record.pruned_event_ids and not record.summaries and not record.excluded:
-            return messages
-
-        out = messages
-        if record.summaries:
-            # The summaries go back first. They remove messages, so pruning what
-            # survives afterwards is both cheaper and correct — pruning messages
-            # that are about to disappear would be work thrown away.
-            out = restore_summaries(out, record.summaries)
-
-        if record.excluded:
-            out = with_exclusion_notes(out, record.excluded)
-
-        if record.pruned_event_ids:
-            # The strategy's own pruner when it has one, so the placeholder text
-            # stays identical to what the threshold path writes. A fallback when
-            # it does not — including `noop`: a decision already taken stands
-            # regardless of which strategy is mounted now, and un-pruning on a
-            # configuration change would restore text the agent has already been
-            # told is gone.
-            pruner = getattr(self.strategy, "pruner", None) or ToolResultPruner()
-            out, pruned, _ = pruner.prune_recorded(out, set(record.pruned_event_ids))
-            if pruned:
-                get_logger().debug(
-                    f"replayed {pruned} previously dropped tool outputs for {agent_name}"
-                )
-        return out
+        """``Ledger.replay``."""
+        return self.ledger.replay(messages, state, agent_name)
 
     def request_from_history(
         self,
@@ -394,38 +370,23 @@ class Compactor(BaseModel):
         ``rendered`` is the conversation as the next request would render it.
         Given, the event carries ``tokens_saved``: the record replayed onto it
         before and after, so the saving is counted on the text the model reads, plus
-        the share of the measured correction that went with it (``carry_count``).
+        the share of the measured correction that went with it (``persist``).
 
         Returns the event to show, always: "nothing to compact" is an answer, and
         a command that stays silent looks broken. The record is ``key``'s
         (``compaction_key``), ``agent_name``'s when not given.
         """
         author, agent_name = agent_name, key or agent_name
-        candidates = [
-            event
-            for event in events
-            if getattr(event, "event_type", None)
-            in (ExecutionEventType.TOOL_END, ExecutionEventType.AGENT_END)
-            and getattr(event, "event_id", None)
-        ]
-        already = set(read_record(state, agent_name).pruned_event_ids)
-        older = candidates[: -self.policy.keep_recent_tool_results or None]
-        chosen = [
-            event.event_id
-            for event in older
-            if event.event_id not in already
-            and _history_text_size(event) > self.policy.prune_tool_results_over_chars
-        ]
-
-        def size() -> int | None:
-            if rendered is None:
-                return None
-            return self.tokens_after(self.replay(rendered, state, agent_name))
-
-        generation = read_record(state, agent_name).generation
-        before = size()
+        ledger = self.ledger
+        already = ledger.record(state, agent_name).pruned_event_ids
+        chosen = ledger.prunable_from_history(
+            events,
+            state,
+            agent_name,
+            self.policy.keep_recent_tool_results,
+            self.policy.prune_tool_results_over_chars,
+        )
         if chosen:
-            add_to_record(state, agent_name, chosen)
             note = f"context compacted: {len(chosen)} old tool outputs dropped"
         elif already:
             note = "nothing further to compact: the older tool outputs are already dropped"
@@ -437,11 +398,18 @@ class Compactor(BaseModel):
             "events_dropped": len(chosen),
             "requested": True,
         }
-        after = size()
-        if before is not None and after is not None:
-            dropped = before - after
-            metadata["tokens_saved"] = dropped + self.carry_count(
-                state, agent_name, generation, dropped
+        if rendered is None:
+            # What it drops from a request is unknown: the count is retired with the
+            # change rather than carried.
+            ledger.add_pruned(state, agent_name, chosen)
+        else:
+            # The next request before and after: what replay makes of it once the
+            # outputs chosen are recorded is the same pruning on what it makes of it now.
+            view = ledger.replay(rendered, state, agent_name)
+            after, _, _ = ledger.pruner.prune_recorded(view, set(chosen))
+            dropped = self.meter.tokens(view) - self.meter.tokens(after)
+            metadata["tokens_saved"] = dropped + self.persist(
+                state, agent_name, dropped, pruned=chosen
             )
 
         get_logger().info(f"manual compaction for {agent_name}: {len(chosen)} events recorded")
@@ -500,34 +468,20 @@ class Compactor(BaseModel):
             if plan.budget is not None
             else self.tokens_after(outcome.messages)
         )
-        generation = read_record(state, key).generation
-        if outcome.pruned_event_ids:
-            # Recorded so the automatic path is monotonic too: without this the
-            # same decision is recomputed every turn and reverses itself the
-            # moment the conversation dips back below the threshold.
-            add_to_record(state, key, outcome.pruned_event_ids)
-        if outcome.summary and outcome.summarized_event_ids:
-            # The expensive one. Recorded so it is paid for once: re-summarizing
-            # every render would cost a request per turn and hand the model a
-            # different context each time for the same history.
-            record_summary(
-                state,
-                key,
-                outcome.summary,
-                outcome.summarized_event_ids,
-                outcome.reasoning_summary,
-                summary_id=outcome.summary_id,
-            )
-        if plan.budget is not None:
-            # The next request is measured on the rendering this produced: carried,
-            # the count keeps the share of its correction that belongs to the text
-            # kept, which is the share `after` was computed with.
-            self.carry_count(
-                state,
-                key,
-                generation,
-                plan.budget.message_tokens - self.tokens_after(outcome.messages),
-            )
+        # Recorded so the automatic path is monotonic too: without this the same
+        # decision is recomputed every turn and reverses itself the moment the
+        # conversation dips back below the threshold, and a summary is paid for every
+        # render. The next request is measured on the rendering this produced: carried,
+        # the count keeps the share of its correction that belongs to the text kept,
+        # which is the share `after` was computed with.
+        dropped = (
+            plan.budget.message_tokens - self.tokens_after(outcome.messages)
+            if plan.budget is not None
+            else 0
+        )
+        self.persist(
+            state, key, dropped, pruned=outcome.pruned_event_ids, summary=outcome.summary_span
+        )
 
         # Did it actually get under the limit? "I pruned something" and "the
         # request will now fit" are different claims, and only the second one is
