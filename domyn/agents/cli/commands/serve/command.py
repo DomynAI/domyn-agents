@@ -45,6 +45,7 @@ Channel values
                    - type: slack
                      bot_token_env: SLACK_BOT_TOKEN
                      app_token_env: SLACK_APP_TOKEN
+                     progress: {read_file: Reading}   # optional, as for telegram
                    - type: whatsapp
                      token_env: WHATSAPP_TOKEN
                      phone_number_id_env: WHATSAPP_PHONE_ID
@@ -697,6 +698,19 @@ def _build_channel_from_config(entry: dict[str, Any]) -> Any:
             raise typer.Exit(1)
         return value
 
+    def _progress() -> Any:
+        """The entry's ``progress`` labels, checked: a status message of named steps."""
+        from domyn.agents.channels._progress import valid_labels
+
+        progress = entry.get("progress")
+        if progress is not None and not valid_labels(progress):
+            console.print(
+                f"[red]ERROR:[/red] channel '{channel_type}': progress must map tool or agent "
+                "names to the labels shown, e.g. {search: Searching the web}."
+            )
+            raise typer.Exit(1)
+        return progress
+
     if channel_type == "relay":
         from domyn.agents.channels import DomynRelayChannel
 
@@ -723,20 +737,11 @@ def _build_channel_from_config(entry: dict[str, Any]) -> Any:
             )
             raise typer.Exit(1) from exc
         token = _env("token_env", "TELEGRAM_BOT_TOKEN")
-        progress = entry.get("progress")
-        if progress is not None and not (
-            isinstance(progress, dict) and all(isinstance(v, str) for v in progress.values())
-        ):
-            console.print(
-                "[red]ERROR:[/red] channel 'telegram': progress must map tool or agent names "
-                "to the labels shown, e.g. {search: Searching the web}."
-            )
-            raise typer.Exit(1)
         return TelegramChannel(
             token=token,
             poll_timeout=entry.get("poll_timeout", 30),
             transcriber=_channel_transcriber(entry),
-            progress=progress,
+            progress=_progress(),
         )
 
     if channel_type == "slack":
@@ -751,7 +756,10 @@ def _build_channel_from_config(entry: dict[str, Any]) -> Any:
         bot_token = _env("bot_token_env", "SLACK_BOT_TOKEN")
         app_token = _env("app_token_env", "SLACK_APP_TOKEN")
         return SlackChannel(
-            bot_token=bot_token, app_token=app_token, transcriber=_channel_transcriber(entry)
+            bot_token=bot_token,
+            app_token=app_token,
+            transcriber=_channel_transcriber(entry),
+            progress=_progress(),
         )
 
     if channel_type == "whatsapp":

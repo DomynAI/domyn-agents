@@ -150,9 +150,10 @@ default of 2,000, which a reasoning model can spend before writing the memo.
 
 - Conversations are kept in memory: a submission waiting for its button is lost if
   `domyn serve` restarts.
-- Approvals in a chat exist for Telegram only. The Slack and WhatsApp channels send the
-  answers alone: with either, the memo would wait for an approval the chat never shows,
-  and the next message would close it unsubmitted.
+- The example is served on Telegram. Slack and WhatsApp show the same approval buttons:
+  replace the `telegram` entry in `config.yaml` with theirs (see
+  [Serving an agent](../../docs/docs/guides/serving.md)). WhatsApp needs a public URL
+  for its webhook.
 - The figures are read from the PDFs by their table labels, which works because the
   example's statements share one layout (`make_statements.py` writes them). A bank reads
   statements of every shape through a spreading system that does this part.

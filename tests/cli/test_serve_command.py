@@ -277,7 +277,30 @@ class TestBuildChannelFromConfig:
         monkeypatch.setenv("SLACK_APP_TOKEN", "app-tok")
         with patch("domyn.agents.channels.slack.SlackChannel") as mock_cls:
             _build_channel_from_config({"type": "slack"})
-        mock_cls.assert_called_once_with(bot_token="bot-tok", app_token="app-tok", transcriber=None)
+        mock_cls.assert_called_once_with(
+            bot_token="bot-tok", app_token="app-tok", transcriber=None, progress=None
+        )
+
+    def test_slack_channel_takes_progress_labels(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from domyn.agents.cli.commands.serve.command import _build_channel_from_config
+
+        monkeypatch.setenv("SLACK_BOT_TOKEN", "bot-tok")
+        monkeypatch.setenv("SLACK_APP_TOKEN", "app-tok")
+        with patch("domyn.agents.channels.slack.SlackChannel") as mock_cls:
+            _build_channel_from_config({"type": "slack", "progress": {"search": "Searching"}})
+        assert mock_cls.call_args.kwargs["progress"] == {"search": "Searching"}
+
+    def test_progress_that_is_not_labels_stops_the_server(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import typer
+
+        from domyn.agents.cli.commands.serve.command import _build_channel_from_config
+
+        monkeypatch.setenv("SLACK_BOT_TOKEN", "bot-tok")
+        monkeypatch.setenv("SLACK_APP_TOKEN", "app-tok")
+        with pytest.raises(typer.Exit):
+            _build_channel_from_config({"type": "slack", "progress": ["search"]})
 
     def test_whatsapp_channel_reads_all_env_vars(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from domyn.agents.cli.commands.serve.command import _build_channel_from_config

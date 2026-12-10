@@ -197,7 +197,7 @@ async def test_a_new_message_closes_the_waiting_request() -> None:
     )
 
     assert event.event_type == ExecutionEventType.AGENT_START
-    assert channel._pending == {}
+    assert len(channel._pending) == 0
 
 
 # --- With AgentServer and the runner: asked in the chat, approved with a button ----------
@@ -414,6 +414,19 @@ async def test_progress_says_where_it_stopped() -> None:
     await channel.send_event(chat, error)
 
     assert FakeBot.edited[-1]["text"] == "Stopped.\n✅ Client record\n❌ Statements"
+
+
+@pytest.mark.asyncio
+async def test_the_end_of_a_turn_without_an_answer_closes_the_status() -> None:
+    channel = TelegramChannel(token="TOKEN", progress=LABELS)
+    chat = str(CHAT)
+    await channel.send_event(chat, _tool("get_client"))
+
+    end = BaseEvent(
+        event_type=ExecutionEventType.AGENT_END, author="A", metadata={"request_id": "r1"}
+    )
+    await channel.send_event(chat, end)
+    assert FakeBot.edited[-1]["text"] == "Done.\n✅ Client record"
 
 
 @pytest.mark.asyncio

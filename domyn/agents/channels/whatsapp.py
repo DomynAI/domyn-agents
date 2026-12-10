@@ -42,6 +42,27 @@ How it works
   to the WhatsApp Cloud API ``/messages`` endpoint for final (non-partial)
   ``RESPONSE`` events — as a text message, or as an image/audio/document message
   (by ``link``) when the content contains a ``Part.file``.
+* **Approvals.** A ``TOOL_NEEDS_FEEDBACK`` (a call that waits for the user) is sent as an
+  interactive message: the action and its arguments, with two reply buttons, Approve and
+  Deny. A pressed button comes back through the webhook as a message of type
+  ``interactive``, which ``receive()`` yields as the ``TOOL_FEEDBACK`` answering that
+  request, and the chat is told what was decided. A button answers once, and only from
+  the number the request was sent to; a new message from that number closes the request
+  (the runner closes the waiting call), and a button pressed after that, or after a
+  restart, is told the request is no longer waiting. An interactive message's text holds
+  at most 1024 characters: a long argument (over 300 characters, or on several lines) is
+  sent whole just before, in messages of its own, and the request names it "(above)"; a
+  request still longer than that is sent as text before the buttons. Meta delivers a
+  message more than once at times: a button reply already seen is dropped. The shared
+  rules are in ``channels/_approvals.py``.
+* **A turn that fails** (``ERROR_OCCURRED``, or an ``AGENT_END`` carrying an error) is
+  told in the chat once, or the user would wait for an answer that never comes.
+* **While the agent works** the chat shows "typing…": the user's message (or button
+  reply) is marked as read with a typing indicator, which WhatsApp drops after 25 s, so
+  it is sent again every ``TYPING_RENEW_SECONDS`` until the answer, an approval request
+  or a failure, and given up after ``TYPING_SECONDS``. There is no status message:
+  WhatsApp does not let a business edit a message it sent, so each step would be a
+  message of its own.
 * ``conversation_id`` is the sender's WhatsApp phone number (wa_id).
 
 Limitations
@@ -60,10 +81,22 @@ import asyncio
 import json
 import urllib.parse
 from asyncio import StreamReader, StreamWriter
+from collections import deque
 from collections.abc import AsyncGenerator, Mapping
 from typing import Any
 
 from domyn.agents.audio import Transcriber
+from domyn.agents.channels import _approvals
+from domyn.agents.channels._approvals import (
+    Answered,
+    FailureNotices,
+    PendingApprovals,
+    Verdict,
+    action_name,
+    failure_text,
+    is_failure,
+    outcome,
+)
 from domyn.agents.channels._parts import extract_file, extract_text
 from domyn.agents.channels._voice import as_transcriber, transcribe_voice
 from domyn.agents.core import BaseEvent, ExecutionEventType, File, FileType, Part
@@ -73,6 +106,12 @@ from domyn.agents.logger import get_logger
 logger = get_logger()
 
 _GRAPH_API = "https://graph.facebook.com/v19.0"
+
+TYPING_SECONDS = 600
+TYPING_RENEW_SECONDS = 20  # WhatsApp drops the indicator after 25 s
+MAX_TEXT_CHARS = 4000  # a text message's body holds at most 4096 characters
+MAX_BUTTON_TEXT_CHARS = 1024  # an interactive message's body
+_SEEN_REPLIES = 256  # button replies remembered, to drop one Meta delivers again
 
 _WHATSAPP_MEDIA_TYPES: dict[str, FileType] = {
     "image": FileType.IMAGE,
@@ -121,6 +160,13 @@ class WhatsAppChannel:
         self._queue: asyncio.Queue[tuple[str, BaseEvent]] = asyncio.Queue()
         self._stop = asyncio.Event()
         self._server: asyncio.Server | None = None
+        # Approval requests waiting for a button, the numbers told their turn failed, and
+        # the ids of the button replies already handled.
+        self._pending = PendingApprovals()
+        self._failed = FailureNotices()
+        self._seen: deque[str] = deque(maxlen=_SEEN_REPLIES)
+        # The "typing…" of each number whose turn is running.
+        self._typing: dict[str, asyncio.Task[None]] = {}
 
     # ------------------------------------------------------------------
     # InputChannel contract
@@ -161,6 +207,8 @@ class WhatsAppChannel:
     async def close(self) -> None:
         """Stop the webhook server."""
         self._stop.set()
+        for wa_id in list(self._typing):
+            self._stop_typing(wa_id)
         if self._server is not None:
             self._server.close()
 
@@ -228,9 +276,18 @@ class WhatsAppChannel:
                         wa_id = message.get("from", "")
                         if not wa_id:
                             continue
+                        if _button_reply(message) is not None:
+                            answered = await self._answer(wa_id, message)
+                            if answered is not None:
+                                await self._queue.put(answered)
+                            continue
                         parts = await self._message_to_parts(message)
                         if not parts:
-                            continue
+                            continue  # a reaction, a sticker…: no turn, nothing closed
+                        # A new message instead of an answer closes the call that was waiting.
+                        self._pending.forget(wa_id)
+                        self._failed.turn_starts(wa_id)
+                        self._start_typing(wa_id, str(message.get("id") or ""))
                         event = BaseEvent(
                             event_type=ExecutionEventType.AGENT_START,
                             author="user",
@@ -305,38 +362,135 @@ class WhatsAppChannel:
     # ------------------------------------------------------------------
 
     async def _maybe_send(self, conversation_id: str, event: BaseEvent) -> None:
-        """POST a text/media message to WhatsApp Cloud API for final RESPONSE events."""
-        if event.event_type != ExecutionEventType.RESPONSE:
-            return
+        """Send a text/media message for final (non-partial) RESPONSE events, an approval
+        request with its buttons for TOOL_NEEDS_FEEDBACK, and a line when a turn fails."""
         if getattr(event, "is_partial", False):
             return
+        kind = event.event_type
+        if kind == ExecutionEventType.TOOL_NEEDS_FEEDBACK:
+            self._stop_typing(conversation_id)
+            await self._ask(conversation_id, event)
+            return
+        if is_failure(event):
+            self._stop_typing(conversation_id)
+            if self._failed.first(conversation_id):
+                await self._send(_text_payload(conversation_id, failure_text(event)))
+            return
+        if kind == ExecutionEventType.AGENT_END and "request_id" in (event.metadata or {}):
+            self._stop_typing(conversation_id)  # the adapter's end of the turn
+            return
+        if kind != ExecutionEventType.RESPONSE:
+            return
+        self._stop_typing(conversation_id)
 
         text = extract_text(event)
         file_part = extract_file(event)
         if not text and file_part is None:
             return
+        if await self._send(_build_send_payload(conversation_id, text, file_part)):
+            logger.debug("WhatsAppChannel: sent reply to wa_id=%s", conversation_id)
 
+    async def _send(self, payload: dict[str, Any], quiet: bool = False) -> bool:
+        """POST one message to the Cloud API; whether it was accepted. ``quiet`` logs a
+        refusal at debug only, for what is not worth a warning (the typing indicator)."""
         url = f"{_GRAPH_API}/{self._phone_number_id}/messages"
         headers = {
             "Authorization": f"Bearer {self._token}",
             "Content-Type": "application/json",
         }
-        payload = _build_send_payload(conversation_id, text, file_part)
         try:
             async with http_client() as client:
                 resp = await client.post(url, headers=headers, content=json.dumps(payload))
                 if resp.status_code not in (200, 201):
-                    logger.warning("WhatsAppChannel: send failed status=%d", resp.status_code)
+                    log = logger.debug if quiet else logger.warning
+                    log(f"WhatsAppChannel: send failed status={resp.status_code}")
                     logger.debug("WhatsAppChannel: send failure body", payload={"body": resp.text})
-                else:
-                    logger.debug("WhatsAppChannel: sent reply to wa_id=%s", conversation_id)
+                    return False
         except Exception as exc:
-            logger.warning(
-                "WhatsAppChannel: failed to send message to %s: %s",
-                conversation_id,
-                type(exc).__name__,
-            )
+            log = logger.debug if quiet else logger.warning
+            log(f"WhatsAppChannel: failed to send to {payload.get('to')}: {type(exc).__name__}")
             logger.debug("WhatsAppChannel: send failure detail: %s", exc, exc_info=True)
+            return False
+        return True
+
+    def _start_typing(self, wa_id: str, message_id: str) -> None:
+        """Show "typing…" in reply to a message, until the turn stops it."""
+        self._stop_typing(wa_id)
+        if message_id:
+            self._typing[wa_id] = asyncio.create_task(self._keep_typing(message_id))
+
+    def _stop_typing(self, wa_id: str) -> None:
+        task = self._typing.pop(wa_id, None)
+        if task is not None:
+            task.cancel()
+
+    async def _keep_typing(self, message_id: str) -> None:
+        """Mark the message as read with a typing indicator, again every
+        ``TYPING_RENEW_SECONDS``; given up after ``TYPING_SECONDS``, or at the first
+        refusal (an API version without the indicator)."""
+        payload = {
+            "messaging_product": "whatsapp",
+            "status": "read",
+            "message_id": message_id,
+            "typing_indicator": {"type": "text"},
+        }
+        loop = asyncio.get_running_loop()
+        until = loop.time() + TYPING_SECONDS
+        while loop.time() < until:
+            if not await self._send(payload, quiet=True):
+                return
+            await asyncio.sleep(TYPING_RENEW_SECONDS)
+
+    async def _ask(self, conversation_id: str, request: BaseEvent) -> None:
+        """Send an approval request with its Approve and Deny reply buttons. A long
+        argument goes whole in messages of its own first, so what is approved is read in
+        full; a request too long for the buttons' message goes before them as text."""
+        before = _approvals.long_arguments(request, MAX_TEXT_CHARS)
+        text = _approvals.approval_text(request, MAX_TEXT_CHARS)
+        if len(text) > MAX_BUTTON_TEXT_CHARS:
+            before.append(text)
+            text = f"Approval needed: {action_name(request)} (above)"
+        for piece in before:
+            if not await self._send(_text_payload(conversation_id, piece)):
+                return
+        token = PendingApprovals.new_token()
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": conversation_id,
+            "type": "interactive",
+            "interactive": {
+                "type": "button",
+                "body": {"text": text},
+                "action": {
+                    "buttons": [
+                        _reply_button(f"{Verdict.APPROVE}:{token}", "Approve"),
+                        _reply_button(f"{Verdict.DENY}:{token}", "Deny"),
+                    ]
+                },
+            },
+        }
+        if not await self._send(payload):
+            return
+        self._pending.wait(token, conversation_id, request)
+        logger.debug("WhatsAppChannel: approval request sent to wa_id=%s", conversation_id)
+
+    async def _answer(self, wa_id: str, message: dict[str, Any]) -> tuple[str, BaseEvent] | None:
+        """The TOOL_FEEDBACK a pressed button gives, or None for a button that answers
+        nothing (an old request, another number's, a reply delivered again)."""
+        message_id = str(message.get("id") or "")
+        if message_id and message_id in self._seen:
+            return None
+        if message_id:
+            self._seen.append(message_id)
+        answer = self._pending.answer(_button_reply(message) or "", wa_id)
+        if not isinstance(answer, Answered):
+            await self._send(_text_payload(wa_id, answer.value))
+            return None
+        await self._send(_text_payload(wa_id, outcome(answer.approve)))
+        self._failed.turn_starts(wa_id)
+        self._start_typing(wa_id, message_id)
+        logger.debug(f"WhatsAppChannel: {outcome(answer.approve)} from wa_id={wa_id}")
+        return answer.conversation_id, answer.feedback
 
 
 _FILE_TYPE_TO_WHATSAPP = {
@@ -345,6 +499,29 @@ _FILE_TYPE_TO_WHATSAPP = {
     FileType.VIDEO: "video",
     FileType.DOCUMENT: "document",
 }
+
+
+def _button_reply(message: dict[str, Any]) -> str | None:
+    """The id of the reply button a message answers with, or None for any other message."""
+    if message.get("type") != "interactive":
+        return None
+    interactive = message.get("interactive") or {}
+    if interactive.get("type") != "button_reply":
+        return None
+    return str((interactive.get("button_reply") or {}).get("id") or "")
+
+
+def _reply_button(button_id: str, title: str) -> dict[str, Any]:
+    return {"type": "reply", "reply": {"id": button_id, "title": title}}
+
+
+def _text_payload(conversation_id: str, text: str) -> dict[str, Any]:
+    return {
+        "messaging_product": "whatsapp",
+        "to": conversation_id,
+        "type": "text",
+        "text": {"body": text},
+    }
 
 
 def _build_send_payload(conversation_id: str, text: str, file_part: Part | None) -> dict[str, Any]:
@@ -362,9 +539,4 @@ def _build_send_payload(conversation_id: str, text: str, file_part: Part | None)
             "type": media_kind,
             media_kind: media_payload,
         }
-    return {
-        "messaging_product": "whatsapp",
-        "to": conversation_id,
-        "type": "text",
-        "text": {"body": text},
-    }
+    return _text_payload(conversation_id, text)
