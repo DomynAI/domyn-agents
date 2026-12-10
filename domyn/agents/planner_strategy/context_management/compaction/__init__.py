@@ -1,7 +1,7 @@
 """Making the conversation fit the model's window.
 
-The modules of this package import from each other, so this file imports none of
-them: a name is imported from the module that defines it. Re-exporting here would
-run every module on the first import of any of them, and the lightest one
-(``estimation``) is imported by every context manager.
+This file imports nothing: a name is imported from the module that defines it.
+Python runs it before any module of the package, so a re-export here would load
+every module wherever one is imported (``context_management/base.py`` imports
+``estimation``), and a module of the package importing ``base`` would be a cycle.
 """
