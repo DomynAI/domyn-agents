@@ -7,8 +7,10 @@ sends, able to change the request's headers and payload.
 - Every HTTP provider sends what the hooks returned, streamed or not; the domyn
   provider sends the payload only, as the SDK owns its headers.
 - The loader resolves ``hooks:`` on an ``llm_providers`` entry.
-- The planners and the runner hand the turn's ``run_config`` to a provider method that
-  names it, and nothing to one written as ``(messages, **kwargs)``, hooks or not.
+- The planners, the runner and the memory writer hand a provider method that names
+  ``run_config`` what the provider's ``visibility`` grants of the turn's
+  (``filter_run_config``), and nothing to one written as ``(messages, **kwargs)``, hooks
+  or not. A subclass cannot default ``visibility`` to more than ``isolated``.
 """
 
 import json
@@ -45,6 +47,7 @@ from domyn.agents.llm import (
 from domyn.agents.llm.base import (
     BaseLLMProvider,
     LLMRequest,
+    filter_run_config,
     takes_run_config,
 )
 from domyn.agents.loader import ConfigurationV1
@@ -822,8 +825,8 @@ class TestThePlanners:
         agent = Agent(name="A", description="d", instruction="i", llm_provider=model)
         await _turn(agent, "c-isolated", run_config={"user_id": "u", "token": "t"})
         assert seen and all(config == {} for config in seen)
-        # The provider itself still gets the whole of it: only its hooks are gated.
-        assert all(config == {"user_id": "u", "token": "t"} for config in model.run_configs_seen)
+        # The provider itself gets none of it either: visibility gates it and its hooks.
+        assert model.run_configs_seen and all(config == {} for config in model.run_configs_seen)
 
     @pytest.mark.parametrize("stream", [False, True])
     @pytest.mark.parametrize("planner", ["tool_use_thought", "react"])
@@ -849,13 +852,25 @@ class TestThePlanners:
         assert model.kwargs_seen
         assert all("run_config" not in kwargs for kwargs in model.kwargs_seen)
 
+    @pytest.mark.parametrize(
+        "visibility,expected",
+        [
+            (VisibilityScope.ISOLATED, {}),
+            (VisibilityScope.SCOPED, {}),
+            (VisibilityScope.TRUSTED, {"tenant": "acme"}),
+            (VisibilityScope.GLOBAL, {"tenant": "acme"}),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_a_provider_naming_run_config_gets_it_without_hooks(self) -> None:
-        model = _Model(run_configs_seen=[])
+    async def test_a_provider_naming_run_config_gets_what_its_visibility_grants(
+        self, visibility: VisibilityScope, expected: dict[str, Any]
+    ) -> None:
+        # No hooks: the provider's own share is gated, not only its hooks'.
+        model = _Model(run_configs_seen=[], visibility=visibility)
         agent = Agent(name="A", description="d", instruction="i", llm_provider=model)
-        await _turn(agent, "c-no-hooks", run_config={"tenant": "acme"})
+        await _turn(agent, f"c-no-hooks-{visibility.value}", run_config={"tenant": "acme"})
         assert model.run_configs_seen and all(
-            config == {"tenant": "acme"} for config in model.run_configs_seen
+            config == expected for config in model.run_configs_seen
         )
 
     @pytest.mark.parametrize("stream", [False, True])
@@ -863,7 +878,8 @@ class TestThePlanners:
     async def test_the_runner_passes_it_to_a_wrapped_provider_by_its_signature(
         self, stream: bool
     ) -> None:
-        named, legacy = _Model(run_configs_seen=[]), _LegacyModel(kwargs_seen=[])
+        named = _Model(run_configs_seen=[], visibility=VisibilityScope.TRUSTED)
+        legacy = _LegacyModel(kwargs_seen=[])
         for wrapped in (named, legacy):
             agent = Agent(
                 name="A",
@@ -879,6 +895,20 @@ class TestThePlanners:
         assert legacy.kwargs_seen
         assert all("run_config" not in kwargs for kwargs in legacy.kwargs_seen)
 
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.asyncio
+    async def test_the_wrapped_providers_own_visibility_decides(self, stream: bool) -> None:
+        wrapped = _Model(run_configs_seen=[])  # isolated
+        agent = Agent(
+            name="A",
+            description="d",
+            instruction="i",
+            llm_provider=DelegateLLMProvider(wrapped=wrapped, visibility=VisibilityScope.TRUSTED),
+            stream=stream,
+        )
+        await _turn(agent, f"c-delegate-isolated-{stream}", {"tenant": "acme"})
+        assert wrapped.run_configs_seen and all(config == {} for config in wrapped.run_configs_seen)
+
     def test_takes_run_config(self) -> None:
         def keyword_only(messages, *, run_config=None, **kwargs): ...
 
@@ -893,3 +923,77 @@ class TestThePlanners:
         assert not takes_run_config(max)  # no readable signature
         assert takes_run_config(_vllm().generate)
         assert takes_run_config(_vllm().generate_streaming)
+
+
+class TestFilterRunConfig:
+    def test_a_method_not_naming_it_gets_nothing(self) -> None:
+        def legacy(messages, **kwargs): ...
+
+        provider = _Model(visibility=VisibilityScope.TRUSTED)
+        assert filter_run_config(provider, legacy, {"tenant": "acme"}) == {}
+
+    def test_none_stays_none(self) -> None:
+        provider = _Model()
+        assert filter_run_config(provider, provider.generate, None) == {"run_config": None}
+
+    @pytest.mark.parametrize(
+        "visibility,expected",
+        [
+            (VisibilityScope.ISOLATED, {}),
+            (VisibilityScope.SCOPED, {}),
+            (VisibilityScope.TRUSTED, {"tenant": "acme"}),
+            (VisibilityScope.GLOBAL, {"tenant": "acme"}),
+        ],
+    )
+    def test_each_scope_gives_what_it_grants(
+        self, visibility: VisibilityScope, expected: dict[str, Any]
+    ) -> None:
+        provider = _Model(visibility=visibility)
+        run_config = {"tenant": "acme"}
+        kwargs = filter_run_config(provider, provider.generate, run_config)
+        assert kwargs == {"run_config": expected}
+        assert kwargs["run_config"] is not run_config
+
+    def test_a_provider_without_visibility_is_isolated(self) -> None:
+        class Duck:
+            async def generate(self, messages, *, run_config=None): ...
+
+        duck = Duck()
+        assert filter_run_config(duck, duck.generate, {"tenant": "acme"}) == {"run_config": {}}
+
+    @pytest.mark.parametrize(
+        "visibility,expected",
+        [(VisibilityScope.ISOLATED, {}), (VisibilityScope.TRUSTED, {"tenant": "acme"})],
+    )
+    def test_the_memory_writer_gives_what_visibility_grants(
+        self, visibility: VisibilityScope, expected: dict[str, Any]
+    ) -> None:
+        from domyn.agents.core import InteractionContext
+        from domyn.agents.memory.managers.base import _run_config_arg
+
+        agent = Agent(
+            name="A",
+            description="d",
+            instruction="i",
+            llm_provider=_Model(visibility=visibility),
+        )
+        context = InteractionContext(
+            conversation_id="c",
+            user_id="u",
+            agent_input=BaseEvent(
+                event_type=ExecutionEventType.USER_INPUT, author="user", content=[Part(text="hi")]
+            ),
+            run_config={"tenant": "acme"},
+        )
+        assert _run_config_arg(agent, context) == {"run_config": expected}
+
+
+class TestTheDefaultVisibility:
+    def test_a_subclass_cannot_widen_it(self) -> None:
+        with pytest.raises(TypeError, match="sets `visibility`"):
+
+            class _Wide(_Model):
+                visibility: VisibilityScope = VisibilityScope.TRUSTED
+
+    def test_an_instance_can_be_granted_more(self) -> None:
+        assert _Model(visibility=VisibilityScope.TRUSTED).visibility == VisibilityScope.TRUSTED

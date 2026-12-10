@@ -38,7 +38,7 @@ Any string value can contain `${NAME}`, replaced with the environment variable `
 | `reference` | `str` | | Instead of `type`: the name of a provider registered in Python with `@llm_provider`, copied under this entry's `name`. |
 | `config_params` | `dict` | | With `reference`: options to change on the copy; dictionaries are merged. With `type`: options added to the entry's own. Any option except `type`, `model_name`, `name`, `url` and `reference`. |
 | `hooks` | list of `str` | `[]` | Names of `pre_llm_call` hooks, run before every request the provider sends. See [LLM request hooks](../guides/hooks.md#llm-request-hooks). |
-| `visibility` | `isolated` \| `scoped` \| `trusted` \| `global` | `isolated` | Whether the provider's hooks get the turn's `run_config`: `trusted` and `global` give it, the others give `{}`. |
+| `visibility` | `isolated` \| `scoped` \| `trusted` \| `global` | `isolated` | Whether the provider and its hooks get the turn's `run_config`: `trusted` and `global` give it, the others give `{}`. |
 
 The other keys depend on `type` (`url`, `api_key`, `generation_params`, `context_window`, `vision`, …). See [LLM providers](../guides/llm-providers.md).
 

@@ -59,10 +59,10 @@ from domyn.agents.llm.base import (
     TokenUsage,
     add_token_usage,
     context_limit_from_error,
+    filter_run_config,
     is_context_overflow,
     is_transient,
     may_be_context_overflow,
-    takes_run_config,
     token_usage_metadata,
 )
 from domyn.agents.llm.context_window import doubt_assumed_window
@@ -874,12 +874,12 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                                 # Stream content as it arrives. If tool_calls follow in
                                 # the same turn, this content is a user-visible preamble,
                                 # not internal thought; do not copy it onto the tool event.
-                                # Only to a method that names it: a provider's
-                                # **kwargs may go into the request body.
-                                run_config_arg = (
-                                    {"run_config": interaction_context.run_config}
-                                    if takes_run_config(provider.generate_streaming)
-                                    else {}
+                                # What the provider's visibility grants, and only to a
+                                # method that names it: its **kwargs may go into the body.
+                                run_config_arg = filter_run_config(
+                                    provider,
+                                    provider.generate_streaming,
+                                    interaction_context.run_config,
                                 )
                                 async for chunk in agent.llm_provider.generate_streaming(
                                     messages=messages,
@@ -947,10 +947,8 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                                         update={"content": "".join(streamed_text_parts)}
                                     )
                             else:
-                                run_config_arg = (
-                                    {"run_config": interaction_context.run_config}
-                                    if takes_run_config(provider.generate)
-                                    else {}
+                                run_config_arg = filter_run_config(
+                                    provider, provider.generate, interaction_context.run_config
                                 )
                                 response = await agent.llm_provider.generate(
                                     messages=messages,

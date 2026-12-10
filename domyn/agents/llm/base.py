@@ -596,6 +596,29 @@ def takes_run_config(method: Callable[..., Any]) -> bool:
     )
 
 
+def filter_run_config(
+    provider: Any, method: Callable[..., Any], run_config: dict[str, Any] | None
+) -> dict[str, Any]:
+    """The keyword arguments that hand ``run_config`` to ``method``, a provider's
+    ``generate`` or ``generate_streaming``: ``{"run_config": ...}`` holding what the
+    provider's ``visibility`` grants, or ``{}`` when ``method`` does not name the parameter
+    (``takes_run_config``).
+
+    Not ``VisibilityScope.filter_run_config``, which this calls: that one returns the
+    filtered dict, this one the arguments to splat into the call. ``None`` stays ``None``,
+    so the provider's hooks can tell "no turn" from "not granted". A provider without a
+    ``visibility`` of its own is treated as ``isolated``.
+    """
+    if not takes_run_config(method):
+        return {}
+    if run_config is None:
+        return {"run_config": None}
+    scope = getattr(provider, "visibility", None)
+    if not isinstance(scope, VisibilityScope):
+        scope = VisibilityScope.ISOLATED
+    return {"run_config": scope.filter_run_config(run_config)}
+
+
 class BaseLLMProvider(BaseModel, ABC):
     """Abstract base class for LLM providers."""
 
@@ -696,11 +719,30 @@ class BaseLLMProvider(BaseModel, ABC):
     visibility: VisibilityScope = Field(
         default=VisibilityScope.ISOLATED,
         description=(
-            "How much of the turn's `run_config` (PII, credentials) this provider's "
-            "`pre_llm_call` hooks see: `isolated` and `scoped` none (`{}`), `trusted` and "
-            "`global` all of it. The default is `isolated`, as for MCP tools and delegates."
+            "How much of the turn's `run_config` (PII, credentials) this provider and its "
+            "`pre_llm_call` hooks receive: `isolated` and `scoped` none (`{}`), `trusted` "
+            "and `global` all of it. The default is `isolated`, as for MCP tools and "
+            "delegates; a subclass cannot change it, only the configuration can grant more."
         ),
     )
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        """Refuse a subclass whose ``visibility`` defaults to more than ``isolated``.
+
+        A provider class written outside the package would otherwise get the turn's
+        whole ``run_config`` without its configuration saying so. Granting it stays
+        possible, explicitly: ``visibility:`` in YAML, ``@llm_provider(visibility=...)``
+        or the constructor argument. Not a sandbox: provider code runs in-process.
+        """
+        super().__pydantic_init_subclass__(**kwargs)
+        default = cls.model_fields["visibility"].default
+        if default != VisibilityScope.ISOLATED:
+            raise TypeError(
+                f"{cls.__name__} sets `visibility` to {default!r} by default: a provider "
+                "gets run_config only when its configuration grants it (`visibility:` in "
+                "YAML, or the constructor argument)"
+            )
 
     @field_validator("hooks")
     @classmethod
@@ -731,8 +773,11 @@ class BaseLLMProvider(BaseModel, ABC):
 
         def config() -> dict[str, Any] | None:
             # What `visibility` grants: `{}` unless trusted. `None` outside a turn,
-            # so a hook can tell "no turn" from "not granted". A fresh copy per hook:
-            # one hook cannot change what the next one, or the rest of the turn, reads.
+            # so a hook can tell "no turn" from "not granted". The callers already
+            # filtered it (`filter_run_config`); filtering again covers a direct
+            # `generate(run_config=...)`. A fresh copy of the top-level dict per hook:
+            # one hook cannot add or replace keys for the next one or the turn, but a
+            # nested value is shared.
             if run_config is None:
                 return None
             return self.visibility.filter_run_config(run_config)
@@ -961,5 +1006,6 @@ __all__ = [
     "LLMToolCall",
     "StructuredOutputType",
     "ToolCallFunction",
+    "filter_run_config",
     "takes_run_config",
 ]
