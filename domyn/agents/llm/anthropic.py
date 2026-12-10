@@ -241,6 +241,8 @@ class AnthropicProvider(BaseLLMProvider):
         structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        *,
+        run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> LLMResponse:
         """Generate content using Anthropic API with httpx"""
@@ -248,9 +250,9 @@ class AnthropicProvider(BaseLLMProvider):
         start = time.time()
 
         # Prepare headers
-        headers = {
+        headers: dict[str, str] = {
             "Content-Type": "application/json",
-            "x-api-key": self.api_key,
+            "x-api-key": self.api_key or "",
             "anthropic-version": "2023-06-01",
         }
 
@@ -282,6 +284,10 @@ class AnthropicProvider(BaseLLMProvider):
             else:
                 payload["tool_choice"] = sanitize_tool_choice(tool_choice)
 
+        request = await self._apply_request_hooks(
+            self._llm_request(headers, payload, stream=False), run_config
+        )
+        headers, payload = request.headers, request.payload
         log_inference_request(logger, self.url, payload)
 
         async with http_client(timeout=60.0) as client:
@@ -354,6 +360,8 @@ class AnthropicProvider(BaseLLMProvider):
         structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        *,
+        run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[LLMResponse, None]:
         """Generate content with streaming using Anthropic API with httpx"""
@@ -361,9 +369,9 @@ class AnthropicProvider(BaseLLMProvider):
         start = time.time()
 
         # Prepare headers
-        headers = {
+        headers: dict[str, str] = {
             "Content-Type": "application/json",
-            "x-api-key": self.api_key,
+            "x-api-key": self.api_key or "",
             "anthropic-version": "2023-06-01",
         }
 
@@ -397,6 +405,10 @@ class AnthropicProvider(BaseLLMProvider):
             else:
                 payload["tool_choice"] = sanitize_tool_choice(tool_choice)
 
+        request = await self._apply_request_hooks(
+            self._llm_request(headers, payload, stream=True), run_config
+        )
+        headers, payload = request.headers, request.payload
         log_inference_request(logger, self.url, payload, stream=True)
 
         async with http_client(timeout=60.0) as client:

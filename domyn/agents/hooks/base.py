@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -9,6 +9,9 @@ from domyn.agents.approvals import ApprovalVerdict
 from domyn.agents.core import BaseEvent, InteractionContext, Part
 from domyn.agents.core.exceptions import RestHookError
 from domyn.agents.core.utils import dict_to_part
+
+if TYPE_CHECKING:
+    from domyn.agents.llm.base import LLMRequest
 
 
 class Hook(BaseModel):
@@ -33,6 +36,11 @@ class HookPhase(StrEnum):
     PRE_TOOL_CALL = "pre_tool_call"
     POST_TOOL_CALL = "post_tool_call"
     ON_AGENT_EVENT = "on_agent_event"
+    # Runs inside an LLM provider, right before the HTTP request is sent, on every
+    # request to that model (the planner's, but also compaction, memory, skill
+    # search...). Attached to the provider, not to an agent: an updater returns the
+    # request with changed headers and/or payload.
+    PRE_LLM_CALL = "pre_llm_call"
 
 
 class InputFields(StrEnum):
@@ -47,6 +55,8 @@ class InputFields(StrEnum):
     TOOL_ARGS = "tool_args"
     TOOL_RESULT = "tool_result"
     ON_AGENT_EVENT = "on_agent_event"
+    LLM_REQUEST = "llm_request"
+    RUN_CONFIG = "run_config"
 
 
 class HookError(BaseModel):
@@ -104,6 +114,16 @@ class HookResult(BaseModel):
     new_result: Any = None  # ToolResult | None — type enforced at runtime
     # on_agent_event hook fields
     modified_event: BaseEvent | None = None
+    # pre-llm-call hook field: the request to send instead. Only its headers and
+    # payload are used; url and provider identity are informational.
+    # A forward reference, resolved on the first construction (`__init__`): a dict is
+    # validated into an `LLMRequest`, keeping which fields it gave (`model_fields_set`).
+    new_llm_request: LLMRequest | None = None
+
+    def __init__(self, **data: Any) -> None:
+        if not type(self).__pydantic_complete__:
+            _resolve_llm_request()
+        super().__init__(**data)
 
     @field_validator("new_result", mode="before")
     @classmethod
@@ -133,3 +153,15 @@ class HookRestAPIData(BaseModel):
     method: Literal["GET", "POST", "PUT", "DELETE", "PATCH"]
     url: str
     headers: dict[str, str] | None = None
+
+
+def _resolve_llm_request() -> None:
+    """Resolve ``HookResult.new_llm_request``'s forward reference, once per process.
+
+    Imported here, never at module level: the ``llm`` package reaches ``hooks``
+    (``anthropic`` → ``tools`` → ``function_tool``), so ``hooks`` importing ``llm`` first
+    would be a cycle. At the first ``HookResult(...)`` every module is loaded.
+    """
+    from domyn.agents.llm.base import LLMRequest
+
+    HookResult.model_rebuild(_types_namespace={"LLMRequest": LLMRequest})

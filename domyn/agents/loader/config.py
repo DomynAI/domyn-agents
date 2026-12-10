@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 from domyn.agents.agents import Agent, AgentFactory, DelegateAgent
+from domyn.agents.core.visibility import VisibilityScope
 from domyn.agents.hooks import FunctionHook, HookFactory, HookPhase
 from domyn.agents.llm import BaseLLMProvider
 from domyn.agents.loader import load_from_file
@@ -164,6 +165,13 @@ class ConfigurationV1(BaseModel):
                 hook_trigger = None
             reference = hooks[0].get("reference", None)
             if hook_trigger or (reference and isinstance(reference, str)):
+                return True
+
+        # Check for raw LLM provider definitions (with string hook references)
+        for provider in obj.get("llm_providers", []):
+            if isinstance(provider, dict) and any(
+                isinstance(h, str) for h in provider.get("hooks") or []
+            ):
                 return True
 
         # Check for raw tool definitions (with string hook references)
@@ -582,6 +590,80 @@ class ConfigurationV1(BaseModel):
                     result[key] = value
             return result
 
+        # HOOKS: before the LLM providers, which may name `pre_llm_call` hooks.
+        hooks = {phase: {} for phase in HookPhase}
+
+        registered_hooks = get_hook_registry().list_hook_names()
+
+        for hook_config in config_dict.get("hooks", []):
+            reference = hook_config.get("reference")
+            if reference in registered_hooks:
+                loaded_hook = get_hook_registry().get_hook(reference)
+                if not loaded_hook:
+                    raise ValueError(f"Hook '{reference}' could not be loaded from hook registry")
+                # Apply alias/overrides from config
+                alias = hook_config.get("name")
+                updates: dict = {}
+                if alias and alias != loaded_hook.name:
+                    updates["name"] = alias
+                    updates["config_params"] = hook_config.get("config_params", {})
+                raw_triggers = hook_config.get("on_event_triggers")
+                if raw_triggers is not None:
+                    from domyn.agents.hooks import _parse_on_event_triggers
+
+                    updates["on_event_triggers"] = _parse_on_event_triggers(raw_triggers)
+                if "silent" in hook_config:
+                    updates["silent"] = hook_config["silent"]
+                if updates:
+                    loaded_hook = loaded_hook.model_copy(update=updates)
+                hooks[loaded_hook.trigger][loaded_hook.name] = loaded_hook
+            else:
+                trigger_value = hook_config.get("trigger")
+                if trigger_value is None:
+                    raise ValueError(
+                        f"Hook '{hook_config.get('name', '?')}' must have a 'trigger' field. "
+                        "Valid values: pre_agent_call, post_agent_call, pre_tool_approval, "
+                        "pre_tool_call, post_tool_call, on_agent_event, pre_llm_call"
+                    )
+                # Normalize trigger to HookPhase enum value
+                try:
+                    trigger = HookPhase(trigger_value)
+                except ValueError as err:
+                    raise ValueError(
+                        f"Invalid trigger '{trigger_value}' for hook '{hook_config.get('name', '?')}'. "
+                        f"Valid values: {[phase.value for phase in HookPhase]}."
+                    ) from err
+                hook_config = dict(hook_config)
+                hook_config["trigger"] = trigger
+                loaded_hook = HookFactory.from_config(
+                    hook_config, save_in_registry=save_in_registry
+                )
+                hooks[trigger][loaded_hook.name] = loaded_hook
+
+        def resolve_llm_provider_hooks(provider_name: Any, names: Any) -> list[FunctionHook]:
+            resolved: list[FunctionHook] = []
+            for hook_name in names or []:
+                declared = [
+                    by_name[hook_name] for by_name in hooks.values() if hook_name in by_name
+                ]
+                if declared:
+                    hook_obj = declared[0]
+                elif hook_name in get_hook_registry().list_hook_names():
+                    hook_obj = get_hook_registry()[hook_name]
+                else:
+                    raise ValueError(
+                        f"LLM provider hook '{hook_name}' of '{provider_name}' not found "
+                        "in configuration"
+                    )
+                if hook_obj.trigger != HookPhase.PRE_LLM_CALL:
+                    raise ValueError(
+                        f"Hook '{hook_name}' of LLM provider '{provider_name}' has trigger "
+                        f"'{hook_obj.trigger}': an LLM provider takes only "
+                        f"'{HookPhase.PRE_LLM_CALL.value}' hooks"
+                    )
+                resolved.append(hook_obj)
+            return resolved
+
         # LLM PROVIDER
         providers_registry = get_llm_registry()
         llm_providers = {
@@ -628,6 +710,9 @@ class ConfigurationV1(BaseModel):
 
                 # Apply all config_params overrides (generalized for any field)
                 for field, value in config_params.items():
+                    if field == "visibility":
+                        # Set with setattr, which pydantic does not validate here.
+                        value = VisibilityScope(value)
                     # Deep merge for dict fields, direct set for others
                     if isinstance(value, dict) and hasattr(llm_provider, field):
                         current_value = getattr(llm_provider, field)
@@ -641,9 +726,21 @@ class ConfigurationV1(BaseModel):
                         # Not a dict or field doesn't exist, set directly
                         setattr(llm_provider, field, value)
 
+                if "hooks" in llm_provider_config:
+                    llm_provider.hooks = resolve_llm_provider_hooks(
+                        provider_name, llm_provider_config["hooks"]
+                    )
+
                 # Store the new instance (allows overwriting if same name appears twice)
                 llm_providers[provider_name] = llm_provider
             else:
+                if llm_provider_config.get("hooks"):
+                    llm_provider_config = {
+                        **llm_provider_config,
+                        "hooks": resolve_llm_provider_hooks(
+                            llm_provider_config.get("name"), llm_provider_config["hooks"]
+                        ),
+                    }
                 llm_provider = LLMProviderFactory.from_config(
                     llm_provider_config, save_in_registry=save_in_registry
                 )
@@ -686,55 +783,6 @@ class ConfigurationV1(BaseModel):
                 planner_strategy_config, save_in_registry=save_in_registry
             )
             planner_strategies[planner_strategy.name] = planner_strategy
-
-        hooks = {phase: {} for phase in HookPhase}
-
-        registered_hooks = get_hook_registry().list_hook_names()
-
-        for hook_config in config_dict.get("hooks", []):
-            reference = hook_config.get("reference")
-            if reference in registered_hooks:
-                loaded_hook = get_hook_registry().get_hook(reference)
-                if not loaded_hook:
-                    raise ValueError(f"Hook '{reference}' could not be loaded from hook registry")
-                # Apply alias/overrides from config
-                alias = hook_config.get("name")
-                updates: dict = {}
-                if alias and alias != loaded_hook.name:
-                    updates["name"] = alias
-                    updates["config_params"] = hook_config.get("config_params", {})
-                raw_triggers = hook_config.get("on_event_triggers")
-                if raw_triggers is not None:
-                    from domyn.agents.hooks import _parse_on_event_triggers
-
-                    updates["on_event_triggers"] = _parse_on_event_triggers(raw_triggers)
-                if "silent" in hook_config:
-                    updates["silent"] = hook_config["silent"]
-                if updates:
-                    loaded_hook = loaded_hook.model_copy(update=updates)
-                hooks[loaded_hook.trigger][loaded_hook.name] = loaded_hook
-            else:
-                trigger_value = hook_config.get("trigger")
-                if trigger_value is None:
-                    raise ValueError(
-                        f"Hook '{hook_config.get('name', '?')}' must have a 'trigger' field. "
-                        "Valid values: pre_agent_call, post_agent_call, pre_tool_approval, "
-                        "pre_tool_call, post_tool_call, on_agent_event"
-                    )
-                # Normalize trigger to HookPhase enum value
-                try:
-                    trigger = HookPhase(trigger_value)
-                except ValueError as err:
-                    raise ValueError(
-                        f"Invalid trigger '{trigger_value}' for hook '{hook_config.get('name', '?')}'. "
-                        f"Valid values: {[phase.value for phase in HookPhase]}."
-                    ) from err
-                hook_config = dict(hook_config)
-                hook_config["trigger"] = trigger
-                loaded_hook = HookFactory.from_config(
-                    hook_config, save_in_registry=save_in_registry
-                )
-                hooks[trigger][loaded_hook.name] = loaded_hook
 
         # OAUTH PROVIDERS
         oauth_provider_configs = {}
@@ -1021,6 +1069,7 @@ class ConfigurationV1(BaseModel):
             + list(hooks[HookPhase.POST_AGENT_CALL].values())
             + list(hooks[HookPhase.PRE_TOOL_CALL].values())
             + list(hooks[HookPhase.POST_TOOL_CALL].values())
+            + list(hooks[HookPhase.PRE_LLM_CALL].values())
         )
         processed_config = {
             "agents": list(processed_agents.values()),

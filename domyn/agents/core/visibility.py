@@ -9,6 +9,8 @@ It is used by:
   they send to a remote MCP server, and to scope shared state.
 - Delegated agents (:class:`domyn.agents.agents.delegate_agent.DelegateAgent`) to
   gate the ``run_config`` forwarded to an external runner.
+- LLM providers (:class:`domyn.agents.llm.base.BaseLLMProvider`) to gate the
+  ``run_config`` their ``pre_llm_call`` hooks receive.
 
 The enum owns only the ``run_config`` gate. State-scoping semantics (per-tool vs
 per-group vs global) are consumer-specific and interpreted where they matter.

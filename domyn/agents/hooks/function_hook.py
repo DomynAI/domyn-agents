@@ -40,6 +40,7 @@ class FunctionHook(Hook):
         HookPhase.PRE_TOOL_CALL: {"tool", "tool_args"},
         HookPhase.POST_TOOL_CALL: {"tool", "result"},
         HookPhase.ON_AGENT_EVENT: {"event", "context"},
+        HookPhase.PRE_LLM_CALL: {"request", "run_config"},
     }
     valid_input_fields: ClassVar[dict[HookPhase, frozenset[InputFields]]] = {
         HookPhase.PRE_AGENT_CALL: frozenset(
@@ -87,6 +88,12 @@ class FunctionHook(Hook):
                 InputFields.CONVERSATION_HISTORY,
                 InputFields.CURRENT_EVENT,
                 InputFields.INTERACTION_CONTEXT,
+            }
+        ),
+        HookPhase.PRE_LLM_CALL: frozenset(
+            {
+                InputFields.LLM_REQUEST,
+                InputFields.RUN_CONFIG,
             }
         ),
     }
@@ -195,6 +202,8 @@ class FunctionHook(Hook):
         tool_args = kwargs.get("tool_args")
         result = kwargs.get("result")
         current_event = kwargs.get("event")
+        llm_request = kwargs.get("request")
+        run_config = kwargs.get("run_config")
         filtered: dict[str, Any] = {}
         for field in self.input_fields or []:
             match field:
@@ -227,6 +236,10 @@ class FunctionHook(Hook):
                     filtered[field.value] = result if result else {}
                 case InputFields.INTERACTION_CONTEXT:
                     filtered[field.value] = context if context else {}
+                case InputFields.LLM_REQUEST:
+                    filtered[field.value] = llm_request if llm_request else {}
+                case InputFields.RUN_CONFIG:
+                    filtered[field.value] = run_config if run_config else {}
                 case _:
                     raise NotImplementedError(f"Input field {field} is not implemented yet.")
         return filtered
@@ -403,11 +416,40 @@ class FunctionHook(Hook):
                         pass  # new_event can be None (pass through) or BaseEvent (replace)
                     case _:
                         raise ValueError(f"Invalid hook type: {self.type}")
+            case HookPhase.PRE_LLM_CALL:
+                # A request hook shapes the HTTP request and nothing else: it runs
+                # inside the provider, where there is no turn to stop or steer.
+                if (
+                    hook_result.new_context is not None
+                    or hook_result.new_tool_args is not None
+                    or hook_result.new_result is not None
+                    or hook_result.modified_event is not None
+                    or hook_result.approval is not None
+                    or hook_result.continue_with is not None
+                    or hook_result.break_execution
+                ):
+                    raise ValueError(
+                        "Pre-LLM-call hooks may only return the request: not a context, "
+                        "tool arguments, a result, an event, an approval verdict, "
+                        "continue_with or break_execution."
+                    )
+                match self.type:
+                    case HookType.LISTENER:
+                        if hook_result.new_llm_request is not None:
+                            raise ValueError(
+                                "Listener pre-LLM-call hook cannot modify the request."
+                            )
+                    case HookType.UPDATER:
+                        if (not hook_result.is_update) and hook_result.new_llm_request is None:
+                            raise ValueError("Updater pre-LLM-call hook must return the request.")
+                    case _:
+                        raise ValueError(f"Invalid hook type: {self.type}")
             case _:
                 raise ValueError(f"Unknown trigger: {self.trigger}")
 
     def process_result(self, result: Any, original_event: Any = None) -> HookResult:
         from domyn.agents.core import BaseEvent as _BaseEvent  # lazy to avoid circular import
+        from domyn.agents.llm.base import LLMRequest  # lazy to avoid circular import
 
         if isinstance(result, HookResult):
             if result.name is None:
@@ -418,6 +460,8 @@ class FunctionHook(Hook):
             result = HookResult(new_result=result, success=True, name=self.name)
         elif isinstance(result, _BaseEvent):
             result = HookResult(modified_event=result, success=True, name=self.name)
+        elif isinstance(result, LLMRequest):
+            result = HookResult(new_llm_request=result, success=True, name=self.name)
         elif isinstance(result, ApprovalVerdict):
             result = HookResult(approval=result, success=True, name=self.name)
         elif isinstance(result, dict):

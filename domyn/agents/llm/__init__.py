@@ -1,6 +1,7 @@
 from enum import Enum
 from typing import Any
 
+from domyn.agents.hooks import FunctionHook, HookFactory, HookPhase
 from domyn.agents.llm.anthropic import AnthropicProvider
 from domyn.agents.llm.base import (
     BaseLLMProvider,
@@ -35,6 +36,32 @@ class ProviderType(Enum):
 PROTECTED_FIELDS = ["type", "model_name", "name", "url", "reference"]
 
 
+def _build_provider_hooks(items: list[Any], save_in_registry: bool = False) -> list[FunctionHook]:
+    """Build a provider's ``hooks`` the way ``Agent.from_config`` builds an agent's.
+
+    A ``FunctionHook`` is kept (the loader resolves names against the file's own
+    ``hooks:`` before calling the factory), a dict is an inline definition, which must
+    declare ``trigger: pre_llm_call``, and a string names a hook in the HookRegistry.
+    """
+    built: list[FunctionHook] = []
+    for hook in items:
+        if isinstance(hook, FunctionHook):
+            built.append(hook)
+        elif isinstance(hook, dict):
+            # Checked before building, so no hook code is loaded for a refused config.
+            if hook.get("trigger") != HookPhase.PRE_LLM_CALL.value:
+                raise ValueError(
+                    f"LLM provider hook {hook.get('name', '?')!r} must have trigger "
+                    f"'{HookPhase.PRE_LLM_CALL.value}', got {hook.get('trigger')!r}"
+                )
+            built.append(HookFactory.from_config(hook, save_in_registry=save_in_registry))
+        elif isinstance(hook, str):
+            built.append(HookFactory.from_config({"reference": hook}))
+        else:
+            raise ValueError(f"Unsupported LLM provider hook spec: {hook!r}")
+    return built
+
+
 class LLMProviderFactory:
     @staticmethod
     def from_config(config: dict[str, Any], save_in_registry: bool = False) -> "BaseLLMProvider":
@@ -62,6 +89,10 @@ class LLMProviderFactory:
             config = factory_config
 
         provider_config = {k: v for k, v in config.items() if k != "type"}
+        if provider_config.get("hooks"):
+            provider_config["hooks"] = _build_provider_hooks(
+                provider_config["hooks"], save_in_registry=save_in_registry
+            )
 
         if provider_type == ProviderType.DOMYN.value:
             obj = DomynProvider(**provider_config)

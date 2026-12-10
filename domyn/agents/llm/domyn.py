@@ -5,7 +5,7 @@ import time
 from collections.abc import AsyncGenerator
 from typing import Any, ClassVar
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, PrivateAttr
 
 from domyn.agents.integrations import domyn_platform_sdk
 from domyn.agents.integrations.domyn_platform_sdk import PlatformSettings
@@ -62,9 +62,31 @@ class DomynProvider(BaseLLMProvider):
     # model's reasoning back from the assistant messages.
     reasoning_content_key: ClassVar[str | None] = "reasoning_content"
 
+    # Headers a hook sets cannot be sent (the SDK owns them). Warned once per provider,
+    # not per request: the same hook sets them on every call and would flood the log.
+    _warned_hook_headers: bool = PrivateAttr(default=False)
+
     def model_post_init(self, context: Any, /) -> None:
         if not self.name:
             self.name = self.model_name
+
+    async def _hooked_payload(
+        self, payload: dict[str, Any], *, stream: bool, run_config: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        """The payload after the ``pre_llm_call`` hooks. The SDK owns the headers, so
+        headers a hook sets are not sent: said once per provider, as a warning."""
+        if not self.hooks:
+            return payload
+        request = await self._apply_request_hooks(
+            self._llm_request({}, payload, stream=stream), run_config
+        )
+        if request.headers and not self._warned_hook_headers:
+            self._warned_hook_headers = True
+            get_logger().warning(
+                f"pre_llm_call hooks set headers on the domyn provider {self.name!r}: "
+                "not sent, the platform SDK owns the request headers"
+            )
+        return request.payload
 
     @property
     def settings(self) -> PlatformSettings:
@@ -106,11 +128,14 @@ class DomynProvider(BaseLLMProvider):
         structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        *,
+        run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> LLMResponse:
         logger = get_logger()
         start = time.time()
         payload, name_map = self._payload(messages, tools, tool_choice, kwargs)
+        payload = await self._hooked_payload(payload, stream=False, run_config=run_config)
         log_inference_request(logger, self.base_url, payload)
 
         data = await domyn_platform_sdk.chat_completion(self.settings, payload)
@@ -156,11 +181,14 @@ class DomynProvider(BaseLLMProvider):
         structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        *,
+        run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[LLMResponse, None]:
         logger = get_logger()
         start = time.time()
         payload, name_map = self._payload(messages, tools, tool_choice, kwargs)
+        payload = await self._hooked_payload(payload, stream=True, run_config=run_config)
         log_inference_request(logger, self.base_url, payload, stream=True)
 
         token_count = 0

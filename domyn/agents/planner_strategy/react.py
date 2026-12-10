@@ -30,6 +30,7 @@ from domyn.agents.core import (
 )
 from domyn.agents.core.utils import extract_parts
 from domyn.agents.llm import BaseLLMProvider, LLMMessage, StructuredOutput
+from domyn.agents.llm.base import filter_run_config
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy import ContextManagementType
 from domyn.agents.planner_strategy.base import BasePlannerStrategy
@@ -350,6 +351,7 @@ class ReactPlannerStrategy(BasePlannerStrategy):
                 structured_outputs=structured_outputs,
                 stream=agent.stream,
                 add_generation_prompt=True,
+                run_config=context.run_config,
             ):
                 if agent.stream:
                     if isinstance(chunk, str):
@@ -623,6 +625,8 @@ class ReactPlannerStrategy(BasePlannerStrategy):
         messages: list[LLMMessage],
         structured_outputs: StructuredOutput | None,
         stream: bool = False,
+        *,
+        run_config: dict[str, Any] | None = None,
         **kwargs,
     ) -> AsyncGenerator[str, None]:
         """Async generator that yields LLMResponse chunks.
@@ -630,7 +634,12 @@ class ReactPlannerStrategy(BasePlannerStrategy):
         In streaming mode each token is yielded as it arrives.
         In non-streaming mode a single LLMResponse is yielded.
         HTTP / timeout errors are raised so callers can handle them.
+
+        ``run_config`` reaches the provider only when the method called names it (its
+        ``**kwargs`` may go into the request body), and only what its ``visibility`` grants.
         """
+        method = llm_provider.generate_streaming if stream else llm_provider.generate
+        kwargs = {**kwargs, **filter_run_config(llm_provider, method, run_config)}
         try:
             if stream:
                 async for chunk in self.context_manager.prompting.parse_streaming_response(

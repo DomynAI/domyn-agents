@@ -1,16 +1,33 @@
 """LLM provider system for domyn agents framework."""
 
+import asyncio
 import base64
+import copy
+import inspect
 import re
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from enum import StrEnum, auto
 from typing import Any, ClassVar
 
 import httpx
-from pydantic import BaseModel, Field, PrivateAttr, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from domyn.agents.core import TOKEN_USAGE_METADATA_KEY
+from domyn.agents.core.exceptions import LLMRequestHookError
+from domyn.agents.core.visibility import VisibilityScope
+
+# `llm` may import `hooks`, never the reverse: `hooks` imports nothing of `llm`,
+# while the `llm` package reaches `hooks` anyway (`anthropic` → `tools.base`).
+from domyn.agents.hooks.base import HookError, HookPhase, HookResult, HookType
+from domyn.agents.hooks.function_hook import FunctionHook
 from domyn.agents.llm.context_window import (
     deployment_key,
     models_url,
@@ -544,6 +561,64 @@ def token_usage_metadata(usage: TokenUsage | None) -> dict[str, Any]:
     return {TOKEN_USAGE_METADATA_KEY: usage.as_metadata()}
 
 
+class LLMRequest(BaseModel):
+    """The HTTP request a provider is about to send, as ``pre_llm_call`` hooks see it.
+
+    ``headers`` and ``payload`` are what a hook may change; the other fields say which
+    provider and endpoint it is for, and are restored if a hook changes them. The
+    payload is in the provider's own wire format: the Responses API for ``openai``,
+    the Messages API for ``anthropic``, chat completions for the others.
+    """
+
+    provider_type: str = ""
+    provider_name: str | None = None
+    model_name: str = ""
+    url: str | None = None
+    stream: bool = False
+    headers: dict[str, str] = Field(default_factory=dict)
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+def takes_run_config(method: Callable[..., Any]) -> bool:
+    """Whether ``method`` (a provider's ``generate`` or ``generate_streaming``) names ``run_config``.
+
+    ``run_config`` is passed only to a method that declares it: a provider written as
+    ``generate(self, messages, **kwargs)`` merges its keyword arguments into the request
+    body, so it gets the call it always got. ``**kwargs`` does not count as declaring it.
+    """
+    try:
+        parameter = inspect.signature(method).parameters.get("run_config")
+    except (TypeError, ValueError):
+        return False
+    return parameter is not None and parameter.kind in (
+        inspect.Parameter.KEYWORD_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
+
+
+def filter_run_config(
+    provider: Any, method: Callable[..., Any], run_config: dict[str, Any] | None
+) -> dict[str, Any]:
+    """The keyword arguments that hand ``run_config`` to ``method``, a provider's
+    ``generate`` or ``generate_streaming``: ``{"run_config": ...}`` holding what the
+    provider's ``visibility`` grants, or ``{}`` when ``method`` does not name the parameter
+    (``takes_run_config``).
+
+    Not ``VisibilityScope.filter_run_config``, which this calls: that one returns the
+    filtered dict, this one the arguments to splat into the call. ``None`` stays ``None``,
+    so the provider's hooks can tell "no turn" from "not granted". A provider without a
+    ``visibility`` of its own is treated as ``isolated``.
+    """
+    if not takes_run_config(method):
+        return {}
+    if run_config is None:
+        return {"run_config": None}
+    scope = getattr(provider, "visibility", None)
+    if not isinstance(scope, VisibilityScope):
+        scope = VisibilityScope.ISOLATED
+    return {"run_config": scope.filter_run_config(run_config)}
+
+
 class BaseLLMProvider(BaseModel, ABC):
     """Abstract base class for LLM providers."""
 
@@ -631,6 +706,158 @@ class BaseLLMProvider(BaseModel, ABC):
             "configuration rather than as discipline."
         ),
     )
+
+    hooks: list[FunctionHook] = Field(
+        default_factory=list,
+        exclude=True,
+        description=(
+            "`pre_llm_call` hooks run right before every request this provider sends: "
+            "an updater may change its headers and payload (`LLMRequest`)."
+        ),
+    )
+
+    visibility: VisibilityScope = Field(
+        default=VisibilityScope.ISOLATED,
+        description=(
+            "How much of the turn's `run_config` (PII, credentials) this provider and its "
+            "`pre_llm_call` hooks receive: `isolated` and `scoped` none (`{}`), `trusted` "
+            "and `global` all of it. The default is `isolated`, as for MCP tools and "
+            "delegates; a subclass cannot change it, only the configuration can grant more."
+        ),
+    )
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        """Refuse a subclass whose ``visibility`` defaults to more than ``isolated``.
+
+        A provider class written outside the package would otherwise get the turn's
+        whole ``run_config`` without its configuration saying so. Granting it stays
+        possible, explicitly: ``visibility:`` in YAML, ``@llm_provider(visibility=...)``
+        or the constructor argument. Not a sandbox: provider code runs in-process.
+        """
+        super().__pydantic_init_subclass__(**kwargs)
+        default = cls.model_fields["visibility"].default
+        if default != VisibilityScope.ISOLATED:
+            raise TypeError(
+                f"{cls.__name__} sets `visibility` to {default!r} by default: a provider "
+                "gets run_config only when its configuration grants it (`visibility:` in "
+                "YAML, or the constructor argument)"
+            )
+
+    @field_validator("hooks")
+    @classmethod
+    def _only_llm_call_hooks(cls, hooks: list[FunctionHook]) -> list[FunctionHook]:
+        for hook in hooks:
+            if hook.trigger != HookPhase.PRE_LLM_CALL:
+                raise ValueError(
+                    f"Hook {hook.name!r} has trigger {hook.trigger.value!r}: "
+                    f"an LLM provider takes only `{HookPhase.PRE_LLM_CALL.value}` hooks"
+                )
+        return hooks
+
+    async def _apply_request_hooks(
+        self, request: LLMRequest, run_config: dict[str, Any] | None = None
+    ) -> LLMRequest:
+        """Run this provider's ``pre_llm_call`` hooks on ``request`` and return the one to send.
+
+        Updaters run one after the other, each given the previous one's request;
+        listeners then run together on the result. Only ``headers`` and ``payload``
+        are taken from what an updater returns. A failed hook with ``break_on_error``
+        raises ``LLMRequestHookError`` and nothing is sent; without it the failure is
+        logged and the request goes on as it was.
+        """
+        if not self.hooks:
+            return request
+
+        logger = get_logger()
+
+        def config() -> dict[str, Any] | None:
+            # What `visibility` grants: `{}` unless trusted. `None` outside a turn,
+            # so a hook can tell "no turn" from "not granted". The callers already
+            # filtered it (`filter_run_config`); filtering again covers a direct
+            # `generate(run_config=...)`. A fresh copy of the top-level dict per hook:
+            # one hook cannot add or replace keys for the next one or the turn, but a
+            # nested value is shared.
+            if run_config is None:
+                return None
+            return self.visibility.filter_run_config(run_config)
+
+        def failed(result: HookResult) -> None:
+            error = result.error
+            code = error.error_code if error else "unknown"
+            message = error.error_message if error else ""
+            if result.break_execution:
+                logger.error(f"pre_llm_call hook {result.name!r} failed ({code}): request not sent")
+                logger.debug(f"pre_llm_call hook {result.name!r} detail: {message}")
+                raise LLMRequestHookError(result.name, code, message)
+            logger.warning(f"pre_llm_call hook {result.name!r} failed ({code}): ignored")
+            logger.debug(f"pre_llm_call hook {result.name!r} detail: {message}")
+
+        for hook in self.hooks:
+            if hook.type != HookType.UPDATER:
+                continue
+            async for result in hook.run(
+                request=request.model_copy(deep=True), run_config=config()
+            ):
+                if result.is_update:
+                    continue
+                if not result.success:
+                    failed(result)
+                elif result.new_llm_request is not None:
+                    # Validated again: a hook mutating the object in place is not
+                    # checked by pydantic, and a header that is not a string would
+                    # only fail inside httpx.
+                    # Only what the hook gave: a REST hook answering
+                    # {"new_llm_request": {"headers": {...}}} keeps the payload.
+                    returned = result.new_llm_request
+                    given = returned.model_fields_set & {"headers", "payload"}
+                    try:
+                        request = LLMRequest.model_validate(
+                            {
+                                **request.model_dump(),
+                                **{field: getattr(returned, field) for field in given},
+                            }
+                        )
+                    except ValidationError as e:
+                        failed(
+                            result.model_copy(
+                                update={
+                                    "success": False,
+                                    "break_execution": hook.break_on_error,
+                                    "error": HookError.from_exception(e),
+                                }
+                            )
+                        )
+
+        listeners = [hook for hook in self.hooks if hook.type == HookType.LISTENER]
+
+        async def listen(hook: FunctionHook) -> list[HookResult]:
+            return [
+                result
+                async for result in hook.run(request=copy.deepcopy(request), run_config=config())
+                if not result.is_update
+            ]
+
+        for results in await asyncio.gather(*(listen(hook) for hook in listeners)):
+            for result in results:
+                if not result.success:
+                    failed(result)
+        logger.debug(f"Applied {len(self.hooks)} pre_llm_call hook(s) for {self.model_name}")
+        return request
+
+    def _llm_request(
+        self, headers: dict[str, str], payload: dict[str, Any], stream: bool
+    ) -> LLMRequest:
+        """The ``LLMRequest`` hooks see for a request of this provider."""
+        return LLMRequest(
+            provider_type=self.type,
+            provider_name=self.name,
+            model_name=self.model_name,
+            url=getattr(self, "url", None),
+            stream=stream,
+            headers=headers,
+            payload=payload,
+        )
 
     @property
     def max_reply_tokens(self) -> int | None:
@@ -734,12 +961,18 @@ class BaseLLMProvider(BaseModel, ABC):
         structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        *,
+        run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> LLMResponse: ...
 
     @abstractmethod
     async def generate_streaming(
-        self, messages: list[LLMMessage], **kwargs: Any
+        self,
+        messages: list[LLMMessage],
+        *,
+        run_config: dict[str, Any] | None = None,
+        **kwargs: Any,
     ) -> AsyncGenerator[LLMResponse, None]:
         """Asynchronously generate content from messages."""
 
@@ -768,8 +1001,11 @@ class BaseLLMProvider(BaseModel, ABC):
 __all__ = [
     "BaseLLMProvider",
     "LLMMessage",
+    "LLMRequest",
     "LLMResponse",
     "LLMToolCall",
     "StructuredOutputType",
     "ToolCallFunction",
+    "filter_run_config",
+    "takes_run_config",
 ]

@@ -59,6 +59,7 @@ from domyn.agents.llm.base import (
     TokenUsage,
     add_token_usage,
     context_limit_from_error,
+    filter_run_config,
     is_context_overflow,
     is_transient,
     may_be_context_overflow,
@@ -858,6 +859,8 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                     malformed_json_retries = 0
                     empty_retries = 0
                     transient_retries = 0
+                    # Typed `Any`: `agent` is a `BaseAgent`, which declares no provider.
+                    provider: Any = getattr(agent, "llm_provider", None)
                     while not generation_complete:
                         try:
                             if agent.stream:
@@ -871,8 +874,17 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                                 # Stream content as it arrives. If tool_calls follow in
                                 # the same turn, this content is a user-visible preamble,
                                 # not internal thought; do not copy it onto the tool event.
+                                # What the provider's visibility grants, and only to a
+                                # method that names it: its **kwargs may go into the body.
+                                run_config_arg = filter_run_config(
+                                    provider,
+                                    provider.generate_streaming,
+                                    interaction_context.run_config,
+                                )
                                 async for chunk in agent.llm_provider.generate_streaming(
-                                    messages=messages, tools=tool_defs if tool_defs else None
+                                    messages=messages,
+                                    tools=tool_defs if tool_defs else None,
+                                    **run_config_arg,
                                 ):
                                     last_chunk = chunk
                                     if chunk.reasoning_content:
@@ -935,9 +947,13 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                                         update={"content": "".join(streamed_text_parts)}
                                     )
                             else:
+                                run_config_arg = filter_run_config(
+                                    provider, provider.generate, interaction_context.run_config
+                                )
                                 response = await agent.llm_provider.generate(
                                     messages=messages,
                                     tools=tool_defs if tool_defs else None,
+                                    **run_config_arg,
                                 )
                         except Exception as e:
                             # A stream broken off midway, a timeout, a 429 or 5xx: the

@@ -112,6 +112,8 @@ class VLLMProvider(BaseLLMProvider):
         tool_choice: str | dict[str, Any] | None = None,
         logprobs: bool | None = None,
         top_logprobs: int | None = None,
+        *,
+        run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> LLMResponse:
         """Call vLLM API"""
@@ -152,6 +154,10 @@ class VLLMProvider(BaseLLMProvider):
         # inject trace headers if tracing is enabled
         headers = inject_trace_headers(headers)
 
+        request = await self._apply_request_hooks(
+            self._llm_request(headers, payload, stream=False), run_config
+        )
+        headers, payload = request.headers, request.payload
         log_inference_request(logger, self.url, payload)
 
         # TODO: reuse a caller-provided httpx.AsyncClient instead of opening one per request.
@@ -207,6 +213,8 @@ class VLLMProvider(BaseLLMProvider):
         tool_choice: str | dict[str, Any] | None = None,
         logprobs: bool | None = None,
         top_logprobs: int | None = None,
+        *,
+        run_config: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[LLMResponse, None]:
         """Call vLLM API with true token-by-token streaming."""
@@ -249,6 +257,10 @@ class VLLMProvider(BaseLLMProvider):
         # inject trace headers if tracing is enabled
         headers = inject_trace_headers(headers)
 
+        request = await self._apply_request_hooks(
+            self._llm_request(headers, payload, stream=True), run_config
+        )
+        headers, payload = request.headers, request.payload
         log_inference_request(logger, self.url, payload, stream=True)
 
         token_count = 0

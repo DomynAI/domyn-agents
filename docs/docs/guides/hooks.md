@@ -44,6 +44,7 @@ The function can be plain or `async`. Its parameter names are fixed by the phase
 | `PRE_TOOL_CALL` | Before the tool runs | `tool`, `tool_args` | a tool |
 | `POST_TOOL_CALL` | After the tool returns | `tool`, `result` | a tool |
 | `ON_AGENT_EVENT` | On each event of the agent | `event`, `context` | an agent |
+| `PRE_LLM_CALL` | Right before each HTTP request an LLM provider sends | `request`, `run_config` | an LLM provider |
 
 `context` is the agent's `InteractionContext` for the turn: `context.agent_input` is the event that started it, `context.conversation_history` what came before, and `context.state` the [conversation state](conversations-and-memory.md). `tool_args` are the arguments the tool will be called with, `result` is the tool's `ToolResult`, and `event` is a `BaseEvent` (see [Event types](../reference/events.md)).
 
@@ -90,6 +91,40 @@ def shout(tool, result):
 ```
 
 A tool hook cannot stop the call.
+
+### LLM request hooks
+
+A `PRE_LLM_CALL` hook runs inside an LLM provider, right before it sends a request, and is attached to the provider rather than to an agent: it runs on **every** request to that model, the agent's own and the ones made for it (the compaction summary, memory, skill search, `read_image`). Retries are requests too, so it runs again on each.
+
+`request` is an `LLMRequest`: `headers` and `payload` are what an updater may change; `provider_type`, `provider_name`, `model_name`, `url` and `stream` say which request it is, and cannot be changed. The payload is in the provider's own format: the Responses API for `openai`, the Messages API for `anthropic`, chat completions for the others. An updater returns the request, or `{"new_llm_request": ...}`, and only the `headers` and `payload` it gives are used:
+
+```python
+from domyn.agents.core.visibility import VisibilityScope
+from domyn.agents.llm import VLLMProvider
+
+
+@hook(trigger=HookPhase.PRE_LLM_CALL)
+def tenant_header(request, run_config):
+    tenant = run_config.get("tenant") if run_config else None
+    request.headers["X-Tenant"] = tenant or "default"
+    return request
+
+
+provider = VLLMProvider(
+    model_name="m",
+    url="https://gw.example.com/v1/chat/completions",
+    hooks=[tenant_header],
+    visibility=VisibilityScope.TRUSTED,  # or the hook gets an empty run_config
+)
+```
+
+A provider built from a dict (`LLMProviderFactory.from_config`, or the `llm_provider` of an agent built with `Agent.from_config`) builds its hooks itself: each entry is a hook, a hook's definition (`path`, `url` or `reference`, which must say `trigger: pre_llm_call`), or the name of a hook in the hook registry.
+
+`run_config` is the `run_config` the turn was started with (`Runner.run(..., run_config=...)`), for the requests the agent makes in its turn and the memory it writes after it; for the other requests (compaction summary, skill search, image reading) it is `None`, so a hook should not assume it. It carries personal data and credentials, so the provider and its hooks get it only when the provider's `visibility` grants it, as for MCP tools and delegate agents: `trusted` or `global` give the whole of it, `isolated` (the default) and `scoped` give `{}`. Only the configuration grants it: a provider class that defaults `visibility` to more than `isolated` is refused when it is defined, so set it in YAML or pass it to the constructor. This keeps `run_config` from reaching an outside API by accident; it is not a sandbox, since a provider's code runs in your process. Each hook gets its own copy of the dictionary: adding or replacing a key changes nothing for the next hook or the turn, but a nested value is shared. A provider of your own gets `run_config` only when its `generate` and `generate_streaming` declare it, as a keyword-only parameter (`*, run_config: dict | None = None`), to hand to `_apply_request_hooks`; one written as `generate(self, messages, **kwargs)` is called as before, without it, and its hooks see `None`.
+
+A hook that fails with `break_on_error=True`, the default, stops the request: the provider raises `LLMRequestHookError` and nothing is sent, which ends the turn with an error. With `break_on_error=False` the request is sent as it was. These hooks run outside the event stream, so they produce no `hook_*` events and cannot show content; a failure is logged.
+
+The `domyn` provider sends its requests through the platform SDK, which sets the headers itself: a hook's payload is applied there, its headers are not, and a warning says so once.
 
 ### Event hooks
 
@@ -171,6 +206,18 @@ hooks:
     path: hooks.py
     on_event_triggers: [response]
     silent: true
+  - name: tenant_header
+    type: updater
+    trigger: pre_llm_call
+    path: hooks.py
+
+llm_providers:
+  - name: gateway
+    type: vllm
+    model_name: m
+    url: https://gw.example.com/v1/chat/completions
+    hooks: [tenant_header]
+    visibility: trusted        # the hook reads run_config
 
 tools:
   - name: get_weather
@@ -180,7 +227,7 @@ tools:
 
 agents:
   - name: Assistant
-    ...
+    llm_provider: gateway
     tools: [get_weather]
     hooks: [log_start, mask_city]
 ```
@@ -210,10 +257,11 @@ The runner sends a `POST` with a JSON body. Without `input_fields`, the body hol
 | `pre_tool_approval`, `pre_tool_call` | `tool_name`, `tool_args` |
 | `post_tool_call` | `tool_name`, `tool_result` |
 | `on_agent_event` | `current_event`, `last_event`, `interaction_history`, `conversation_history`, `interaction_context` |
+| `pre_llm_call` | `llm_request`, `run_config` |
 
 `interaction_history` holds the events of the agent's current run, and `conversation_history` the events of the conversation before it that the agent can see: the earlier turns, and the events of this turn before a sub-agent handed back. After a pause for the user's answer, both hold the events from before the pause, so a hook that reads both should skip repeated `event_id`s.
 
-The endpoint answers with status 200 and a JSON object, read as a function's return value: `{}` for a listener, `{"new_tool_args": {...}}` or `{"new_result": {...}}` for a tool updater. Any other status is a hook error, with the status code as `error_code`.
+The endpoint answers with status 200 and a JSON object, read as a function's return value: `{}` for a listener, `{"new_tool_args": {...}}` or `{"new_result": {...}}` for a tool updater, `{"new_llm_request": {"headers": {...}}}` for a `pre_llm_call` updater (the `headers` and `payload` it names replace the request's; the other is kept). Any other status is a hook error, with the status code as `error_code`.
 
 | Key | Default | Description |
 |---|---|---|
@@ -223,7 +271,7 @@ The endpoint answers with status 200 and a JSON object, read as a function's ret
 | `timeout` | `300.0` | Seconds to wait for the answer. |
 | `input_fields` | none | The fields to send, from the table above. |
 
-`tool_args` includes the `state` and `run_config` the tool receives, so an endpoint that gets them sees the data they carry.
+`tool_args` includes the `state` and `run_config` the tool receives, so an endpoint that gets them sees the data they carry. Likewise, a `pre_llm_call` endpoint sent `llm_request` receives the whole request: the conversation sent to the model, and the headers with the provider's credentials; sent `run_config`, the data it carries, which is why a provider has to declare `visibility: trusted` (or `global`) for its hooks to get any.
 
 ## Events
 
