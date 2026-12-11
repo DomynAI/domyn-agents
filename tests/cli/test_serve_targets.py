@@ -18,6 +18,7 @@ from domyn.agents.cli.commands.serve.targets import (
     ensure_distinct,
     load_for_targets,
     platform_catalog,
+    split_symbol,
     target_environment,
 )
 from domyn.agents.integrations import domyn_platform_sdk
@@ -113,6 +114,25 @@ class TestTheEnvironmentOfATarget:
         with pytest.raises(RuntimeError), target_environment(SPACE_1):
             raise RuntimeError
         assert os.environ["DOMYN_SPACE_ID"] == "default-space"
+
+
+class TestSplittingAnEntrypoint:
+    @pytest.mark.parametrize(
+        "entrypoint,expected",
+        [
+            ("pkg.worker:agent", ("pkg.worker", "agent")),
+            ("worker.py:agents.main", ("worker.py", "agents.main")),
+            ("C:\\work\\worker.py:agent", ("C:\\work\\worker.py", "agent")),
+            ("C:\\work\\agent.yaml", None),
+            ("C:/work/worker.py", None),
+            ("agent.yaml", None),
+            ("worker.py:", None),
+        ],
+    )
+    def test_a_symbol_is_split_off_and_a_drive_letter_is_not(
+        self, entrypoint: str, expected: tuple[str, str] | None
+    ) -> None:
+        assert split_symbol(entrypoint) == expected
 
 
 class TestDistinctTargets:

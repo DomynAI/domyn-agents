@@ -131,6 +131,20 @@ def _set_variable(name: str, value: str | None) -> None:
 # ---------------------------------------------------------------------------
 
 
+def split_symbol(entrypoint: str) -> tuple[str, str] | None:
+    """``(module or file, symbol)`` for ``module:symbol`` or ``path/file.py:symbol``,
+    ``None`` for a path alone.
+
+    The part after the last ``:`` is a symbol only when it is one: Python names joined
+    by dots. A Windows path has a ``:`` of its own, after its drive letter
+    (``C:/agents/agent.yaml``), and is a path, not ``C`` and a symbol.
+    """
+    module_path, sep, symbol = entrypoint.rpartition(":")
+    if not sep or not module_path or not all(part.isidentifier() for part in symbol.split(".")):
+        return None
+    return module_path, symbol
+
+
 def load_symbol(entrypoint: str, *, fresh: bool = False) -> Any:
     """Load ``module:symbol`` or ``path/to/file.py:symbol``.
 
@@ -138,10 +152,10 @@ def load_symbol(entrypoint: str, *, fresh: bool = False) -> Any:
     *fresh*: it is then executed again into a new module object, so the objects it
     builds at import are new ones. The modules it imports are not executed again.
     """
-    if ":" not in entrypoint:
+    parts = split_symbol(entrypoint)
+    if parts is None:
         raise ValueError(f"entrypoint must be 'module:symbol', got: {entrypoint!r}")
-
-    module_path, _, symbol = entrypoint.rpartition(":")
+    module_path, symbol = parts
 
     if module_path.endswith(".py") or os.sep in module_path or "/" in module_path:
         abs_path = os.path.abspath(module_path)
@@ -205,10 +219,10 @@ async def load_entrypoint(entrypoint: str, *, fresh: bool = False) -> Any:
     path = Path(entrypoint)
     obj: Any
     try:
-        if path.suffix in (".yaml", ".yml") and ":" not in entrypoint:
-            obj = await load_agent_from_yaml(str(path))
-        elif ":" in entrypoint:
+        if split_symbol(entrypoint) is not None:
             obj = await asyncio.to_thread(load_symbol, entrypoint, fresh=fresh)
+        elif path.suffix in (".yaml", ".yml"):
+            obj = await load_agent_from_yaml(str(path))
         else:
             obj = await asyncio.to_thread(
                 lambda: find_main_agent(collect_all_agents(load_module_from_path(str(path))), None)
