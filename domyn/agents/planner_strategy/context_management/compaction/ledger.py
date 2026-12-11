@@ -64,8 +64,8 @@ class Ledger:
     nothing to configure.
     """
 
-    def __init__(self, pruner: ToolResultPruner | None = None) -> None:
-        self.pruner = pruner or ToolResultPruner()
+    def __init__(self) -> None:
+        self.pruner = ToolResultPruner()
 
     def record(self, state: dict[str, Any] | None, key: str) -> CompactionRecord:
         """``key``'s record. Never raises and never returns ``None``: an absent record is

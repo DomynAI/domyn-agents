@@ -284,10 +284,12 @@ class Compactor(BaseModel):
         correction, the share that went with the ``dropped`` estimated tokens leaves,
         and is returned.
 
-        Every compaction goes through here, the automatic one (``run``), the one on
-        request (``request_from_history``) and the model's (``compact_context``), as
-        the order is the point: the generation the count was measured on is read
-        before the record changes. Done any other way, every later measurement is off.
+        Every compaction that keeps the count goes through here, the automatic one
+        (``run``), the one on request (``request_from_history``) and the model's
+        (``compact_context``), as the order is the point: the generation the count was
+        measured on is read before the record changes. A change that retires the count
+        instead (a message left out, ``request_from_history`` with nothing rendered)
+        writes the record directly.
         """
         before = self.ledger.record(state, key).generation
         self.ledger.add_pruned(state, key, pruned)
