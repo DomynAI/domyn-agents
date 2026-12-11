@@ -25,6 +25,16 @@ from domyn.agents.registry import (
     get_planner_strategy_registry,
     get_tool_registry,
 )
+from domyn.agents.resources import Resource, ResourceError
+from domyn.agents.resources.config import (
+    ParsedResources,
+    check_agent_names,
+    check_bundle_resource,
+    effective_resources,
+    parse_bundle_use,
+    parse_resources,
+    resolve_ids,
+)
 from domyn.agents.tools import DelegateTool, FunctionTool, StreamableFunctionTool
 from domyn.agents.tools.builtin import BuiltinBundleConfig, BuiltinTools
 from domyn.agents.tools.mcp import MCPServerStreamableHTTPConfig
@@ -55,6 +65,14 @@ class ConfigurationV1(BaseModel):
         description=(
             "Named OAuth provider templates, referenced by name from mcp_servers "
             "and tools entries via their own oauth_provider key."
+        ),
+    )
+    resources: list[Resource] = Field(
+        default_factory=list,
+        description=(
+            "Places files live (local folders, remote stores), each with a unique id that "
+            "tool bundles, skills and instructions sources and agents name. Never derived "
+            "from an agent's name, so renaming an agent does not move its files."
         ),
     )
     tool_bundles: list[BuiltinBundleConfig] = Field(
@@ -139,6 +157,12 @@ class ConfigurationV1(BaseModel):
         A raw config typically has string references for tools, llm_providers, etc.
         """
 
+        # Resources are only ever declared as mappings: one is enough to say the file
+        # has not been through from_dict yet.
+        resources = obj.get("resources") or []
+        if resources and isinstance(resources[0], dict):
+            return True
+
         # Check for raw agent definitions (with string tool and hook references)
         agents = obj.get("agents", [])
         if agents and isinstance(agents[0], dict):
@@ -153,6 +177,9 @@ class ConfigurationV1(BaseModel):
                 return True
             agent_hooks = agents[0].get("hooks", [])
             if agent_hooks and isinstance(agent_hooks[0], str):
+                return True
+            agent_bundles = agents[0].get("tool_bundles", [])
+            if agent_bundles and isinstance(agent_bundles[0], str | dict):
                 return True
 
         # Check for raw hook definitions in the unified 'hooks' key
@@ -230,9 +257,26 @@ class ConfigurationV1(BaseModel):
         # Not an Agent field (expanded away during from_dict, like planner_strategy
         # above), but a legitimate raw-config key — documented unconditionally.
         ordered_properties["tool_bundles"] = {
-            "description": "List of tool bundle names (defined in the top-level tool_bundles list) whose built-in tools should be mounted on this agent.",
-            "items": {"type": "string", "description": "Name of a tool bundle"},
+            "description": "The tool bundles (defined in the top-level tool_bundles list) whose built-in tools are mounted on this agent, each bound to the resource that is its workspace.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "use": {"type": "string", "description": "Name of a tool bundle"},
+                    "workspace": {
+                        "type": "string",
+                        "description": "Id of the resource the bundle works in (its first root is the workspace)",
+                    },
+                },
+                "required": ["use", "workspace"],
+            },
             "title": "Tool Bundles",
+            "type": "array",
+            "default": [],
+        }
+        ordered_properties["resources"] = {
+            "description": "Ids of resources this agent may use beyond those its tool bundles and sources name. Optional: a reference already grants access.",
+            "items": {"type": "string", "description": "Id of a resource"},
+            "title": "Resources",
             "type": "array",
             "default": [],
         }
@@ -268,6 +312,7 @@ class ConfigurationV1(BaseModel):
             "planner_strategy",
             "tools",
             "tool_bundles",
+            "resources",
             "sub_agents",
             "hooks",
             "context_visibility",
@@ -437,6 +482,33 @@ class ConfigurationV1(BaseModel):
             pass
 
     @classmethod
+    def _resources_schema(cls) -> dict[str, Any]:
+        """The ``resources`` list, one variant per type: the base class alone would
+        show only the fields every type shares."""
+        from domyn.agents.resources.base import Resource as _Resource
+
+        variants = []
+        for tag, subclass in sorted(_Resource._registry.items()):
+            schema = subclass.model_json_schema()
+            properties = schema.get("properties", {})
+            properties["type"] = {"const": tag, "type": "string", "title": "Type"}
+            variants.append(
+                {
+                    "type": "object",
+                    "title": subclass.__name__,
+                    "properties": properties,
+                    "required": sorted({"id", "type", *schema.get("required", [])}),
+                }
+            )
+        return {
+            "type": "array",
+            "title": "Resources",
+            "description": cls.model_fields["resources"].description,
+            "items": {"anyOf": variants},
+            "default": [],
+        }
+
+    @classmethod
     def model_json_schema(  # type: ignore[override]
         cls, by_alias: bool = True, ref_template: str = "#/$defs/{model}", **kwargs: Any
     ) -> dict[str, Any]:
@@ -526,6 +598,8 @@ class ConfigurationV1(BaseModel):
                         agent_schema["properties"]
                     )
 
+            clean_schema["properties"]["resources"] = cls._resources_schema()
+
             # Customize tools properties to specify hooks should only be strings
             if (
                 "tools" in clean_schema["properties"]
@@ -589,6 +663,21 @@ class ConfigurationV1(BaseModel):
                     # Override or add the value
                     result[key] = value
             return result
+
+        # RESOURCES — first, so every reference below can be checked against them.
+        # Declared only: nothing is read or created here.
+        # A resource of an unknown type is skipped, with whatever names it, each
+        # with a warning (`parse_resources`, and the per-agent binding below).
+        parsed_resources = parse_resources(config_dict.get("resources") or [])
+        declared_resources = parsed_resources.declared
+        check_agent_names(
+            declared_resources,
+            (
+                a["name"]
+                for a in config_dict.get("agents", [])
+                if isinstance(a, dict) and a.get("name")
+            ),
+        )
 
         # HOOKS: before the LLM providers, which may name `pre_llm_call` hooks.
         hooks = {phase: {} for phase in HookPhase}
@@ -995,13 +1084,45 @@ class ConfigurationV1(BaseModel):
             # expand built-in tool bundles referenced by name into real tool
             # instances — built here rather than in the tools loop above because
             # one bundle produces several tools at once (see `tool_bundles` block)
+            agent_name = agent_config["name"]
             agent_builtin_tools: list[BuiltinTools] = []
-            for bundle_name in agent_config.get("tool_bundles", []):
-                if bundle_name not in tool_bundles:
-                    raise ValueError(f"Tool bundle '{bundle_name}' not found in configuration")
+            referenced: list[Resource] = []
+            for entry in agent_config.get("tool_bundles") or []:
+                if isinstance(entry, str):
+                    # A bare name: the bundle's own `workspace` (and `extra_roots`)
+                    # decide where it works, as before resources existed.
+                    bundle_name, workspace = entry, None
+                    if bundle_name not in tool_bundles:
+                        raise ValueError(f"Tool bundle '{bundle_name}' not found in configuration")
+                else:
+                    use = parse_bundle_use(entry, agent_name)
+                    bundle_name = use.bundle
+                    if bundle_name not in tool_bundles:
+                        raise ValueError(f"Tool bundle '{bundle_name}' not found in configuration")
+                    if use.workspace in parsed_resources.skipped:
+                        get_logger().warning(
+                            f"Agent {agent_name!r}: tool bundle {bundle_name!r} "
+                            f"({', '.join(tool_bundles[bundle_name].bundles)}) is NOT "
+                            f"mounted: its workspace, resource "
+                            f"{parsed_resources.describe_skipped([use.workspace])}, has a "
+                            "type this version does not know. The agent runs without "
+                            "those tools."
+                        )
+                        continue
+                    (workspace,) = resolve_ids(
+                        [use.workspace],
+                        declared_resources,
+                        f"Agent {agent_name!r}, tool bundle {bundle_name!r}",
+                    )
+                    check_bundle_resource(
+                        use, tool_bundles[bundle_name].bundles, workspace, agent_name
+                    )
+                    referenced.append(workspace)
                 built = tool_bundles[bundle_name].build(
+                    resource=workspace,
                     extra_roots=extra_workspace_roots,
                     llm_provider=agent_config.get("llm_provider"),
+                    resources=declared_resources.values(),
                 )
                 agent_builtin_tools.append(built)
                 new_tools.extend(built.tools)
@@ -1009,6 +1130,27 @@ class ConfigurationV1(BaseModel):
             agent_config["tools"] = new_tools
             agent_config["builtin_tools"] = agent_builtin_tools
             agent_config.pop("tool_bundles", None)
+
+            # skills and instructions read from resources: bound here, by id
+            for key in ("skills", "standing_instructions"):
+                referenced.extend(_bind_resource_source(agent_config, key, parsed_resources))
+
+            listed = agent_config.get("resources") or []
+            if not isinstance(listed, list):
+                raise ResourceError(
+                    f"Agent {agent_name!r}: 'resources' must be a list of resource ids"
+                )
+            unknown = parsed_resources.skipped_ids(listed)
+            if unknown:
+                get_logger().warning(
+                    f"Agent {agent_name!r}: resource "
+                    f"{parsed_resources.describe_skipped(unknown)} left out of its "
+                    "'resources': the type is unknown to this version."
+                )
+                listed = [one for one in listed if one not in parsed_resources.skipped]
+            agent_config["resources"] = effective_resources(
+                resolve_ids(listed, declared_resources, f"Agent {agent_name!r}"), referenced
+            )
 
             # a decision model is optional, per agent, and absent by default:
             # without this key every caller behaves exactly as it does today
@@ -1079,6 +1221,7 @@ class ConfigurationV1(BaseModel):
             "planner_strategies": list(planner_strategies.values()),
             "mcp_servers": list(mcp_servers.values()),
             "tool_bundles": list(tool_bundles.values()),
+            "resources": list(declared_resources.values()),
             "entrypoint": config_dict.get("entrypoint", ""),
             "final": config_dict.get("final", False),
             "metadata": config_dict.get("metadata"),
@@ -1109,6 +1252,7 @@ class ConfigurationV1(BaseModel):
             serialized_hooks.append(hook_dict)
 
         return {
+            "resources": [resource.model_dump(exclude_none=True) for resource in self.resources],
             "agents": serialized_agents,
             "tools": serialized_tools,
             "hooks": serialized_hooks,
@@ -1123,3 +1267,75 @@ class ConfigurationV1(BaseModel):
         """Load Configuration from a YAML file."""
         config_dict = load_from_file(file_path)
         return cls.from_dict(config_dict)
+
+
+def _bind_resource_source(
+    agent_config: dict[str, Any], key: str, parsed: ParsedResources
+) -> list[Resource]:
+    """Bind a ``type: resource`` skills or instructions source to what it names.
+
+    Replaces the source mapping under ``agent_config[key]`` with the built, bound
+    source and returns the resources it reads. Any other source is left as it is.
+    An entry naming a resource skipped for its unknown type is dropped, with a
+    warning; a source left with no entry is removed, and the agent has no skills
+    (or standing instructions) from it.
+    """
+    from domyn.agents.instructions.sources import ResourceInstructionsSource
+    from domyn.agents.resources.source_entries import combined_source
+    from domyn.agents.skills.sources import ResourceSkillSource
+
+    source_class: type[ResourceSkillSource] | type[ResourceInstructionsSource] = (
+        ResourceSkillSource if key == "skills" else ResourceInstructionsSource
+    )
+    runtime = agent_config.get(key)
+    if not isinstance(runtime, dict):
+        return []
+    try:
+        # Written as a list of entries, or as the one mapping written before.
+        source = combined_source(runtime.get("source"))
+    except ValueError as exc:
+        raise ResourceError(
+            f"Agent {agent_config.get('name')!r}: invalid {key} source: {exc}"
+        ) from exc
+    tag = source_class.model_fields["type"].default
+    if isinstance(source, dict) and source.get("type") == tag:
+        if not source.get("resource"):
+            raise ResourceError(
+                f"Agent {agent_config.get('name')!r}: the {key} source is of type "
+                f"'{tag}' and names none: add `resource: <resource id>`"
+            )
+        try:
+            built = source_class.model_validate(source)
+        except ValueError as exc:
+            raise ResourceError(
+                f"Agent {agent_config.get('name')!r}: invalid {key} source: {exc}"
+            ) from exc
+    elif isinstance(source, source_class):
+        built = source
+    else:
+        if "source" in runtime:
+            agent_config[key] = {**runtime, "source": source}
+        return []
+    unknown = parsed.skipped_ids(built.ids)
+    if unknown:
+        what = "skills" if key == "skills" else "standing instructions"
+        kept = [ref for ref in built.resource if ref.id not in parsed.skipped]
+        name = agent_config.get("name")
+        if not kept:
+            get_logger().warning(
+                f"Agent {name!r}: no {what} are loaded: its {what} source reads only "
+                f"resource {parsed.describe_skipped(unknown)}, of a type this version "
+                "does not know."
+            )
+            agent_config.pop(key, None)
+            return []
+        get_logger().warning(
+            f"Agent {name!r}: {what} are not read from resource "
+            f"{parsed.describe_skipped(unknown)}: the type is unknown to this version."
+        )
+        built = built.model_copy(update={"resource": kept})
+    declared = parsed.declared
+    resolve_ids(built.ids, declared, f"Agent {agent_config.get('name')!r}, {key} source")
+    built.bind(declared)
+    agent_config[key] = {**runtime, "source": built}
+    return built.bound

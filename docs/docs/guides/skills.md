@@ -120,17 +120,23 @@ SkillsRuntime(source=InMemorySkillSource(skills={
 }))
 ```
 
-In a [YAML configuration](configuration.md), `skills` is declared on the agent:
+In a [YAML configuration](configuration.md), the folders are declared as [`resources`](../reference/yaml-schema.md#resources) and `skills` on the agent names them:
 
 ```yaml
+resources:
+  - id: project
+    type: local_dir
+    paths: [.]
+
 agents:
   - name: Writer
     ...
     skills:
       source:
-        type: local_dir
-        paths: [./skills]
+        - {type: resource, id: project, path: skills}  # reads ./skills
 ```
+
+A `local_dir` source, which lists folders itself, is for agents built in Python and for configurations written before resources, which still load; `domyn setup` and `domyn export` write resources instead.
 
 Skill files are read again on every turn, so an edited skill applies from the next message. In a [team](orchestration.md), each agent has its own skills.
 
@@ -190,7 +196,7 @@ SkillsRuntime(source=LocalDirSkillSource(paths=["./skills"]), selector=LLMSelect
 
 ```yaml
     skills:
-      source: {type: local_dir, paths: [./skills]}
+      source: [{type: resource, id: project, path: skills}]
       selector: {type: llm, max_expansions: 2}
 ```
 
@@ -202,7 +208,7 @@ With every selector, the whole index stays in the request, so the model can stil
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `source` | `LocalDirSkillSource` \| `InMemorySkillSource` | required | Where the skills come from. In YAML: `type: local_dir` with `paths`, or `type: memory` with `skills`. |
+| `source` | `ResourceSkillSource` \| `LocalDirSkillSource` \| `InMemorySkillSource` | required | Where the skills come from. In YAML: a list of entries, earlier first, each `{type: resource, id}` naming one of the [`resources`](../reference/yaml-schema.md#resources) (with `path` to read a folder inside it, `skills` for instance; without, its folders themselves), or one `{type: memory, skills}`. The entries of one list are of one type. The mapping written before, `{type: resource, resource: <id or list>}`, still loads. `LocalDirSkillSource(paths=...)` is for Python only. |
 | `selector` | selector | `IndexSelector` | See [Choosing skills before the turn](#choosing-skills-before-the-turn). |
 | `index_sections` | `bool` | `False` | Lists each skill's sections in the index. Useful when the model should ask for one section without opening the skill first; costs context on every request. |
 | `budget` | `SkillBudget` | see below | Limits on how much skill text enters the request. |
@@ -230,7 +236,7 @@ With every selector, the whole index stays in the request, so the model can stil
 
 ```yaml
     skills:
-      source: {type: local_dir, paths: [./skills]}
+      source: [{type: resource, id: project, path: skills}]
       search: {provider: small_model, timeout_s: 5}
 ```
 

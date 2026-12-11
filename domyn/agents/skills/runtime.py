@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from domyn.agents.logger import get_logger
+from domyn.agents.resources.source_entries import combined_source
 from domyn.agents.skills.models import (
     LoadedSkills,
     Selection,
@@ -158,7 +159,8 @@ class SkillsRuntime(BaseModel):
     @field_validator("source", mode="before")
     @classmethod
     def _resolve_source(cls, value: Any) -> Any:
-        return _resolve_by_type(value, SkillSource, "skill source")
+        # Written as a list of entries, or as the one mapping written before.
+        return _resolve_by_type(combined_source(value), SkillSource, "skill source")
 
     @field_validator("selector", mode="before")
     @classmethod

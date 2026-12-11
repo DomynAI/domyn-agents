@@ -15,6 +15,7 @@ from domyn.agents.interfaces.cli import Theme, setup
 from domyn.agents.interfaces.cli import config as cfg
 from domyn.agents.interfaces.cli import prompt as prompt_mod
 from domyn.agents.interfaces.cli import select as select_mod
+from domyn.agents.resources.source_entries import combine_sources
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +61,10 @@ class TestAFreshWizardRun:
         assert result is not None
         assert target.is_file()
         on_disk = yaml.safe_load(target.read_text(encoding="utf-8"))
-        assert on_disk == result
+        # Each source is written as a list of entries, and read back as what was returned.
+        assert isinstance(on_disk["agents"][0]["skills"]["source"], list)
+        assert all("type" in entry for entry in on_disk["agents"][0]["skills"]["source"])
+        assert combine_sources(on_disk) == result
         assert "entrypoint" in on_disk
         assert "provider" not in on_disk
         assert on_disk["entrypoint"] == "Assistant"
@@ -959,8 +963,13 @@ def _number(name: str) -> str:
 
 
 def _listed(config: dict[str, Any]) -> list[str] | None:
+    # As setup reads them back: its resources' paths, the built-ins' install folder as
+    # the folder of each skill in it, as the wizard edits them.
     skills = config["agents"][0].get("skills")
-    return None if skills is None else skills["source"]["paths"]
+    if skills is None:
+        return None
+    local = cfg.as_local_source(config, "skills", skills)
+    return list(local["source"]["paths"])
 
 
 class TestChoosingTheSkills:
@@ -1140,7 +1149,8 @@ class TestWhatTheConfigAlreadyHolds:
         assert result is not None
         paths = _listed(result)
         assert paths is not None
-        assert paths[-1] == str(mine)
+        # Kept, ahead of the built-ins: those are read last, through their own folder.
+        assert paths[0] == str(mine)
         assert len(paths) == 2
 
     def test_a_source_that_is_not_a_local_directory_is_left_alone(

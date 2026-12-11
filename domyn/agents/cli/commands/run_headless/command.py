@@ -73,6 +73,7 @@ from domyn.agents.planner_strategy.context_management.compaction import (
     DEFAULT_FALLBACK_PRUNE_TARGET,
     DEFAULT_TARGET_TOKENS,
 )
+from domyn.agents.resources.source_entries import listed_sources
 
 DEFAULT_INSTRUCTIONS = """\
 # Working on your own
@@ -488,7 +489,9 @@ def run_headless_command(
             workspace=workspace if workspace is not None else start,
             extra_roots=["/"] if workspace is None else [],
         )
-        (folder / CONFIG_FILENAME).write_text(yaml.safe_dump(built, sort_keys=False), "utf-8")
+        (folder / CONFIG_FILENAME).write_text(
+            yaml.safe_dump(listed_sources(built), sort_keys=False), "utf-8"
+        )
     # The folder plays ~/.domyn from here on: approvals, state.yaml, conversations.db and
     # the tools' working files are all its own.
     use_project(str(folder))

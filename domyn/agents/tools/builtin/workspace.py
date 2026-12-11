@@ -49,6 +49,18 @@ class Workspace:
     *asked for*, not what happens unasked. It does widen the structural
     boundary, so nothing belongs here that was not deliberately put here.
     """
+    read_only_folders: tuple[Path, ...] = ()
+    """Folders of read-only resources: nothing in them is written (:meth:`refuse_write`).
+
+    Access is per folder, never for the workspace as a whole: its root, the skill
+    folders and any other root can come from different resources, each read-only or
+    not. A folder decides for what it holds, the deepest one around a path deciding,
+    so a writable folder inside a read-only one is writable, and the reverse. These are
+    not roots: they widen nothing, and one outside every root is never reached."""
+    writable_folders: tuple[Path, ...] = ()
+    """Folders of resources that may be written, which decide like read-only ones. A
+    root no resource declares (a folder given with ``--skills``, a bundle's own
+    ``extra_roots``) has no access of its own and takes the access of what holds it."""
 
     covered_roots: tuple[Path, ...] = ()
     """Roots asked for that the workspace itself contains, so they are not in ``extra_roots``.
@@ -64,9 +76,19 @@ class Workspace:
         path: str | os.PathLike[str] | None = None,
         *,
         also: Iterable[str | os.PathLike[str]] = (),
+        read_only: Iterable[str | os.PathLike[str]] = (),
+        writable: Iterable[str | os.PathLike[str]] = (),
     ) -> Workspace:
+        """``read_only`` and ``writable`` are the folders resources declare, each with its
+        access (see `read_only_folders`); a folder both name is read-only."""
         root = Path(path or Path.cwd()).expanduser().resolve()
         asked = [Path(one).expanduser().resolve() for one in also]
+        locked = tuple(dict.fromkeys(Path(one).expanduser().resolve() for one in read_only))
+        open_ = tuple(
+            one
+            for one in dict.fromkeys(Path(one).expanduser().resolve() for one in writable)
+            if one not in locked
+        )
         candidates = dict.fromkeys(
             resolved for resolved in asked if resolved != root and root not in resolved.parents
         )
@@ -80,7 +102,13 @@ class Workspace:
             if not any(other in one.parents for other in candidates if other != one)
         )
         covered = tuple(dict.fromkeys(one for one in asked if one != root and root in one.parents))
-        return cls(root=root, extra_roots=extra, covered_roots=covered)
+        return cls(
+            root=root,
+            extra_roots=extra,
+            covered_roots=covered,
+            read_only_folders=locked,
+            writable_folders=open_,
+        )
 
     @property
     def roots(self) -> tuple[Path, ...]:
@@ -126,6 +154,35 @@ class Workspace:
         if must_exist and not resolved.exists():
             raise WorkspaceError(f"'{candidate}' does not exist.")
         return resolved
+
+    def is_read_only(self, resolved: Path) -> bool:
+        """Whether an already **resolved** path is in a read-only folder: the deepest
+        folder a resource declares around it decides, and with none it is writable."""
+        deciding = [
+            (len(folder.parts), folder in self.read_only_folders)
+            for folder in (*self.read_only_folders, *self.writable_folders)
+            if resolved == folder or folder in resolved.parents
+        ]
+        return max(deciding, default=(0, False))[1]
+
+    @property
+    def read_only(self) -> bool:
+        """Whether the root is in a read-only folder."""
+        return self.is_read_only(self.root)
+
+    def refuse_write(self, candidate: str | os.PathLike[str]) -> None:
+        """Raise when ``candidate`` is in a read-only folder, before anything is written.
+
+        A path outside the workspace is left to the tool, which refuses it as such."""
+        try:
+            resolved = self.resolve(candidate)
+        except WorkspaceError:
+            return
+        if self.is_read_only(resolved):
+            raise WorkspaceError(
+                f"'{candidate}' was not written: it is in a read-only folder. "
+                "Files there can be read, not changed."
+            )
 
     def display(self, path: Path) -> str:
         """Path as the user should see it: relative to the root when possible.

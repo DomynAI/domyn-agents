@@ -9,11 +9,20 @@ is a subclass, not a change here.
 from __future__ import annotations
 
 import asyncio
+import posixpath
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 from domyn.agents.core.links import is_link
 from domyn.agents.instructions.discovery import (
@@ -25,7 +34,14 @@ from domyn.agents.instructions.discovery import (
 )
 from domyn.agents.instructions.models import AgentInstructions, Instruction, InstructionKind
 from domyn.agents.logger import get_logger
+from domyn.agents.resources.base import Resource, ResourceError
 from domyn.agents.skills.layout import listed_path_is_linked
+from domyn.agents.skills.sources import (
+    ResourceRef,
+    bind_resources,
+    refuse_source_path,
+    resource_refs,
+)
 
 
 class InstructionsSource(BaseModel, ABC):
@@ -117,7 +133,10 @@ class LocalDirInstructionsSource(InstructionsSource):
     autodiscovery entries ``.domyn`` and ``.agents`` (`AUTODISCOVERY_DIRS`, as
     written): those are walked on every load, breadth first (`find_instruction_files`),
     so their souls come shallowest first and their ``AGENTS.md`` files from the most
-    general to the most specific.
+    general to the most specific. A source made by :meth:`walking` walks the folders
+    it was given instead, whatever their names: that is how a ``resource`` source
+    reads the entries that say ``walk: true``, where the name decides nothing, so a
+    copy of ``.domyn`` elsewhere is walked the same.
 
     A relative entry is resolved against the working directory on every load:
     that is how ``domyn setup`` lists ``./.domyn`` and ``./.agents``. Nothing walks
@@ -132,6 +151,35 @@ class LocalDirInstructionsSource(InstructionsSource):
 
     soul_filename: ClassVar[str] = SOUL_FILENAME
     agents_filenames: ClassVar[tuple[str, ...]] = AGENTS_FILENAMES
+
+    _walked: list[Path] | None = PrivateAttr(default=None)
+    """The entries walked, when made by `walking`; ``None`` walks the autodiscovery ones."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_walk(cls, value: Any) -> Any:
+        """Refused rather than ignored: a key that silently does nothing would leave its
+        subfolders unread with no word about why."""
+        if isinstance(value, Mapping) and "walk" in value:
+            raise ValueError(
+                "'walk' is for a resource entry ({type: resource, id: <resource>, "
+                "walk: true}); a local_dir source walks its .domyn and .agents entries"
+            )
+        return value
+
+    @classmethod
+    def walking(cls, paths: list[Path], walked: list[Path]) -> LocalDirInstructionsSource:
+        """A source over ``paths`` that walks exactly the entries in ``walked``,
+        whatever they are called, and no other."""
+        source = cls(paths=paths)
+        source._walked = list(walked)
+        return source
+
+    def walked_paths(self) -> list[Path]:
+        """The entries of ``paths`` read with their subfolders."""
+        if self._walked is not None:
+            return list(self._walked)
+        return [path for path in self.paths if path.expanduser() in AUTODISCOVERY_DIRS]
 
     async def load(self) -> AgentInstructions:
         # Off the event loop: the runner loads every agent's sources at once.
@@ -182,7 +230,7 @@ class LocalDirInstructionsSource(InstructionsSource):
         if not source.is_dir():
             get_logger().debug(f"instructions: nothing at {source}")
             return []
-        if source in AUTODISCOVERY_DIRS:
+        if source in {one.expanduser() for one in self.walked_paths()}:
             walked = find_instruction_files(source)
             # Every soul, so the first-soul rule in `_load_sync` records the others.
             souls = [*([walked.soul] if walked.soul else []), *walked.superseded]
@@ -203,3 +251,173 @@ class LocalDirInstructionsSource(InstructionsSource):
 
     def describe(self) -> str:
         return f"{self.type}({', '.join(str(path) for path in self.paths)})"
+
+
+class ResourceInstructionsSource(InstructionsSource):
+    """``SOUL.md`` and ``AGENTS.md`` read from declared resources, in order: under each
+    entry's ``path`` of every root of its resource, the roots themselves when it names
+    none.
+
+    Bound when the configuration loads (:meth:`bind`), like the skills source of the
+    same type. A resource on this machine is read exactly as a ``local_dir`` source
+    reads its paths (a root that is a file is taken as given, a folder read flat
+    unless its entry says ``walk: true``); any other through its file-store view.
+    Across resources the rule is the one within a ``local_dir`` source: the first
+    soul is the soul, every ``AGENTS.md`` is read.
+    """
+
+    type: str = "resource"
+    resource: list[ResourceRef] = Field(
+        description="Resource ids, or {id, path, walk} entries, in order (earlier wins)"
+    )
+
+    _bound: list[Resource] = PrivateAttr(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_source_path(cls, value: Any) -> Any:
+        return refuse_source_path(value)
+
+    @field_validator("resource", mode="before")
+    @classmethod
+    def _refs(cls, value: Any) -> list[ResourceRef]:
+        return resource_refs(value)
+
+    @property
+    def ids(self) -> list[str]:
+        return [ref.id for ref in self.resource]
+
+    def bind(self, declared: Mapping[str, Resource]) -> ResourceInstructionsSource:
+        self._bound = bind_resources(self.ids, declared, "the standing instructions source")
+        return self
+
+    @property
+    def bound(self) -> list[Resource]:
+        return list(self._bound)
+
+    def _reads(self) -> list[tuple[Resource, str, bool]]:
+        return [
+            (one, ref.path, ref.walk) for one, ref in zip(self._bound, self.resource, strict=True)
+        ]
+
+    def local_paths(self) -> list[Path] | None:
+        """The paths read, when every bound resource is on this machine."""
+        paths: list[Path] = []
+        for one, subpath, _ in self._reads():
+            roots = one.local_roots()
+            if roots is None:
+                return None
+            paths.extend(root / subpath for root in roots)
+        return paths
+
+    def walked_paths(self) -> list[Path]:
+        """Those of `local_paths` read with their subfolders."""
+        return [
+            root / subpath
+            for one, subpath, walk in self._reads()
+            if walk
+            for root in one.local_roots() or ()
+        ]
+
+    async def load(self) -> AgentInstructions:
+        if not self._bound:
+            raise ResourceError(
+                f"The instructions source names resource {', '.join(self.ids)} but was "
+                "never bound to it: load the configuration through ConfigurationV1, or call "
+                "bind()."
+            )
+        local = self.local_paths()
+        if local is not None:
+            # One source over every path, so the first-soul rule and the de-duplication
+            # of a file reached twice are the local source's own.
+            return await LocalDirInstructionsSource.walking(local, self.walked_paths()).load()
+        parts: list[Instruction] = []
+        superseded: list[str] = []
+        soul: str | None = None
+        for one, subpath, walk in self._reads():
+            roots = one.local_roots()
+            if roots is not None:
+                under = [root / subpath for root in roots]
+                loaded = await LocalDirInstructionsSource.walking(
+                    under, under if walk else []
+                ).load()
+                found = list(loaded.parts)
+                superseded.extend(loaded.superseded)
+            else:
+                found = await self._load_remote(one, subpath, walk)
+            for instruction in found:
+                if instruction.instruction_kind is InstructionKind.SOUL:
+                    if soul is not None:
+                        superseded.append(instruction.path or instruction.name)
+                        continue
+                    soul = instruction.path or instruction.name
+                parts.append(instruction)
+        return AgentInstructions.from_parts(parts, superseded=tuple(superseded))
+
+    async def _load_remote(self, resource: Resource, subpath: str, walk: bool) -> list[Instruction]:
+        top = "" if subpath == "." else subpath
+        folders = await _remote_folders(resource, top) if walk else [top]
+        found: list[Instruction] = []
+        for folder in folders:
+            found.extend(await self._read_remote_folder(resource, folder))
+        return found
+
+    async def _read_remote_folder(self, resource: Resource, folder: str) -> list[Instruction]:
+        found: list[Instruction] = []
+        names = [
+            (LocalDirInstructionsSource.soul_filename, InstructionKind.SOUL),
+            *((name, InstructionKind.AGENT) for name in AGENTS_FILENAMES),
+        ]
+        has_agents = False
+        for name, kind in names:
+            if kind is InstructionKind.AGENT and has_agents:
+                break
+            path = posixpath.join(folder, name) if folder else name
+            try:
+                text = (await resource.read_text(path)).strip()
+            except FileNotFoundError:
+                continue
+            except Exception as exc:  # a remote store fails in its own words
+                get_logger().warning(
+                    f"instructions: could not read {path} in resource {resource.id!r}: "
+                    f"{type(exc).__name__}"
+                )
+                get_logger().debug(f"instructions read detail: {exc}")
+                continue
+            if not text:
+                continue
+            has_agents = has_agents or kind is InstructionKind.AGENT
+            found.append(
+                Instruction(text=text, instruction_kind=kind, path=f"{resource.id}:{path}")
+            )
+        return found
+
+    def describe(self) -> str:
+        shown = []
+        for ref in self.resource:
+            name = ref.id if ref.path == "." else f"{ref.id}/{ref.path}"
+            shown.append(f"{name}, walked" if ref.walk else name)
+        return f"{self.type}({', '.join(shown)})"
+
+
+# A walk of a resource that is not on this machine lists one folder per request, so
+# it is bounded like the skills walk.
+REMOTE_INSTRUCTION_DEPTH = 4
+
+
+async def _remote_folders(resource: Resource, top: str) -> list[str]:
+    """``top`` and the folders below it, breadth first and sorted by name within a
+    level, hidden ones skipped."""
+    found = [top]
+    level = [top]
+    for _ in range(REMOTE_INSTRUCTION_DEPTH):
+        below: list[str] = []
+        for folder in level:
+            for entry in await resource.list(folder):
+                name = posixpath.basename(entry.path)
+                if not entry.is_dir or name.startswith("."):
+                    continue
+                below.append(entry.path)
+        level = sorted(below)
+        found.extend(level)
+    return found

@@ -22,6 +22,7 @@ from domyn.agents.cli.commands.run.command import _missing_skills_warning, _star
 from domyn.agents.interfaces.cli import Theme, setup
 from domyn.agents.interfaces.cli import config as cfg
 from domyn.agents.interfaces.cli import select as select_mod
+from domyn.agents.resources.source_entries import combine_sources
 from domyn.agents.skills import InMemorySkillSource, LocalDirSkillSource, SkillsRuntime
 
 AUTO = [".domyn/skills", ".agents/skills"]
@@ -90,8 +91,13 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _paths(config: dict[str, Any]) -> list[str]:
+    # As setup reads them back: its resources' paths, the built-ins' install folder as
+    # the folder of each skill in it, as the wizard edits them.
     skills = config["agents"][0].get("skills")
-    return [] if skills is None else skills["source"]["paths"]
+    if skills is None:
+        return []
+    local = cfg.as_local_source(config, "skills", skills)
+    return list(local["source"]["paths"])
 
 
 def _run(
@@ -281,7 +287,12 @@ class TestWhatTheConfigHolds:
         _run(console, theme, _answers(""), target=Path("config.yaml"))
 
         on_disk = yaml.safe_load(Path("config.yaml").read_text(encoding="utf-8"))
-        assert on_disk["agents"][0]["skills"]["source"]["paths"] == AUTO
+        assert on_disk["agents"][0]["skills"]["source"][0] == {
+            "type": "resource",
+            "id": "autodiscovery",
+            "path": "skills",
+        }
+        assert _paths(combine_sources(on_disk)) == AUTO
 
 
 class TestWhatItLoads:

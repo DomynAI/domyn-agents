@@ -247,7 +247,9 @@ def _put(path: Path, body: str) -> Path:
 
 class TestTheAutodiscoveryWalk:
     """``.domyn`` and ``.agents``, as written, are walked on every load; every other
-    directory contributes only the files directly in it."""
+    directory contributes only the files directly in it. A source made by ``walking``
+    (how a resource source reads its ``walk: true`` entries) walks what it is given
+    instead, whatever it is called, and nothing else."""
 
     @pytest.fixture
     def project(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -269,6 +271,27 @@ class TestTheAutodiscoveryWalk:
         _put(project / ".domyn" / "sub" / "AGENTS.md", "project")
 
         assert (await _load(Path("./.domyn/"))).names == ("AGENTS.md",)
+
+    @pytest.mark.asyncio
+    async def test_walking_walks_what_it_is_given_whatever_its_name(self, project: Path) -> None:
+        _put(project / "copy" / "sub" / "AGENTS.md", "copied")
+
+        source = LocalDirInstructionsSource.walking([Path("copy")], [Path("copy")])
+
+        assert [one.text for one in (await source.load()).agent] == ["copied"]
+
+    @pytest.mark.asyncio
+    async def test_walking_does_not_walk_by_name(self, project: Path) -> None:
+        """A resource entry without ``walk: true`` reads ``.domyn`` flat."""
+        _put(project / ".domyn" / "sub" / "AGENTS.md", "project")
+
+        source = LocalDirInstructionsSource.walking([Path(".domyn")], [])
+
+        assert not (await source.load()).parts
+
+    def test_walk_is_refused_on_a_local_dir_source(self) -> None:
+        with pytest.raises(ValueError, match="resource entry"):
+            LocalDirInstructionsSource.model_validate({"paths": ["a"], "walk": ["a"]})
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -557,6 +580,10 @@ llm_providers:
 planner_strategies:
   - name: tools
     type: tool_use
+resources:
+  - id: expert_notes
+    type: local_dir
+    paths: ["{expert_dir.as_posix()}"]
 agents:
   - name: SqlExpert
     description: sql specialist
@@ -565,8 +592,8 @@ agents:
     planner_strategy: tools
     standing_instructions:
       source:
-        type: local_dir
-        paths: ["{expert_dir.as_posix()}"]
+        type: resource
+        resource: expert_notes
       max_bytes: 1000
   - name: Orchestrator
     description: coordinator
@@ -594,6 +621,7 @@ agents:
     @pytest.mark.parametrize("value", ["local_dir", None, ["local_dir"], 42])
     def test_a_value_that_is_not_a_mapping_raises(self, value: object) -> None:
         """Stored as is, it would load, fail on every turn and be degraded by the
-        runner to no instructions with a warning — silently, in effect."""
-        with pytest.raises(ValueError, match="valid dictionary or instance of"):
+        runner to no instructions with a warning — silently, in effect. A list is a
+        list of entries, each of them a mapping."""
+        with pytest.raises(ValueError, match=r"valid dictionary or instance of|each entry of"):
             InstructionRuntime.model_validate({"source": value})

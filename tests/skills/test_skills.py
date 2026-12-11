@@ -1147,10 +1147,11 @@ class TestAgentDeclaredSkills:
     @pytest.mark.parametrize("value", ["local_dir", None, ["local_dir"], 42])
     def test_a_value_that_is_not_a_mapping_raises(self, field: str, value: Any) -> None:
         """Not stored as is, to fail on first use: ``source: local_dir`` (no
-        nested ``type:``) is a mistake to report at load time."""
+        nested ``type:``) is a mistake to report at load time. A source written as a
+        list is a list of entries, each of them a mapping."""
         config: dict[str, Any] = {"source": {"type": "memory"}, field: value}
 
-        with pytest.raises(ValueError, match="valid dictionary or instance of"):
+        with pytest.raises(ValueError, match=r"valid dictionary or instance of|each entry of"):
             self._agent(config)
 
     def test_attach_is_idempotent(self, skills_dir: Path) -> None:
@@ -1241,6 +1242,10 @@ llm_providers:
 planner_strategies:
   - name: tools
     type: tool_use
+resources:
+  - id: expert_skills
+    type: local_dir
+    paths: ["{skills_dir.as_posix()}"]
 agents:
   - name: SqlExpert
     description: sql specialist
@@ -1249,8 +1254,8 @@ agents:
     planner_strategy: tools
     skills:
       source:
-        type: local_dir
-        paths: ["{skills_dir.as_posix()}"]
+        type: resource
+        resource: expert_skills
   - name: Orchestrator
     description: coordinator
     instruction: delegate

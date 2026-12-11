@@ -508,7 +508,8 @@ class TestAConfigFile:
         # A relative path is the task's folder, and anything else is still in reach.
         assert tools.workspace.resolve("extract.js") == app_dir.resolve() / "extract.js"
         assert tools.workspace.contains(Path("/tmp").resolve())
-        standing = written["agents"][0]["standing_instructions"]["source"]["agent"]
+        (entry,) = written["agents"][0]["standing_instructions"]["source"]
+        standing = entry["agent"]
         assert standing.startswith(DEFAULT_INSTRUCTIONS)
         assert f"You start in `{app_dir}`" in standing
 
@@ -522,7 +523,8 @@ class TestAConfigFile:
         written = yaml.safe_load((tmp_path / "s" / "config.yaml").read_text())
         assert written["tool_bundles"][0]["workspace"] == "/srv"
         assert written["tool_bundles"][0]["extra_roots"] == []
-        standing = written["agents"][0]["standing_instructions"]["source"]["agent"]
+        (entry,) = written["agents"][0]["standing_instructions"]["source"]
+        standing = entry["agent"]
         assert standing == DEFAULT_INSTRUCTIONS
 
     def test_without_it_the_endpoint_and_model_are_needed(
