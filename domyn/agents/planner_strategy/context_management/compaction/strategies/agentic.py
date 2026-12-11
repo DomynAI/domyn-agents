@@ -11,9 +11,6 @@ from domyn.agents.planner_strategy.context_management.compaction.plan import (
     CompactionPlan,
 )
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
-from domyn.agents.planner_strategy.context_management.compaction.pruning import (
-    ToolResultPruner,
-)
 from domyn.agents.planner_strategy.context_management.compaction.strategies.base import (
     CompactionStrategy,
 )
@@ -71,7 +68,7 @@ class AgenticCompaction(CompactionStrategy):
     once a request would not fit the window. The summary is written by ``summarizer``, as the automatic path
     writes it, the reasoning included: the model chooses the stretch but does not
     see the reasoning of the messages in it. The summaries it makes are recorded like
-    any other and put back by ``Compactor.replay`` whatever the strategy, so changing
+    any other and put back by ``Ledger.replay`` whatever the strategy, so changing
     the strategy later keeps them.
     """
 
@@ -111,12 +108,6 @@ class AgenticCompaction(CompactionStrategy):
         if isinstance(self.fallback, AgenticCompaction):
             raise ValueError("the fallback of `agentic` cannot be `agentic`")
         return self
-
-    @property
-    def pruner(self) -> ToolResultPruner | None:
-        """The fallback's, so ``replay`` writes the placeholders it writes."""
-        pruner = getattr(self.fallback, "pruner", None)
-        return pruner if isinstance(pruner, ToolResultPruner) else None
 
     async def compact(
         self,

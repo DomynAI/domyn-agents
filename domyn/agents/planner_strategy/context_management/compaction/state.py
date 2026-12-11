@@ -2,7 +2,6 @@
 dropped or summarized, per agent, and the keys it is kept under."""
 
 import uuid
-from collections.abc import Iterable
 from enum import StrEnum
 from typing import Any
 
@@ -10,7 +9,6 @@ from pydantic import BaseModel, Field, model_validator
 
 from domyn.agents.core import METADATA_TOOL_BATCH, ExecutionEventType
 from domyn.agents.llm.base import LLMMessage
-from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_management.compaction.messages import (
     SUMMARY_SOURCE_PREFIX,
     is_summary_source,
@@ -142,7 +140,7 @@ class CompactionRecord(BaseModel):
     Several summaries, each standing for a stretch of its own: the model can choose
     stretches apart from one another (`compact_context`). Never two next to each
     other, and never one inside another: a summary made over or beside an earlier
-    one absorbs it (``record_summary``).
+    one absorbs it (``Ledger.add_summary``).
     """
 
     pruned_event_ids: list[str] = Field(default_factory=list)
@@ -209,97 +207,15 @@ class CompactionRecord(BaseModel):
         return self.summary_by_id(str(source).removeprefix(SUMMARY_SOURCE_PREFIX))
 
 
-def read_record(state: dict[str, Any] | None, agent_name: str) -> CompactionRecord:
-    """Never raises and never returns `None`: an absent record is an empty one."""
-    if not state:
-        return CompactionRecord()
-    raw = _lookup(state.get(_RECORDS_KEY), agent_name)
-    if not raw:
-        return CompactionRecord()
-    try:
-        return CompactionRecord.model_validate(raw)
-    except Exception:
-        # A malformed record must not end the session. Losing it costs a
-        # re-prune; raising here would make the conversation unusable.
-        get_logger().warning(f"discarding an unreadable compaction record for {agent_name}")
-        return CompactionRecord()
+def read_stored_record(state: dict[str, Any], key: str) -> Any:
+    """The record kept for ``key`` (``_RECORDS_KEY``), as stored: for a copy that has
+    none yet, its agent's (``_lookup``). Its rules are ``Ledger``'s."""
+    return _lookup(state.get(_RECORDS_KEY), key)
 
 
-def record_summary(
-    state: dict[str, Any] | None,
-    agent_name: str,
-    summary: str,
-    event_ids: Iterable[str],
-    reasoning: str | None = None,
-    origin: SummaryOrigin = SummaryOrigin.AUTO,
-    summary_id: str | None = None,
-) -> CompactionRecord:
-    """Store a summary, the summary of the reasoning, and what they stand for.
-
-    ``event_ids`` are the source ids of the messages the summary replaces. An earlier
-    summary among them (``SUMMARY_SOURCE_PREFIX``) is absorbed: the new one was written
-    from a stretch that contained it, so keeping both would state the same history
-    twice, and the new one stands for its events too. So is any summary whose events
-    the new one covers. Summaries elsewhere in the conversation are kept.
-    """
-    record = read_record(state, agent_name)
-    if state is None:
-        return record
-    named = {e.removeprefix(SUMMARY_SOURCE_PREFIX) for e in event_ids if is_summary_source(e)}
-    plain = [e for e in event_ids if e and not is_summary_source(e)]
-    absorbed = [
-        span for span in record.summaries if span.id in named or set(span.event_ids) & set(plain)
-    ]
-    covered = list(dict.fromkeys([*(e for span in absorbed for e in span.event_ids), *plain]))
-    if not covered:
-        return record
-    gone = {span.id for span in absorbed}
-    record.summaries = [span for span in record.summaries if span.id not in gone]
-    span = SummarySpan(text=summary, reasoning=reasoning, event_ids=covered, origin=origin)
-    if summary_id:
-        span.id = summary_id
-    record.summaries.append(span)
-    return _save(state, agent_name, record)
-
-
-def add_to_record(
-    state: dict[str, Any] | None, agent_name: str, event_ids: Iterable[str]
-) -> CompactionRecord:
-    """Add ids to an agent's record and persist it. Returns the new record."""
-    record = read_record(state, agent_name)
-    if state is None:
-        return record
-    known = set(record.pruned_event_ids)
-    fresh = [event_id for event_id in event_ids if event_id and event_id not in known]
-    if not fresh:
-        return record
-    record.pruned_event_ids.extend(fresh)
-    return _save(state, agent_name, record)
-
-
-def record_exclusion(
-    state: dict[str, Any] | None, agent_name: str, excluded: dict[str, int]
-) -> CompactionRecord:
-    """Add messages to those excluded from an agent's requests and persist the record."""
-    record = read_record(state, agent_name)
-    if state is None:
-        return record
-    fresh = {
-        event_id: tokens
-        for event_id, tokens in excluded.items()
-        if event_id and event_id not in record.excluded
-    }
-    if not fresh:
-        return record
-    record.excluded.update(fresh)
-    return _save(state, agent_name, record)
-
-
-def _save(state: dict[str, Any], agent_name: str, record: CompactionRecord) -> CompactionRecord:
-    """Store a changed record, its ``generation`` bumped."""
-    record.generation += 1
-    state.setdefault(_RECORDS_KEY, {})[agent_name] = record.model_dump()
-    return record
+def save_record(state: dict[str, Any], key: str, record: dict[str, Any]) -> None:
+    """Keep ``record`` as ``key``'s."""
+    state.setdefault(_RECORDS_KEY, {})[key] = record
 
 
 def read_anchor(state: dict[str, Any], key: str) -> Any:

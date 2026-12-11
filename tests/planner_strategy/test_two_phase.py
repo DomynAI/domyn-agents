@@ -17,10 +17,10 @@ from domyn.agents.planner_strategy.context_management.compaction.compactor impor
 from domyn.agents.planner_strategy.context_management.compaction.estimation import (
     HeuristicEstimator,
 )
+from domyn.agents.planner_strategy.context_management.compaction.ledger import Ledger
 from domyn.agents.planner_strategy.context_management.compaction.messages import SUMMARY_MARKER
 from domyn.agents.planner_strategy.context_management.compaction.plan import Budget
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
-from domyn.agents.planner_strategy.context_management.compaction.state import read_record
 from domyn.agents.planner_strategy.context_management.compaction.strategies.summarizer import (
     ConversationSummarizer,
 )
@@ -155,7 +155,7 @@ class TestPhaseTwoStaysOutOfTheWay:
         messages = _tool_heavy()
         plan = compactor.assess(messages, _agent(_Provider()))
         await compactor.run(messages, plan, state, AGENT)
-        assert read_record(state, AGENT).summary is None
+        assert Ledger().record(state, AGENT).summary is None
 
 
 class TestPhaseTwoWhenItIsNeeded:
@@ -337,7 +337,7 @@ class TestThePruneTarget:
         _, done = await compactor.run(messages, plan, state, AGENT)
 
         assert len(provider.seen) == 1, "pruning fit the threshold, not the target"
-        assert read_record(state, AGENT).summary == SUMMARY
+        assert Ledger().record(state, AGENT).summary == SUMMARY
         assert done.metadata["sufficient"] is True
         assert "summarized" in str(done.content[0].text)
 
@@ -466,7 +466,7 @@ class TestWhenTheSummaryCannotBeHad:
         messages = _prose_heavy()
         plan = compactor.assess(messages, _agent(_Provider(fail=True)))
         await compactor.run(messages, plan, state, AGENT)
-        assert read_record(state, AGENT).summary is None
+        assert Ledger().record(state, AGENT).summary is None
 
     @pytest.mark.asyncio
     async def test_an_empty_summary_counts_as_a_failure(self) -> None:
@@ -554,13 +554,13 @@ class TestTheSummarySurvives:
 
         plan = compactor.assess(_prose_heavy(30), _agent(provider))
         await compactor.run(_prose_heavy(30), plan, state, AGENT)
-        first = read_record(state, AGENT)
+        first = Ledger().record(state, AGENT)
 
         provider.answer = "A second, later summary."
         longer = _prose_heavy(60)
         plan = compactor.assess(compactor.replay(longer, state, AGENT), _agent(provider))
         await compactor.run(compactor.replay(longer, state, AGENT), plan, state, AGENT)
-        second = read_record(state, AGENT)
+        second = Ledger().record(state, AGENT)
 
         assert second.summary == "A second, later summary."
         assert len(second.summarized_event_ids) > len(first.summarized_event_ids), (
@@ -947,7 +947,7 @@ class TestASummaryThatSavesNothing:
         assert len(provider.seen) == 1, "the fixture must reach the summary"
         assert out == messages
         assert done.metadata["changed"] is False
-        assert read_record(state, AGENT).summary is None
+        assert Ledger().record(state, AGENT).summary is None
 
         # Every later request still over the threshold, a tool call later in the
         # same turn say, would pay for the same summary again.
@@ -979,7 +979,7 @@ class TestASummaryOfTheFirstMessage:
         state: dict[str, Any] = {}
         plan = compactor.assess(history, _agent(provider))
         await compactor.run(history, plan, state, AGENT)
-        assert read_record(state, AGENT).summary, "the fixture must summarize the paste"
+        assert Ledger().record(state, AGENT).summary, "the fixture must summarize the paste"
 
         history.append(LLMMessage(role="assistant", content="ok", source_event_id="a1"))
         for index in range(2, 12):
@@ -1012,7 +1012,7 @@ class TestASummaryOfTheFirstMessage:
         state: dict[str, Any] = {}
         plan = compactor.assess(history, _agent(provider))
         await compactor.run(history, plan, state, AGENT)
-        assert read_record(state, AGENT).summary, "the fixture must summarize the paste"
+        assert Ledger().record(state, AGENT).summary, "the fixture must summarize the paste"
 
         history.append(LLMMessage(role="assistant", content="ok", source_event_id="a1"))
         for index in range(2, 6):
