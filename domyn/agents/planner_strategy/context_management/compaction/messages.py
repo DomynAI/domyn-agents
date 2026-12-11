@@ -8,7 +8,7 @@ SUMMARY_SOURCE_PREFIX = "summary:"
 
 A summary has no event of its own, but a later compaction has to be able to name it:
 a span that includes it absorbs it, and the summary's id is how the record finds the
-events it stands for (``record_summary``)."""
+events it stands for (``Ledger.add_summary``)."""
 
 
 SUMMARY_MARKER = (

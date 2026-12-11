@@ -39,6 +39,7 @@ from domyn.agents.planner_strategy.context_management.compaction.config import (
     CompactionConfig,
     build_compactor,
 )
+from domyn.agents.planner_strategy.context_management.compaction.ledger import Ledger
 from domyn.agents.planner_strategy.context_management.compaction.messages import SUMMARY_MARKER
 from domyn.agents.planner_strategy.context_management.compaction.plan import (
     Budget,
@@ -46,10 +47,6 @@ from domyn.agents.planner_strategy.context_management.compaction.plan import (
 )
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
 from domyn.agents.planner_strategy.context_management.compaction.pruning import ToolResultPruner
-from domyn.agents.planner_strategy.context_management.compaction.state import (
-    add_to_record,
-    read_record,
-)
 from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     DEFAULT_FALLBACK_PRUNE_TARGET,
     DEFAULT_TARGET_TOKENS,
@@ -898,7 +895,7 @@ class TestMeasuringFromTheProvidersCount:
         it went: a compaction carries it over, any other change leaves no base."""
         compactor, state, following, _ = self._setup(ratio=2.4)
         agent = _Agent(1_000_000)
-        add_to_record(state, "Assistant", ["evt_0"])
+        Ledger().add_pruned(state, "Assistant", ["evt_0"])
 
         retired = compactor.assess(following, agent, state=state).current_tokens
         assert retired == compactor.assess(following, agent).current_tokens
@@ -1508,7 +1505,7 @@ class TestAMessageNoWindowHolds:
         )
 
         assert event is not None and event.event_type == ExecutionEventType.CONTEXT_COMPACTED
-        assert list(read_record(state, "A").excluded) == ["report"]
+        assert list(Ledger().record(state, "A").excluded) == ["report"]
 
     def test_a_report_most_of_a_rejected_request_is_left_out_and_the_turn_goes_on(
         self,
@@ -1521,7 +1518,7 @@ class TestAMessageNoWindowHolds:
         )
 
         assert event.event_type == ExecutionEventType.CONTEXT_COMPACTED
-        assert list(read_record(state, "A").excluded) == ["report"]
+        assert list(Ledger().record(state, "A").excluded) == ["report"]
 
     def test_a_report_left_out_is_not_left_out_again(self) -> None:
         """Its note over half the request: picked again, nothing changed and the planner

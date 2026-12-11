@@ -6,6 +6,7 @@ from pydantic import Field
 
 from domyn.agents.llm.base import LLMMessage, sends_reasoning_back
 from domyn.agents.logger import get_logger
+from domyn.agents.planner_strategy.context_management.compaction.ledger import Ledger
 from domyn.agents.planner_strategy.context_management.compaction.messages import (
     clean_boundary,
     exclusive_event_ids,
@@ -22,7 +23,6 @@ from domyn.agents.planner_strategy.context_management.compaction.pruning import 
 from domyn.agents.planner_strategy.context_management.compaction.state import (
     SummarySpan,
     declined_summaries,
-    read_record,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.base import (
     CompactionStrategy,
@@ -166,7 +166,7 @@ class TwoPhaseCompaction(CompactionStrategy):
         # already say what the dropped output was, and paying for the full text
         # here would defeat the phase that just removed it.
         key = kwargs.get("record_key") or ""
-        record = read_record(state, key)
+        record = Ledger().record(state, key)
         pruned_middle = with_detached_reasoning(after_pruning, begin, end, record)
         event_ids = exclusive_event_ids(
             messages[begin:end], keep=[*messages[:begin], *messages[end:]]
