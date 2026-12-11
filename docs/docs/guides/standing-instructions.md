@@ -71,11 +71,10 @@ agents:
     ...
     standing_instructions:
       source:
-        type: resource
-        resource: notes
+        - {type: resource, id: notes}
 ```
 
-A folder is read flat: its `SOUL.md` and `AGENTS.md`. To read its subfolders too, as `domyn setup` does for a project's `.domyn` and `.agents`, the entry says so: `resource: [{id: notes, walk: true}]`. A `local_dir` source, which lists the paths itself, is for agents built in Python; a configuration file refuses it.
+A folder is read flat: its `SOUL.md` and `AGENTS.md`. To read its subfolders too, as `domyn setup` does for a project's `.domyn` and `.agents`, the entry says so: `{type: resource, id: notes, walk: true}`. A `local_dir` source, which lists the paths itself, is for agents built in Python; a configuration file refuses it.
 
 ```python
 from domyn.agents.instructions import InstructionRuntime, LocalDirInstructionsSource

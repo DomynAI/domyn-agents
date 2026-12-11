@@ -54,19 +54,20 @@ agents:
   stream: true
   skills:
     source:
-      type: resource
-      resource:
-      - id: autodiscovery
-        path: skills
-      - skills
-      - builtin_skills
+    - type: resource
+      id: autodiscovery
+      path: skills
+    - type: resource
+      id: skills
+    - type: resource
+      id: builtin_skills
   standing_instructions:
     source:
-      type: resource
-      resource:
-      - instructions
-      - id: autodiscovery
-        walk: true
+    - type: resource
+      id: instructions
+    - type: resource
+      id: autodiscovery
+      walk: true
   tool_bundles:
   - use: cli_tools
     workspace: workspace

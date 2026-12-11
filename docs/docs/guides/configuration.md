@@ -301,9 +301,9 @@ agents:
   - name: Coder
     ...
     skills:
-      source: {type: resource, resource: [{id: project, path: skills}]}   # ./skills, .domyn/skills
+      source: [{type: resource, id: project, path: skills}]  # ./skills, .domyn/skills
     standing_instructions:
-      source: {type: resource, resource: project}            # ./SOUL.md, .domyn/AGENTS.md…
+      source: [{type: resource, id: project}]                # ./SOUL.md, .domyn/AGENTS.md…
 ```
 
 The same folders read in two ways, the way `domyn setup` writes a project's `.domyn` and `.agents`:
@@ -319,13 +319,13 @@ agents:
     ...
     skills:
       source:
-        type: resource
-        resource: [{id: autodiscovery, path: skills}]        # .domyn/skills, .agents/skills
+        - {type: resource, id: autodiscovery, path: skills}  # .domyn/skills, .agents/skills
     standing_instructions:
       source:
-        type: resource
-        resource: [{id: autodiscovery, walk: true}]          # every AGENTS.md below them
+        - {type: resource, id: autodiscovery, walk: true}    # every AGENTS.md below them
 ```
+
+A `source` is a list of entries, read in order, each naming its type; the entries of one list are of one type. The form written before, one mapping with the list under its type's key (`{type: resource, resource: [{id: autodiscovery, path: skills}]}`, `{type: local_dir, paths: [...], walk: [...]}`), still loads; `domyn setup` and `domyn export` write the list.
 
 A `local_dir` source, listing folders itself, still loads from a file, but `domyn setup` writes resources instead, and a resource is what other tools can name by id.
 
@@ -341,7 +341,7 @@ resources:
     read_only: true
 ```
 
-The scheme picks the backend and credentials come from the environment (for `s3://`, the usual AWS variables). Install `domyn[remote]` plus the extra for the provider: `domyn[s3]`, `domyn[gcs]` (`gs://`) or `domyn[azure]` (`az://`). A missing backend stops the load and names the extra. Skills and instructions can read a remote resource (`source: {type: resource, resource: team_bucket}`); the `files`, `shell` and `browser` bundles cannot work in one, since they run on this machine's folders.
+The scheme picks the backend and credentials come from the environment (for `s3://`, the usual AWS variables). Install `domyn[remote]` plus the extra for the provider: `domyn[s3]`, `domyn[gcs]` (`gs://`) or `domyn[azure]` (`az://`). A missing backend stops the load and names the extra. Skills and instructions can read a remote resource (`source: [{type: resource, id: team_bucket}]`); the `files`, `shell` and `browser` bundles cannot work in one, since they run on this machine's folders.
 
 An agent that runs in another process is declared with `type: delegate` and a `transport`. See [Remote agents](remote-agents.md).
 

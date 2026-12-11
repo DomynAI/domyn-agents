@@ -15,6 +15,7 @@ from domyn.agents.interfaces.cli import Theme, setup
 from domyn.agents.interfaces.cli import config as cfg
 from domyn.agents.interfaces.cli import prompt as prompt_mod
 from domyn.agents.interfaces.cli import select as select_mod
+from domyn.agents.resources.source_entries import combine_sources
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +61,10 @@ class TestAFreshWizardRun:
         assert result is not None
         assert target.is_file()
         on_disk = yaml.safe_load(target.read_text(encoding="utf-8"))
-        assert on_disk == result
+        # Each source is written as a list of entries, and read back as what was returned.
+        assert isinstance(on_disk["agents"][0]["skills"]["source"], list)
+        assert all("type" in entry for entry in on_disk["agents"][0]["skills"]["source"])
+        assert combine_sources(on_disk) == result
         assert "entrypoint" in on_disk
         assert "provider" not in on_disk
         assert on_disk["entrypoint"] == "Assistant"

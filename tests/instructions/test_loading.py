@@ -611,6 +611,7 @@ agents:
     @pytest.mark.parametrize("value", ["local_dir", None, ["local_dir"], 42])
     def test_a_value_that_is_not_a_mapping_raises(self, value: object) -> None:
         """Stored as is, it would load, fail on every turn and be degraded by the
-        runner to no instructions with a warning — silently, in effect."""
-        with pytest.raises(ValueError, match="valid dictionary or instance of"):
+        runner to no instructions with a warning — silently, in effect. A list is a
+        list of entries, each of them a mapping."""
+        with pytest.raises(ValueError, match=r"valid dictionary or instance of|each entry of"):
             InstructionRuntime.model_validate({"source": value})

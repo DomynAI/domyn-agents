@@ -55,6 +55,7 @@ from domyn.agents.loader import interpolate_env_vars
 from domyn.agents.logger import get_logger
 from domyn.agents.memory.managers.base import MemoryExecutionMode
 from domyn.agents.planner_strategy.context_management.compaction import CompactionConfig
+from domyn.agents.resources.source_entries import combine_sources, combined_source
 from domyn.agents.skills import LocalDirSkillSource
 from domyn.agents.skills.catalog import BUILTIN_SKILLS_ROOT
 from domyn.agents.skills.layout import listed_path_is_linked, walk_skill_tree
@@ -547,6 +548,18 @@ def declared_resources(raw: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
+def runtime_source(runtime: Any) -> dict[str, Any] | None:
+    """The ``source`` of a skills or standing instructions mapping, as the one mapping
+    the source classes take, whichever form it is written in; ``None`` when there is
+    none, or it is a list this cannot combine (the loader refuses it)."""
+    source = runtime.get("source") if isinstance(runtime, dict) else None
+    try:
+        combined = combined_source(source)
+    except ValueError:
+        return None
+    return combined if isinstance(combined, dict) else None
+
+
 def _source_entries(source: dict[str, Any]) -> list[Any]:
     entries = source.get("resource")
     entries = [entries] if isinstance(entries, str | dict) else entries
@@ -593,8 +606,8 @@ def source_path_lists(raw: dict[str, Any], runtime: Any) -> list[dict[str, Any]]
     names with no subpath (and, in setup's own form, a ``local_dir`` source itself).
     The lists can be edited in place; a resource read through a subpath, or not a
     local folder, is not among them."""
-    source = runtime.get("source") if isinstance(runtime, dict) else None
-    if not isinstance(source, dict):
+    source = runtime_source(runtime)
+    if source is None:
         return []
     if source.get("type") == "local_dir":
         return [source]
@@ -650,8 +663,8 @@ def source_paths(raw: dict[str, Any], runtime: Any) -> list[Any] | None:
     ``<root>/<subpath>`` for every root of the ``local_dir`` resources a ``type:
     resource`` source names (a ``local_dir`` source's own, in setup's internal form).
     ``None`` for any other source."""
-    source = runtime.get("source") if isinstance(runtime, dict) else None
-    if not isinstance(source, dict):
+    source = runtime_source(runtime)
+    if source is None:
         return None
     if source.get("type") == "local_dir":
         return list(source.get("paths") or [])
@@ -1947,6 +1960,8 @@ def current_settings_from(
     """
     if not raw:
         return ProviderConfig(), AgentConfig(), CompactionConfig()
+    # Either form of a skills or instructions source: the wizard edits the mapping.
+    raw = combine_sources(copy.deepcopy(raw))
 
     agent_dict, provider_dict = _entrypoint_agent_and_provider(raw)
     max_tokens = (provider_dict.get("generation_params") or provider_dict.get("body") or {}).get(
@@ -2611,7 +2626,9 @@ def read_raw_config(path: Path | None = None) -> dict[str, Any] | None:
         get_logger().warning(f"ignoring unreadable config at {target}: {type(exc).__name__}")
         get_logger().debug(f"config parse detail: {exc}")
         return None
-    return raw if isinstance(raw, dict) else None
+    # A skills or instructions source written as a list is read as the one mapping
+    # everything here edits; writing the file turns it back into a list.
+    return combine_sources(raw) if isinstance(raw, dict) else None
 
 
 def is_configuration_v1_usable(raw: dict[str, Any]) -> bool:

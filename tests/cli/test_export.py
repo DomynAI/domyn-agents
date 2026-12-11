@@ -16,6 +16,7 @@ from domyn.agents.interfaces.cli import config as cli_config
 from domyn.agents.interfaces.cli import export as cli_export
 from domyn.agents.interfaces.cli.config import collect_skill_workspace_roots
 from domyn.agents.interfaces.cli.export import ExportError, export_configuration
+from domyn.agents.resources.source_entries import combine_sources
 from domyn.agents.skills import LocalDirSkillSource, SkillQuery
 from domyn.agents.tools.builtin.session import StateFolders
 
@@ -55,8 +56,9 @@ def _config(*paths: str, **agent: Any) -> dict[str, Any]:
 
 
 def _exported(dest: Path) -> dict[str, Any]:
+    # As the CLI reads it: the file writes each source as a list of entries.
     loaded: dict[str, Any] = yaml.safe_load((dest / "config.yaml").read_text(encoding="utf-8"))
-    return loaded
+    return combine_sources(loaded)
 
 
 def _paths(raw: dict[str, Any]) -> list[str]:
@@ -800,10 +802,10 @@ class TestInstructions:
 
         assert self._declared(report.dest) == [P + "resources/.domyn"]
         # Still walked in the copy: the entry says so, not the folder's name.
-        assert _exported(report.dest)["agents"][0]["standing_instructions"]["source"] == {
-            "type": "resource",
-            "resource": [{"id": "project", "walk": True}],
-        }
+        written = yaml.safe_load((report.dest / "config.yaml").read_text(encoding="utf-8"))
+        assert written["agents"][0]["standing_instructions"]["source"] == [
+            {"type": "resource", "id": "project", "walk": True}
+        ]
         assert sorted(
             p.relative_to(report.dest).as_posix() for p in (report.dest / "resources").rglob("*.md")
         ) == [

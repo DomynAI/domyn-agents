@@ -22,6 +22,7 @@ from domyn.agents.cli.commands.run.command import _missing_skills_warning, _star
 from domyn.agents.interfaces.cli import Theme, setup
 from domyn.agents.interfaces.cli import config as cfg
 from domyn.agents.interfaces.cli import select as select_mod
+from domyn.agents.resources.source_entries import combine_sources
 from domyn.agents.skills import InMemorySkillSource, LocalDirSkillSource, SkillsRuntime
 
 AUTO = [".domyn/skills", ".agents/skills"]
@@ -286,7 +287,12 @@ class TestWhatTheConfigHolds:
         _run(console, theme, _answers(""), target=Path("config.yaml"))
 
         on_disk = yaml.safe_load(Path("config.yaml").read_text(encoding="utf-8"))
-        assert _paths(on_disk) == AUTO
+        assert on_disk["agents"][0]["skills"]["source"][0] == {
+            "type": "resource",
+            "id": "autodiscovery",
+            "path": "skills",
+        }
+        assert _paths(combine_sources(on_disk)) == AUTO
 
 
 class TestWhatItLoads:

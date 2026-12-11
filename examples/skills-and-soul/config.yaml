@@ -55,10 +55,8 @@ agents:
     # description, and the agent reads one with `skill_view` when the task needs it.
     skills:
       source:
-        type: resource
-        resource: [{id: support, path: skills}]
+        - {type: resource, id: support, path: skills}
     # Its SOUL.md, added to the system prompt on every message.
     standing_instructions:
       source:
-        type: resource
-        resource: support
+        - {type: resource, id: support}

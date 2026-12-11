@@ -250,9 +250,8 @@ class TestExportingResourcesByPosition:
         ]
         # A root that names nothing here is left out, as the loader would skip it.
         assert written["resources"][0]["paths"] == [f"${{{cfg.PROJECT_DIR_VAR}}}/resources/team"]
-        assert written["agents"][0]["skills"] == {
-            "source": {"type": "resource", "resource": "team"}
-        }
+        # Written as a list of entries, whichever form it was read in.
+        assert written["agents"][0]["skills"] == {"source": [{"type": "resource", "id": "team"}]}
 
     def test_setups_own_shape_is_still_a_list_of_paths(self, tmp_path: Path) -> None:
         _skill(tmp_path / "mine" / "review", "review")

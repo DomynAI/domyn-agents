@@ -42,6 +42,7 @@ from domyn.agents.interfaces.cli.update_check import update_notice
 from domyn.agents.llm.context_window import has_assumed_window
 from domyn.agents.loader import load_application_from_file
 from domyn.agents.logger import get_logger
+from domyn.agents.resources.source_entries import combine_sources
 from domyn.agents.skills import (
     AllSkillsSelector,
     IndexSelector,
@@ -865,6 +866,7 @@ async def load_session_agent(path: Path, options: SessionOptions) -> tuple[Agent
         raise ValueError(f"not valid YAML{where}") from exc
     if not isinstance(raw, dict):
         raise ValueError("not a configuration: the top level is not a mapping")
+    combine_sources(raw)
     if not is_configuration_v1_usable(raw):
         raise ValueError("incomplete: its agent has no usable model")
     extra_skills = options.extra_skills if takes_extra_skills(raw) else ()

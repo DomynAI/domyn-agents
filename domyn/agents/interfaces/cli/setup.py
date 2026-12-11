@@ -103,6 +103,7 @@ from domyn.agents.llm import LLMProviderFactory
 from domyn.agents.llm.base import image_message
 from domyn.agents.llm.context_window import get_json, models_url, window_from_model_entry
 from domyn.agents.planner_strategy.context_management.compaction import CompactionConfig
+from domyn.agents.resources.source_entries import combine_sources, listed_sources
 from domyn.agents.skills.catalog import (
     BuiltinSkill,
     SkillInstallError,
@@ -1765,6 +1766,9 @@ def run_setup(
     resource), which is not the file on disk yet when it was just imported: see
     `_run_setup` for the rest.
     """
+    if existing is not None:
+        # Either form of a skills or instructions source: the wizard edits the mapping.
+        existing = combine_sources(copy.deepcopy(existing))
     expanded = expand_project_dir(existing, active_project()) if existing else None
     with editing_config(expanded):
         return _run_setup(
@@ -1799,8 +1803,8 @@ def _run_setup(
             built-in ones, and instructions not kept are erased before the usual
             question (`_choose_project_skills`, `_choose_imported_instructions`).
 
-    Returns the saved config (the dict actually written), or ``None`` if the
-    user aborted.
+    Returns the saved config, as ``read_raw_config`` would read it back, or ``None``
+    if the user aborted.
 
     On a re-run each section (model, instructions, tools, skills, a declared decision
     model, memory) first shows what the config holds and asks whether to keep it; a
@@ -2347,7 +2351,11 @@ def _run_setup(
     # works moved, renamed or exported. Only when saving into the project itself.
     if project is not None and target.parent.resolve() == project.resolve():
         config_dict = in_project_terms(config_dict, project)
-    target.write_text(yaml.safe_dump(config_dict, sort_keys=False), encoding="utf-8")
+    # Sources are written as lists of entries; the dict returned keeps the mapping
+    # everything in the CLI edits, as `read_raw_config` gives it.
+    target.write_text(
+        yaml.safe_dump(listed_sources(config_dict), sort_keys=False), encoding="utf-8"
+    )
     if import_into is not None:
         # A file listed again after it was unlisted (the instructions question answered
         # with the project's own folder) is in the config just saved: deleting it would

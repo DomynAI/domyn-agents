@@ -1281,6 +1281,7 @@ def _bind_resource_source(
     (or standing instructions) from it.
     """
     from domyn.agents.instructions.sources import ResourceInstructionsSource
+    from domyn.agents.resources.source_entries import combined_source
     from domyn.agents.skills.sources import ResourceSkillSource
 
     source_class: type[ResourceSkillSource] | type[ResourceInstructionsSource] = (
@@ -1289,7 +1290,13 @@ def _bind_resource_source(
     runtime = agent_config.get(key)
     if not isinstance(runtime, dict):
         return []
-    source = runtime.get("source")
+    try:
+        # Written as a list of entries, or as the one mapping written before.
+        source = combined_source(runtime.get("source"))
+    except ValueError as exc:
+        raise ResourceError(
+            f"Agent {agent_config.get('name')!r}: invalid {key} source: {exc}"
+        ) from exc
     tag = source_class.model_fields["type"].default
     if isinstance(source, dict) and source.get("type") == tag:
         if not source.get("resource"):
@@ -1306,6 +1313,8 @@ def _bind_resource_source(
     elif isinstance(source, source_class):
         built = source
     else:
+        if "source" in runtime:
+            agent_config[key] = {**runtime, "source": source}
         return []
     unknown = parsed.skipped_ids(built.ids)
     if unknown:

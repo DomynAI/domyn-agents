@@ -111,6 +111,7 @@ from domyn.agents.planner_strategy.context_management.budget import (
 from domyn.agents.planner_strategy.context_management.compaction import (
     REQUEST_TOO_LONG,
 )
+from domyn.agents.resources.source_entries import listed_sources
 from domyn.agents.runner import PushResult, Runner
 from domyn.agents.skills import SkillNotFoundError, SkillsRuntime
 from domyn.agents.skills.integration import attach_skills
@@ -2008,7 +2009,9 @@ class Repl:
             return
 
         set_agent_source(raw, agents[0], "skills", with_skill_autodiscovery(skills, enabled))
-        self._config_file.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+        self._config_file.write_text(
+            yaml.safe_dump(listed_sources(raw), sort_keys=False), encoding="utf-8"
+        )
         if not await self._reload_if_changed(announce=False):
             return
         self._say(

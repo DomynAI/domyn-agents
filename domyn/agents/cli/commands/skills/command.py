@@ -25,6 +25,7 @@ from domyn.agents.interfaces.cli.config import (
 )
 from domyn.agents.interfaces.cli.skills_view import find_skill, render_skills
 from domyn.agents.loader import interpolate_env_vars
+from domyn.agents.resources.source_entries import listed_sources
 from domyn.agents.skills import SkillIndex, SkillNotFoundError, SkillQuery
 from domyn.agents.skills.layout import listed_path_is_linked
 
@@ -152,7 +153,7 @@ def _remove(theme: Theme, name: str, path: Path, raw: dict[str, Any] | None) -> 
 
     if explicit:
         drop_empty_resources(raw)
-        path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+        path.write_text(yaml.safe_dump(listed_sources(raw), sort_keys=False), encoding="utf-8")
         listed_entries = ", ".join(dict.fromkeys(explicit))
         console.print(
             f"Removed '{descriptor.name}' ({listed_entries}) from {path}",

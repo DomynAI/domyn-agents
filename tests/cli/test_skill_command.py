@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 from domyn.agents.cli.cli import app
 from domyn.agents.cli.commands.skills import command as skills_command
 from domyn.agents.interfaces.cli import config as cfg
+from domyn.agents.resources.source_entries import combine_sources
 from domyn.agents.skills import SkillsRuntime
 
 
@@ -59,7 +60,7 @@ def _config(home: Path, paths: list[str]) -> Path:
 
 
 def _paths(config: Path) -> list[str]:
-    raw: dict[str, Any] = yaml.safe_load(config.read_text(encoding="utf-8"))
+    raw: dict[str, Any] = combine_sources(yaml.safe_load(config.read_text(encoding="utf-8")))
     # Unlisting the last skill drops the resource, and the agent's `skills` with it.
     return list(cfg.source_paths(raw, raw["agents"][0].get("skills")) or [])
 

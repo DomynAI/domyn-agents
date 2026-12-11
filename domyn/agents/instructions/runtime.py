@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from domyn.agents.instructions.models import AgentInstructions, Instruction
 from domyn.agents.instructions.sources import InstructionsSource
 from domyn.agents.logger import get_logger
+from domyn.agents.resources.source_entries import combined_source
 from domyn.agents.skills.runtime import _resolve_by_type
 
 MAX_INSTRUCTION_BYTES = 32_768
@@ -35,7 +36,8 @@ class InstructionRuntime(BaseModel):
     @field_validator("source", mode="before")
     @classmethod
     def _resolve_source(cls, value: Any) -> Any:
-        return _resolve_by_type(value, InstructionsSource, "instructions source")
+        # Written as a list of entries, or as the one mapping written before.
+        return _resolve_by_type(combined_source(value), InstructionsSource, "instructions source")
 
     async def load(self) -> AgentInstructions:
         """What the source holds now, with the budget applied."""

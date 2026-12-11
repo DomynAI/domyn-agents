@@ -114,6 +114,7 @@ from domyn.agents.interfaces.cli.config import (
 )
 from domyn.agents.interfaces.cli.theme import Theme
 from domyn.agents.loader import interpolate_env_vars
+from domyn.agents.resources.source_entries import SOURCE_KEYS, listed_sources, source_entries
 from domyn.agents.skills import parse_skill_file
 from domyn.agents.skills.external_files import expand_files, resolve_external_files
 from domyn.agents.skills.layout import own_skill_file, walk_skill_tree
@@ -829,6 +830,7 @@ class _Exporter:
         self._export_memory_manager()
         self._scrub_secrets()
         self._refuse_paths_outside()
+        self.config = listed_sources(self.config)
         text = yaml.safe_dump(self.config, sort_keys=False)
         # DOMYN_PROJECT_DIR is set by the CLI for whichever folder is the project.
         self.report.env_vars = [
@@ -1020,12 +1022,14 @@ def config_paths(config: dict[str, Any]) -> list[tuple[str, Any]]:
             ]:
                 if path and not is_global_memory(path):
                     found.append((f"agent {agent.get('name')!r} memory_manager", path))
-        for key in ("skills", "standing_instructions"):
+        for key in SOURCE_KEYS:
             spec = agent.get(key)
             source = spec.get("source") if isinstance(spec, dict) else None
-            if isinstance(source, dict) and source.get("type", "local_dir") == "local_dir":
-                for path in source.get("paths") or []:
-                    found.append((f"agent {agent.get('name')!r} {key}", path))
+            # Every entry, whichever form the source is written in: a path this misses
+            # is one the trust check does not see.
+            for entry in source_entries(source):
+                if entry.get("type", "local_dir") == "local_dir" and "path" in entry:
+                    found.append((f"agent {agent.get('name')!r} {key}", entry["path"]))
     for section in ("tools", "hooks"):
         for entry in config.get(section) or []:
             if isinstance(entry, dict) and entry.get("path"):
