@@ -28,6 +28,60 @@ def _resource(**extra: Any) -> RemoteStoreResource:
     return RemoteStoreResource(id="r", uri="memory://b", **extra)
 
 
+MemoryFileSystem = pytest.importorskip("fsspec.implementations.memory").MemoryFileSystem
+
+
+class _ListingCacheMemory(MemoryFileSystem):  # type: ignore[misc]
+    """The in-memory store, listing through fsspec's listing cache as the bucket
+    backends do (s3fs, gcsfs, adlfs). The plain one keeps no listings."""
+
+    protocol = "listingcache"
+
+    @classmethod
+    def _strip_protocol(cls, path: Any) -> Any:
+        return super()._strip_protocol(str(path).removeprefix("listingcache://"))
+
+    def ls(self, path: str, detail: bool = True, **kwargs: Any) -> Any:
+        key = self._strip_protocol(path)
+        if key in self.dircache:
+            listing = self.dircache[key]
+        else:
+            listing = super().ls(path, detail=True, **kwargs)
+            self.dircache[key] = listing
+        return listing if detail else [one["name"] for one in listing]
+
+
+class TestAnotherWriter:
+    """Skills and instructions are read again every turn: what someone else puts in
+    the bucket meanwhile has to be seen, not the listing the process saw first."""
+
+    @pytest.fixture(autouse=True)
+    def _register(self) -> Any:
+        fsspec.register_implementation("listingcache", _ListingCacheMemory, clobber=True)
+        yield
+        _ListingCacheMemory.clear_instance_cache()
+
+    @pytest.mark.asyncio
+    async def test_a_file_added_meanwhile_is_listed(self, bucket: Any) -> None:
+        resource = RemoteStoreResource(id="r", uri="listingcache://b")
+        assert [e.path for e in await resource.list("skills")] == ["skills/one"]
+
+        bucket.pipe_file("/b/skills/two/SKILL.md", b"---\nname: two\ndescription: d\n---\n")
+
+        assert [e.path for e in await resource.list("skills")] == ["skills/one", "skills/two"]
+
+    @pytest.mark.asyncio
+    async def test_storage_options_can_keep_the_listings(self, bucket: Any) -> None:
+        resource = RemoteStoreResource(
+            id="r", uri="listingcache://b", storage_options={"use_listings_cache": True}
+        )
+        await resource.list("skills")
+
+        bucket.pipe_file("/b/skills/two/SKILL.md", b"---\nname: two\ndescription: d\n---\n")
+
+        assert [e.path for e in await resource.list("skills")] == ["skills/one"]
+
+
 class TestFileStore:
     @pytest.mark.asyncio
     async def test_list_read_stat(self, bucket: Any) -> None:

@@ -75,6 +75,7 @@ class RemoteStoreResource(Resource):
 
     # -- load time ---------------------------------------------------------
 
+    @property
     def _filesystem_class(self) -> Any:
         try:
             import fsspec
@@ -102,7 +103,7 @@ class RemoteStoreResource(Resource):
 
     def check(self) -> builtins.list[str]:
         """The backend for the scheme is installed. No network."""
-        self._filesystem_class()
+        _ = self._filesystem_class  # raises when it is not installed
         return []
 
     def describe(self) -> str:
@@ -110,19 +111,26 @@ class RemoteStoreResource(Resource):
 
     # -- file-store view ---------------------------------------------------
 
+    @property
     def _fs(self) -> Any:
-        return self._filesystem_class()(**self.storage_options)
+        # fsspec hands back one filesystem per set of options, and with it the folder
+        # listings it has seen: a skill another writer adds to the bucket would never
+        # be listed while the process runs (s3fs, gcsfs, adlfs). Skills and
+        # instructions are read again on every turn to see such changes.
+        options = {"use_listings_cache": False, **self.storage_options}
+        return self._filesystem_class(**options)
 
+    @property
     def _root(self) -> str:
         """The URI as the backend names paths: its own strip of the protocol."""
-        return str(self._filesystem_class()._strip_protocol(self.uri)).rstrip("/")
+        return str(self._filesystem_class._strip_protocol(self.uri)).rstrip("/")
 
     def _full(self, relative: str) -> str:
-        root = self._root()
+        root = self._root
         return f"{root}/{relative}" if relative else root
 
     def _relative_to_root(self, full: str) -> str:
-        root = self._root()
+        root = self._root
         stripped = str(full).rstrip("/")
         if stripped == root:
             return ""
@@ -137,7 +145,7 @@ class RemoteStoreResource(Resource):
 
     def _list_sync(self, path: str) -> builtins.list[ResourceEntry]:
         relative = relative_path(path)
-        fs = self._fs()
+        fs = self._fs
         try:
             infos = fs.ls(self._full(relative), detail=True)
         except FileNotFoundError:
@@ -154,7 +162,7 @@ class RemoteStoreResource(Resource):
         if not relative:
             raise ResourceError("A file needs a name: the path is the resource itself.")
         try:
-            data = self._fs().cat_file(self._full(relative))
+            data = self._fs.cat_file(self._full(relative))
         except FileNotFoundError:
             raise FileNotFoundError(f"'{path}' is not in resource {self.id!r}") from None
         return bytes(data)
@@ -164,7 +172,7 @@ class RemoteStoreResource(Resource):
         relative = relative_path(path)
         if not relative:
             raise ResourceError("A file needs a name: the path is the resource itself.")
-        fs = self._fs()
+        fs = self._fs
         target = self._full(relative)
         fs.makedirs(posixpath.dirname(target), exist_ok=True)
         fs.pipe_file(target, data)
@@ -172,7 +180,7 @@ class RemoteStoreResource(Resource):
     def _stat_sync(self, path: str) -> ResourceEntry | None:
         relative = relative_path(path)
         try:
-            info = self._fs().info(self._full(relative))
+            info = self._fs.info(self._full(relative))
         except FileNotFoundError:
             return None
         entry = self._entry(info)
