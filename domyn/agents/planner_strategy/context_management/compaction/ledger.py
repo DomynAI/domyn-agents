@@ -7,14 +7,16 @@ from typing import Any
 from domyn.agents.core import ExecutionEventType
 from domyn.agents.llm.base import LLMMessage
 from domyn.agents.logger import get_logger
+from domyn.agents.planner_strategy.context_management.compaction.messages import (
+    SUMMARY_SOURCE_PREFIX,
+    is_summary_source,
+)
 from domyn.agents.planner_strategy.context_management.compaction.pruning import ToolResultPruner
 from domyn.agents.planner_strategy.context_management.compaction.state import (
     CompactionRecord,
     SummarySpan,
-    add_to_record,
-    read_record,
-    record_exclusion,
-    record_summary,
+    read_stored_record,
+    save_record,
 )
 from domyn.agents.planner_strategy.context_management.compaction.summaries import restore_summaries
 
@@ -66,30 +68,94 @@ class Ledger:
         self.pruner = pruner or ToolResultPruner()
 
     def record(self, state: dict[str, Any] | None, key: str) -> CompactionRecord:
-        return read_record(state, key)
+        """``key``'s record. Never raises and never returns ``None``: an absent record is
+        an empty one."""
+        if not state:
+            return CompactionRecord()
+        raw = read_stored_record(state, key)
+        if not raw:
+            return CompactionRecord()
+        try:
+            return CompactionRecord.model_validate(raw)
+        except Exception:
+            # A malformed record must not end the session. Losing it costs a
+            # re-prune; raising here would make the conversation unusable.
+            get_logger().warning(f"discarding an unreadable compaction record for {key}")
+            return CompactionRecord()
 
     def generation(self, state: dict[str, Any] | None, key: str) -> int:
         """The generation of the record the next request renders with."""
-        return read_record(state, key).generation
+        return self.record(state, key).generation
 
-    def add_pruned(self, state: dict[str, Any] | None, key: str, event_ids: Iterable[str]) -> None:
-        add_to_record(state, key, event_ids)
+    def add_pruned(
+        self, state: dict[str, Any] | None, key: str, event_ids: Iterable[str]
+    ) -> CompactionRecord:
+        """Add the tool results ``event_ids`` to those pruned for ``key``. Returns the
+        record."""
+        record = self.record(state, key)
+        if state is None:
+            return record
+        known = set(record.pruned_event_ids)
+        fresh = [event_id for event_id in event_ids if event_id and event_id not in known]
+        if not fresh:
+            return record
+        record.pruned_event_ids.extend(fresh)
+        return self._save(state, key, record)
 
-    def add_summary(self, state: dict[str, Any] | None, key: str, summary: SummarySpan) -> None:
-        record_summary(
-            state,
-            key,
-            summary.text,
-            summary.event_ids,
-            summary.reasoning,
-            origin=summary.origin,
-            summary_id=summary.id,
-        )
+    def add_summary(
+        self, state: dict[str, Any] | None, key: str, summary: SummarySpan
+    ) -> CompactionRecord:
+        """Keep ``summary`` for ``key``, with the events it stands for. Returns the record.
+
+        Its ``event_ids`` are the source ids of the messages it replaces. An earlier
+        summary among them (``SUMMARY_SOURCE_PREFIX``) is absorbed: the new one was
+        written from a stretch that contained it, so keeping both would state the same
+        history twice, and the new one stands for its events too. So is any summary
+        whose events the new one covers. Summaries elsewhere in the conversation are kept.
+        """
+        record = self.record(state, key)
+        if state is None:
+            return record
+        event_ids = summary.event_ids
+        named = {e.removeprefix(SUMMARY_SOURCE_PREFIX) for e in event_ids if is_summary_source(e)}
+        plain = [e for e in event_ids if e and not is_summary_source(e)]
+        absorbed = [
+            span
+            for span in record.summaries
+            if span.id in named or set(span.event_ids) & set(plain)
+        ]
+        covered = list(dict.fromkeys([*(e for span in absorbed for e in span.event_ids), *plain]))
+        if not covered:
+            return record
+        gone = {span.id for span in absorbed}
+        record.summaries = [span for span in record.summaries if span.id not in gone]
+        record.summaries.append(summary.model_copy(update={"event_ids": covered}))
+        return self._save(state, key, record)
 
     def add_excluded(
         self, state: dict[str, Any] | None, key: str, excluded: dict[str, int]
-    ) -> None:
-        record_exclusion(state, key, excluded)
+    ) -> CompactionRecord:
+        """Add messages to those left out of ``key``'s requests (``excluded``: event id to
+        estimated tokens). Returns the record."""
+        record = self.record(state, key)
+        if state is None:
+            return record
+        fresh = {
+            event_id: tokens
+            for event_id, tokens in excluded.items()
+            if event_id and event_id not in record.excluded
+        }
+        if not fresh:
+            return record
+        record.excluded.update(fresh)
+        return self._save(state, key, record)
+
+    @staticmethod
+    def _save(state: dict[str, Any], key: str, record: CompactionRecord) -> CompactionRecord:
+        """Store a changed record, its ``generation`` bumped."""
+        record.generation += 1
+        save_record(state, key, record.model_dump())
+        return record
 
     def replay(
         self, messages: list[LLMMessage], state: dict[str, Any] | None, key: str
@@ -101,7 +167,7 @@ class Ledger:
         arrive with the full text restored. Cheap when the record is empty, which
         is the common case.
         """
-        record = read_record(state, key)
+        record = self.record(state, key)
         if not record.pruned_event_ids and not record.summaries and not record.excluded:
             return messages
 
@@ -139,7 +205,7 @@ class Ledger:
             in (ExecutionEventType.TOOL_END, ExecutionEventType.AGENT_END)
             and getattr(event, "event_id", None)
         ]
-        already = set(read_record(state, key).pruned_event_ids)
+        already = set(self.record(state, key).pruned_event_ids)
         older = candidates[: -keep_recent or None]
         return [
             event.event_id

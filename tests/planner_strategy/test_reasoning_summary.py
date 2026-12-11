@@ -13,13 +13,10 @@ import pytest
 
 from domyn.agents.llm import LLMMessage, LLMResponse
 from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
+from domyn.agents.planner_strategy.context_management.compaction.ledger import Ledger
 from domyn.agents.planner_strategy.context_management.compaction.messages import SUMMARY_MARKER
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
-from domyn.agents.planner_strategy.context_management.compaction.state import (
-    SummarySpan,
-    read_record,
-    record_summary,
-)
+from domyn.agents.planner_strategy.context_management.compaction.state import SummarySpan
 from domyn.agents.planner_strategy.context_management.compaction.strategies.summarizer import (
     ConversationSummarizer,
     SummaryReasoning,
@@ -157,7 +154,7 @@ class TestTheReasoningIsCarried:
         replayed = compactor.replay(_conversation(), state, AGENT)
 
         assert len(provider.seen) == 1
-        assert read_record(state, AGENT).reasoning_summary == THOUGHT
+        assert Ledger().record(state, AGENT).reasoning_summary == THOUGHT
         assert [m.reasoning_content for m in replayed] == [m.reasoning_content for m in out]
 
     @pytest.mark.asyncio
@@ -178,7 +175,7 @@ class TestWhenItIsNotCarried:
 
         assert "<reasoning>" not in str(provider.seen[0][0].content)
         assert not any(REASONING_SUMMARY_MARKER in (m.reasoning_content or "") for m in out)
-        assert read_record(state, AGENT).reasoning_summary is None
+        assert Ledger().record(state, AGENT).reasoning_summary is None
 
     @pytest.mark.parametrize("mode", [SummaryReasoning.IGNORE, SummaryReasoning.READ])
     @pytest.mark.asyncio
@@ -194,7 +191,7 @@ class TestWhenItIsNotCarried:
         out, state, _ = await _compact(_Provider(answer=TEXT))
 
         assert any(m.content == f"{SUMMARY_MARKER}\n{TEXT}" for m in out)
-        assert read_record(state, AGENT).reasoning_summary is None
+        assert Ledger().record(state, AGENT).reasoning_summary is None
         assert not any(REASONING_SUMMARY_MARKER in (m.reasoning_content or "") for m in out)
 
 
@@ -227,7 +224,9 @@ class TestWhereItGoes:
     @pytest.mark.asyncio
     async def test_the_reply_that_follows_gets_it_on_the_next_rendering(self) -> None:
         state: dict[str, Any] = {}
-        record_summary(state, AGENT, TEXT, ["old-q", "old-a"], THOUGHT)
+        Ledger().add_summary(
+            state, AGENT, SummarySpan(text=TEXT, event_ids=["old-q", "old-a"], reasoning=THOUGHT)
+        )
         reply = LLMMessage(
             role="assistant", content="done", reasoning_content="mine", source_event_id="r"
         )
@@ -261,9 +260,11 @@ class TestWhereItGoes:
 
     def test_a_later_summary_without_reasoning_clears_the_earlier_one(self) -> None:
         state: dict[str, Any] = {}
-        record_summary(state, AGENT, "first", ["a"], THOUGHT)
+        Ledger().add_summary(
+            state, AGENT, SummarySpan(text="first", event_ids=["a"], reasoning=THOUGHT)
+        )
 
-        record = record_summary(state, AGENT, "second", ["b"])
+        record = Ledger().add_summary(state, AGENT, SummarySpan(text="second", event_ids=["b"]))
 
         assert record.reasoning_summary is None
 
