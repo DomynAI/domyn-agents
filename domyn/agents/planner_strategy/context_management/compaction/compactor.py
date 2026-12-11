@@ -504,7 +504,9 @@ class Compactor(BaseModel):
             with_usage_notice,
         )
 
-        turn.tool_defs, turn.turn_context, turn.ended = tool_defs, turn_context, False
+        turn.tool_defs = tool_defs
+        turn.turn_context = turn_context
+        turn.ended = False
         agent, state, key = turn.agent, turn.state, turn.key
         offers_tools = self.offers_model_tools(tool_defs)
         numbers = call_numbers(messages) if offers_tools else {}
