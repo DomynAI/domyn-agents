@@ -9,10 +9,11 @@ from typing import Any
 from pydantic import BaseModel, Field, model_validator
 
 from domyn.agents.core import METADATA_TOOL_BATCH, ExecutionEventType
+from domyn.agents.llm.base import LLMMessage
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_management.compaction.messages import (
     SUMMARY_SOURCE_PREFIX,
-    _is_summary_source,
+    is_summary_source,
 )
 
 _RECORDS_KEY = "compaction_records"
@@ -199,6 +200,14 @@ class CompactionRecord(BaseModel):
     def summary_by_id(self, summary_id: str) -> SummarySpan | None:
         return next((span for span in self.summaries if span.id == summary_id), None)
 
+    def summary_of(self, message: LLMMessage) -> SummarySpan | None:
+        """The summary ``message`` stands for, ``None`` when it is not a summary message
+        (``SUMMARY_SOURCE_PREFIX``) or names none of this record's."""
+        source = message.source_event_id
+        if not is_summary_source(source):
+            return None
+        return self.summary_by_id(str(source).removeprefix(SUMMARY_SOURCE_PREFIX))
+
 
 def read_record(state: dict[str, Any] | None, agent_name: str) -> CompactionRecord:
     """Never raises and never returns `None`: an absent record is an empty one."""
@@ -236,8 +245,8 @@ def record_summary(
     record = read_record(state, agent_name)
     if state is None:
         return record
-    named = {e.removeprefix(SUMMARY_SOURCE_PREFIX) for e in event_ids if _is_summary_source(e)}
-    plain = [e for e in event_ids if e and not _is_summary_source(e)]
+    named = {e.removeprefix(SUMMARY_SOURCE_PREFIX) for e in event_ids if is_summary_source(e)}
+    plain = [e for e in event_ids if e and not is_summary_source(e)]
     absorbed = [
         span for span in record.summaries if span.id in named or set(span.event_ids) & set(plain)
     ]
@@ -250,9 +259,7 @@ def record_summary(
     if summary_id:
         span.id = summary_id
     record.summaries.append(span)
-    record.generation += 1
-    state.setdefault(_RECORDS_KEY, {})[agent_name] = record.model_dump()
-    return record
+    return _save(state, agent_name, record)
 
 
 def add_to_record(
@@ -267,9 +274,7 @@ def add_to_record(
     if not fresh:
         return record
     record.pruned_event_ids.extend(fresh)
-    record.generation += 1
-    state.setdefault(_RECORDS_KEY, {})[agent_name] = record.model_dump()
-    return record
+    return _save(state, agent_name, record)
 
 
 def record_exclusion(
@@ -287,6 +292,29 @@ def record_exclusion(
     if not fresh:
         return record
     record.excluded.update(fresh)
+    return _save(state, agent_name, record)
+
+
+def _save(state: dict[str, Any], agent_name: str, record: CompactionRecord) -> CompactionRecord:
+    """Store a changed record, its ``generation`` bumped."""
     record.generation += 1
     state.setdefault(_RECORDS_KEY, {})[agent_name] = record.model_dump()
     return record
+
+
+def read_anchor(state: dict[str, Any], key: str) -> Any:
+    """The provider's last count kept for ``key`` (``_ANCHORS_KEY``), as stored: for a
+    copy that has none yet, its agent's (``_lookup``)."""
+    return _lookup(state.get(_ANCHORS_KEY), key)
+
+
+def save_anchor(state: dict[str, Any], key: str, anchor: dict[str, Any]) -> None:
+    """Keep ``anchor`` as the provider's last count for ``key``."""
+    state.setdefault(_ANCHORS_KEY, {})[key] = anchor
+
+
+def declined_summaries(state: dict[str, Any]) -> dict[str, Any]:
+    """The spans whose summary was no shorter than the text, by key (``_DECLINED_KEY``),
+    created empty when missing. A copy reads only its own: no ``_lookup``."""
+    table: dict[str, Any] = state.setdefault(_DECLINED_KEY, {})
+    return table

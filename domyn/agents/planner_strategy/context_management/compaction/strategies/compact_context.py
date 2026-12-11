@@ -31,7 +31,7 @@ from typing import Any, Self
 from pydantic import BaseModel, Field
 
 from domyn.agents.core import BaseAgent, InteractionContext
-from domyn.agents.llm.base import LLMMessage
+from domyn.agents.llm.base import LLMMessage, sends_reasoning_back
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_injection import (
     insert_turn_context,
@@ -40,11 +40,10 @@ from domyn.agents.planner_strategy.context_injection import (
 from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
 from domyn.agents.planner_strategy.context_management.compaction.estimation import TokenEstimator
 from domyn.agents.planner_strategy.context_management.compaction.messages import (
-    SUMMARY_SOURCE_PREFIX,
-    _clean_boundary,
-    _exclusive_event_ids,
-    _last_requests,
+    clean_boundary,
+    exclusive_event_ids,
     is_summary_message,
+    last_requests,
 )
 from domyn.agents.planner_strategy.context_management.compaction.pruning import ToolResultPruner
 from domyn.agents.planner_strategy.context_management.compaction.state import (
@@ -245,11 +244,9 @@ def _positions(
     if present:
         return present
     for index, message in enumerate(view):
-        source = str(message.source_event_id or "")
-        if source.startswith(SUMMARY_SOURCE_PREFIX):
-            span = record.summary_by_id(source.removeprefix(SUMMARY_SOURCE_PREFIX))
-            if span is not None and response.sources & set(span.event_ids):
-                return [index]
+        span = record.summary_of(message)
+        if span is not None and response.sources & set(span.event_ids):
+            return [index]
     return []
 
 
@@ -288,7 +285,7 @@ def select_span(
     if stop - begin == 1 and is_summary_message(view[begin]):
         raise CompactionRefusedError(f"{chosen.named()} are already in an earlier summary.")
 
-    kept = {id(message) for message in _last_requests(view, keep_last_user_messages)}
+    kept = {id(message) for message in last_requests(view, keep_last_user_messages)}
     begin, stop = _around_kept(view, begin, stop, kept, warnings)
 
     notes: list[str] = []
@@ -301,12 +298,12 @@ def select_span(
     if (begin, stop) != before:
         notes.append("widened to take in the summary next to it, folded into the new one")
 
-    if not (_clean_boundary(view, begin) and _clean_boundary(view, stop)):
+    if not (clean_boundary(view, begin) and clean_boundary(view, stop)):
         raise CompactionRefusedError(
             "That stretch cannot be cut without separating a tool call from its result. "
             "Name other calls."
         )
-    event_ids = _exclusive_event_ids(view[begin:stop], keep=[*view[:begin], *view[stop:]])
+    event_ids = exclusive_event_ids(view[begin:stop], keep=[*view[:begin], *view[stop:]])
     if not event_ids:
         raise CompactionRefusedError("Nothing in that stretch can be summarized.")
     covered = [
@@ -499,9 +496,7 @@ class ContextCompaction:
 
         new = SummarySpan(text="", event_ids=selection.event_ids, origin=SummaryOrigin.MODEL)
         provider = strategy.llm_provider or getattr(agent, "llm_provider", None)
-        carry = isinstance(
-            getattr(getattr(agent, "llm_provider", None), "reasoning_key_in_use", None), str
-        )
+        carry = sends_reasoning_back(getattr(agent, "llm_provider", None))
         try:
             summary = await strategy.summarizer.summarize(
                 with_detached_reasoning(view, selection.begin, selection.end, record),

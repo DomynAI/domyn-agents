@@ -4,12 +4,12 @@ from typing import Any, ClassVar
 
 from pydantic import Field
 
-from domyn.agents.llm.base import LLMMessage
+from domyn.agents.llm.base import LLMMessage, sends_reasoning_back
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_management.compaction.messages import (
-    _clean_boundary,
-    _exclusive_event_ids,
-    _last_requests,
+    clean_boundary,
+    exclusive_event_ids,
+    last_requests,
 )
 from domyn.agents.planner_strategy.context_management.compaction.plan import (
     Budget,
@@ -18,11 +18,10 @@ from domyn.agents.planner_strategy.context_management.compaction.plan import (
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
 from domyn.agents.planner_strategy.context_management.compaction.pruning import (
     ToolResultPruner,
-    _prune_irrelevant_first,
 )
 from domyn.agents.planner_strategy.context_management.compaction.state import (
-    _DECLINED_KEY,
     SummarySpan,
+    declined_summaries,
     read_record,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.base import (
@@ -104,15 +103,10 @@ class TwoPhaseCompaction(CompactionStrategy):
             return CompactionOutcome(messages=messages, changed=False)
 
         # --- phase one: deterministic, free -------------------------------
-        earlier, by_relevance, relevance_ids = _prune_irrelevant_first(
-            self.pruner, split.head + split.middle, state
+        earlier, pruned, pruned_ids = self.pruner.prune_older(
+            split.head + split.middle, policy.prune_tool_results_over_chars, state
         )
-        head_and_middle, by_size, size_ids = self.pruner.prune_reporting(
-            earlier, over_chars=policy.prune_tool_results_over_chars
-        )
-        pruned = by_relevance + by_size
-        pruned_ids = relevance_ids + size_ids
-        after_pruning = head_and_middle + split.tail
+        after_pruning = earlier + split.tail
         pruned_note = f"context compacted: {pruned} old tool outputs dropped"
         if budget.tokens_for(after_pruning) <= budget.threshold_tokens * self.prune_target:
             if not pruned:
@@ -149,9 +143,9 @@ class TwoPhaseCompaction(CompactionStrategy):
         # The last requests are never summarized: the span ends before the first
         # of them. What precedes it can be summarized; it, and what followed it,
         # stay — pruned of old tool output, not summarized.
-        kept = {id(m) for m in _last_requests(messages, policy.keep_last_user_messages)}
+        kept = {id(m) for m in last_requests(messages, policy.keep_last_user_messages)}
         stop = next((i for i, m in enumerate(split.middle) if id(m) in kept), len(split.middle))
-        span = _summarizable_span(
+        span = self._summarizable_span(
             split.head, split.middle[:stop], [*split.middle[stop:], *split.tail]
         )
         if span is None:
@@ -174,7 +168,7 @@ class TwoPhaseCompaction(CompactionStrategy):
         key = kwargs.get("record_key") or ""
         record = read_record(state, key)
         pruned_middle = with_detached_reasoning(after_pruning, begin, end, record)
-        event_ids = _exclusive_event_ids(
+        event_ids = exclusive_event_ids(
             messages[begin:end], keep=[*messages[:begin], *messages[end:]]
         )
         if not event_ids:
@@ -193,13 +187,12 @@ class TwoPhaseCompaction(CompactionStrategy):
         declined = phase_one.model_copy(
             update={"note": "context compacted: the summary was no shorter than the text"}
         )
-        declined_spans = state.setdefault(_DECLINED_KEY, {})
+        declined_spans = declined_summaries(state)
         if declined_spans.get(key) == event_ids:
             return declined
-        # The reasoning's summary needs somewhere to go: the agent's provider has to
-        # send reasoning back, or it would be written and never reach the model.
-        agent_provider = kwargs.get("llm_provider")
-        carry_reasoning = isinstance(getattr(agent_provider, "reasoning_key_in_use", None), str)
+        # The agent's provider, not the one writing the summary: without it sending the
+        # reasoning back, a summary of it would be written and never reach the model.
+        carry_reasoning = sends_reasoning_back(kwargs.get("llm_provider"))
         try:
             summary = await self.summarizer.summarize(
                 pruned_middle,
@@ -242,39 +235,39 @@ class TwoPhaseCompaction(CompactionStrategy):
             summarized_event_ids=event_ids,
         )
 
+    @staticmethod
+    def _summarizable_span(
+        head: list[LLMMessage], middle: list[LLMMessage], tail: list[LLMMessage]
+    ) -> tuple[int, int] | None:
+        """The widest stretch of the middle that can be replaced, or `None`.
 
-def _summarizable_span(
-    head: list[LLMMessage], middle: list[LLMMessage], tail: list[LLMMessage]
-) -> tuple[int, int] | None:
-    """The widest stretch of the middle that can be replaced, or `None`.
+        Both ends are placed on clean boundaries, which is what makes correctness
+        structural rather than something a test has to catch. It also means the span
+        is made of complete blocks: it can begin at a user turn or at an assistant
+        message, and it ends after a reply that is finished — so replacing it leaves
+        the surrounding sequence reading exactly as it did.
 
-    Both ends are placed on clean boundaries, which is what makes correctness
-    structural rather than something a test has to catch. It also means the span
-    is made of complete blocks: it can begin at a user turn or at an assistant
-    message, and it ends after a reply that is finished — so replacing it leaves
-    the surrounding sequence reading exactly as it did.
+        Deliberately not "whole user turns", which was the first rule tried here: it
+        refused to summarize a conversation with a single long exchange in it, which
+        is precisely a case worth compacting. Cutting on call boundaries admits that
+        case and gives up nothing, because a completed reply is a boundary too.
+        """
+        whole = [*head, *middle, *tail]
+        offset = len(head)
 
-    Deliberately not "whole user turns", which was the first rule tried here: it
-    refused to summarize a conversation with a single long exchange in it, which
-    is precisely a case worth compacting. Cutting on call boundaries admits that
-    case and gives up nothing, because a completed reply is a boundary too.
-    """
-    whole = [*head, *middle, *tail]
-    offset = len(head)
+        begin = next(
+            (index for index in range(len(middle)) if clean_boundary(whole, offset + index)),
+            None,
+        )
+        if begin is None:
+            return None
 
-    begin = next(
-        (index for index in range(len(middle)) if _clean_boundary(whole, offset + index)),
-        None,
-    )
-    if begin is None:
-        return None
-
-    end = next(
-        (
-            index
-            for index in range(len(middle), begin, -1)
-            if _clean_boundary(whole, offset + index)
-        ),
-        None,
-    )
-    return (begin, end) if end is not None and end > begin else None
+        end = next(
+            (
+                index
+                for index in range(len(middle), begin, -1)
+                if clean_boundary(whole, offset + index)
+            ),
+            None,
+        )
+        return (begin, end) if end is not None and end > begin else None

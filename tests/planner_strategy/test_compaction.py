@@ -30,7 +30,7 @@ from domyn.agents.core import (
 )
 from domyn.agents.llm import LLMMessage, LLMToolCall, ToolCallFunction, VLLMProvider
 from domyn.agents.llm.base import BaseLLMProvider, LLMResponse
-from domyn.agents.llm.context_window import resolve_context_window
+from domyn.agents.llm.context_window import adopt_stated_window, resolve_context_window
 from domyn.agents.llm.custom import CustomLLMProvider
 from domyn.agents.llm.openai import OpenAIProvider
 from domyn.agents.planner_strategy import HeuristicEstimator, ToolUseContextManager
@@ -79,7 +79,6 @@ from domyn.agents.planner_strategy.context_management.compaction.usage import (
 )
 from domyn.agents.planner_strategy.context_management.compaction.window import (
     DEFAULT_RESERVE_TOKENS,
-    _adopt_window,
 )
 from domyn.agents.tools.read_tool_result import read_tool_result
 
@@ -1283,7 +1282,7 @@ class TestTheReserveAfterTheShare:
 
     def test_a_window_a_rejection_states_lowers_it(self) -> None:
         agent = self._agent(context_window=262_144)
-        _adopt_window(agent, 100_000)
+        adopt_stated_window(agent.llm_provider, 100_000)
         assert agent.llm_provider.max_reply_tokens == 50_000
 
 

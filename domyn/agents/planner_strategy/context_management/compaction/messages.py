@@ -11,32 +11,6 @@ a span that includes it absorbs it, and the summary's id is how the record finds
 events it stands for (``record_summary``)."""
 
 
-def _is_summary_source(source: str | None) -> bool:
-    return bool(source) and str(source).startswith(SUMMARY_SOURCE_PREFIX)
-
-
-def is_summary_message(message: LLMMessage) -> bool:
-    """Whether ``message`` is a summary standing in for earlier messages. One without an
-    id has no source event: a real message starting with the marker is not one."""
-    if _is_summary_source(message.source_event_id):
-        return True
-    content = message.content
-    return (
-        message.role == "user"
-        and message.source_event_id is None
-        and isinstance(content, str)
-        and content.startswith(SUMMARY_MARKER)
-    )
-
-
-def _is_tool_result(message: LLMMessage) -> bool:
-    return message.role == "tool" or message.tool_call_id is not None
-
-
-def _carries_tool_calls(message: LLMMessage) -> bool:
-    return bool(message.tool_calls)
-
-
 SUMMARY_MARKER = (
     "[The earlier conversation has been summarized to save context. "
     "This summary replaces it; it was written automatically, not by the user.]"
@@ -51,7 +25,34 @@ to subsume it, and the record keeps a single summary rather than a chain.
 """
 
 
-def _clean_boundary(sequence: list[LLMMessage], index: int) -> bool:
+def is_summary_source(source: str | None) -> bool:
+    """Whether ``source``, a message's ``source_event_id``, names a summary."""
+    return bool(source) and str(source).startswith(SUMMARY_SOURCE_PREFIX)
+
+
+def is_summary_message(message: LLMMessage) -> bool:
+    """Whether ``message`` is a summary standing in for earlier messages. One without an
+    id has no source event: a real message starting with the marker is not one."""
+    if is_summary_source(message.source_event_id):
+        return True
+    content = message.content
+    return (
+        message.role == "user"
+        and message.source_event_id is None
+        and isinstance(content, str)
+        and content.startswith(SUMMARY_MARKER)
+    )
+
+
+def is_tool_result(message: LLMMessage) -> bool:
+    return message.role == "tool" or message.tool_call_id is not None
+
+
+def carries_tool_calls(message: LLMMessage) -> bool:
+    return bool(message.tool_calls)
+
+
+def clean_boundary(sequence: list[LLMMessage], index: int) -> bool:
     """Whether a cut at `index` separates nothing that must stay together.
 
     One rule, and it is the only hard one the wire protocol imposes: an assistant
@@ -61,27 +62,27 @@ def _clean_boundary(sequence: list[LLMMessage], index: int) -> bool:
     So a boundary is clean when it does not fall immediately after a message that
     made calls, and does not fall immediately before a result.
     """
-    if index > 0 and _carries_tool_calls(sequence[index - 1]):
+    if index > 0 and carries_tool_calls(sequence[index - 1]):
         return False
-    return not (index < len(sequence) and _is_tool_result(sequence[index]))
+    return not (index < len(sequence) and is_tool_result(sequence[index]))
 
 
-def _last_requests(messages: list[LLMMessage], count: int) -> list[LLMMessage]:
+def last_requests(messages: list[LLMMessage], count: int) -> list[LLMMessage]:
     """The last `count` user messages that are requests: not a tool result, not
     a summary standing in for older history."""
     if count <= 0:
         return []
-    return [message for message in messages if _is_request(message)][-count:]
+    return [message for message in messages if is_request(message)][-count:]
 
 
-def _is_request(message: LLMMessage) -> bool:
+def is_request(message: LLMMessage) -> bool:
     """A user message that asks something: not a tool result, not a summary."""
     return (
-        message.role == "user" and not _is_tool_result(message) and not is_summary_message(message)
+        message.role == "user" and not is_tool_result(message) and not is_summary_message(message)
     )
 
 
-def _exclusive_event_ids(middle: list[LLMMessage], *, keep: list[LLMMessage]) -> list[str]:
+def exclusive_event_ids(middle: list[LLMMessage], *, keep: list[LLMMessage]) -> list[str]:
     """Event ids present in the middle and nowhere else.
 
     One event can render into several messages, and a cut can land between them.
