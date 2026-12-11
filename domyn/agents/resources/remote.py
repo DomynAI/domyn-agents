@@ -1,4 +1,4 @@
-"""``remote_fs``: a remote filesystem or bucket, given as a URI, over ``fsspec``.
+"""``remote_store``: a bucket or container (S3, GCS, Azure) given as a URI, over ``fsspec``.
 
 The URI's scheme selects the backend (``s3://``, ``gs://``, ``az://``, ...), so there is
 one general way to reach any store rather than a code path per provider. The base
@@ -9,7 +9,7 @@ Credentials come from the environment, as the backend reads them; connectivity a
 rights are only found out on use.
 
 Only the file-store view exists. There is no mount view: the library does no mounting,
-so a bundle that runs commands in its workspace refuses a ``remote_fs`` at load, and so
+so a bundle that runs commands in its workspace refuses a ``remote_store`` at load, and so
 does the ``files`` bundle until the file tools run over this view.
 
 The ``Workspace`` fence applies on top: every path goes through ``relative_path``
@@ -45,10 +45,10 @@ _EXTRAS: dict[str, tuple[str, str]] = {
 }
 
 
-class RemoteFsResource(Resource):
+class RemoteStoreResource(Resource):
     """A remote store reached through ``fsspec``."""
 
-    type: str = "remote_fs"
+    type: str = "remote_store"
     uri: str = Field(min_length=1, description="Where it is, e.g. s3://bucket/prefix")
     storage_options: dict[str, Any] = Field(
         default_factory=dict,
@@ -64,7 +64,7 @@ class RemoteFsResource(Resource):
         parts = urlsplit(value)
         if not parts.scheme or len(parts.scheme) < 2:
             raise ValueError(
-                f"'{value}' has no scheme: a remote_fs is given as a URI such as "
+                f"'{value}' has no scheme: a remote_store is given as a URI such as "
                 "s3://bucket/prefix (a folder on this machine is a local_dir)"
             )
         return value.rstrip("/")
@@ -80,7 +80,7 @@ class RemoteFsResource(Resource):
             import fsspec
         except ImportError as exc:
             raise ResourceError(
-                f"Resource {self.id!r} is a remote_fs, which needs fsspec: install "
+                f"Resource {self.id!r} is a remote_store, which needs fsspec: install "
                 "`domyn[remote]` plus the extra for its scheme "
                 f"({self._extra_hint()})"
             ) from exc

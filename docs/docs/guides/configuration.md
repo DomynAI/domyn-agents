@@ -331,12 +331,12 @@ A `local_dir` source, listing folders itself, still loads from a file, but `domy
 
 ### Remote resources
 
-A `remote_fs` resource is a store reached by URI, through `fsspec`:
+A `remote_store` resource is a store reached by URI, through `fsspec`:
 
 ```yaml
 resources:
   - id: team_bucket
-    type: remote_fs
+    type: remote_store
     uri: s3://team-bucket/shared
     read_only: true
 ```

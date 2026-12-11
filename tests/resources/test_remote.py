@@ -1,4 +1,4 @@
-"""``remote_fs`` over fsspec's in-memory backend, which needs no network."""
+"""``remote_store`` over fsspec's in-memory backend, which needs no network."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from domyn.agents.loader.config import ConfigurationV1
-from domyn.agents.resources import RemoteFsResource, ResourceError, resolve_resource
+from domyn.agents.resources import RemoteStoreResource, ResourceError, resolve_resource
 
 fsspec = pytest.importorskip("fsspec")
 
@@ -24,8 +24,8 @@ def bucket() -> Any:
     fs.store.clear()
 
 
-def _resource(**extra: Any) -> RemoteFsResource:
-    return RemoteFsResource(id="r", uri="memory://b", **extra)
+def _resource(**extra: Any) -> RemoteStoreResource:
+    return RemoteStoreResource(id="r", uri="memory://b", **extra)
 
 
 class TestFileStore:
@@ -62,22 +62,22 @@ class TestFileStore:
 class TestDeclaration:
     def test_resolved_by_type(self) -> None:
         assert isinstance(
-            resolve_resource({"id": "r", "type": "remote_fs", "uri": "memory://b"}),
-            RemoteFsResource,
+            resolve_resource({"id": "r", "type": "remote_store", "uri": "memory://b"}),
+            RemoteStoreResource,
         )
 
     def test_a_uri_without_a_scheme(self) -> None:
         with pytest.raises(ValueError, match="no scheme"):
-            RemoteFsResource(id="r", uri="/some/folder")
+            RemoteStoreResource(id="r", uri="/some/folder")
 
     def test_an_unknown_scheme(self) -> None:
         with pytest.raises(ResourceError, match="no filesystem is known"):
-            RemoteFsResource(id="r", uri="nosuch://x").check()
+            RemoteStoreResource(id="r", uri="nosuch://x").check()
 
     def test_a_missing_backend_names_the_extra(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setitem(sys.modules, "s3fs", None)
         with pytest.raises(ResourceError, match=r"domyn\[s3\]"):
-            RemoteFsResource(id="r", uri="s3://bucket/x").check()
+            RemoteStoreResource(id="r", uri="s3://bucket/x").check()
 
     def test_it_is_not_on_this_machine(self) -> None:
         assert _resource().local_roots() is None
@@ -96,7 +96,7 @@ class TestLoading:
                     "url": "http://x/v1/chat/completions",
                 }
             ],
-            "resources": [{"id": "far", "type": "remote_fs", "uri": "memory://b"}],
+            "resources": [{"id": "far", "type": "remote_store", "uri": "memory://b"}],
             "tool_bundles": [{"name": "b", "bundles": ["files"]}],
             "agents": [
                 {
