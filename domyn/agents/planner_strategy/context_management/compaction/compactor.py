@@ -19,37 +19,20 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from domyn.agents.core import BaseEvent, ExecutionEventType, Part
-from domyn.agents.llm.base import (
-    LLMMessage,
-    TokenUsage,
-    context_limit_from_error,
-    reported_prompt_tokens,
-)
-from domyn.agents.llm.context_window import (
-    adopt_stated_window,
-    has_assumed_window,
-    raise_assumed_window,
-    window_is_lower_bound,
-)
+from domyn.agents.llm.base import LLMMessage, context_limit_from_error
+from domyn.agents.llm.context_window import adopt_stated_window
 from domyn.agents.logger import get_logger
-from domyn.agents.planner_strategy.context_management.compaction.counts import (
-    _ANCHOR_RATIO,
-    _deployment,
-    _rescale,
-)
 from domyn.agents.planner_strategy.context_management.compaction.estimation import (
     HeuristicEstimator,
 )
 from domyn.agents.planner_strategy.context_management.compaction.exclusion import (
-    CONVERSATION_TOO_LONG,
-    REQUEST_TOO_LONG,
-    _with_exclusion_notes,
-    current_request_id,
+    Exclusion,
+    ExclusionError,
+    OversizeGuard,
+    with_exclusion_notes,
 )
-from domyn.agents.planner_strategy.context_management.compaction.messages import (
-    is_request,
-    last_requests,
-)
+from domyn.agents.planner_strategy.context_management.compaction.messages import last_requests
+from domyn.agents.planner_strategy.context_management.compaction.meter import ContextMeter
 from domyn.agents.planner_strategy.context_management.compaction.plan import (
     Budget,
     CompactionOutcome,
@@ -59,11 +42,8 @@ from domyn.agents.planner_strategy.context_management.compaction.policy import C
 from domyn.agents.planner_strategy.context_management.compaction.pruning import ToolResultPruner
 from domyn.agents.planner_strategy.context_management.compaction.state import (
     add_to_record,
-    read_anchor,
     read_record,
-    record_exclusion,
     record_summary,
-    save_anchor,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     AgenticCompaction,
@@ -72,16 +52,7 @@ from domyn.agents.planner_strategy.context_management.compaction.strategies.base
     CompactionStrategy,
 )
 from domyn.agents.planner_strategy.context_management.compaction.summaries import restore_summaries
-from domyn.agents.planner_strategy.context_management.compaction.usage import (
-    CONTEXT_USAGE_METADATA_KEY,
-    measure,
-)
-from domyn.agents.planner_strategy.context_management.compaction.window import (
-    _context_window,
-    _reserve,
-    _threshold,
-    _threshold_floor,
-)
+from domyn.agents.planner_strategy.context_management.compaction.window import context_window_of
 
 
 def _history_text_size(event: Any) -> int:
@@ -111,6 +82,10 @@ class Compactor(BaseModel):
 
     So a planner drives it in five lines: ask whether it is needed, announce,
     apply, announce the result. The six ``ContextManager`` classes stay untouched.
+
+    Measuring is ``ContextMeter``'s (``meter``) and leaving out what no request can
+    carry ``OversizeGuard``'s (``guard``): this class gives them what the strategy and
+    the record decide, as values, and says what happened with events.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -145,6 +120,18 @@ class Compactor(BaseModel):
     def strategy_name(self) -> str | None:
         return type(self.strategy).type if self.active else None
 
+    # Built on each access and never stored: not fields, so the planner's saved
+    # configuration and schema stay as they are, and always on the current estimator.
+    @property
+    def meter(self) -> ContextMeter:
+        """Measures a request and the threshold it is checked against."""
+        return ContextMeter(self.estimator, self.policy)
+
+    @property
+    def guard(self) -> OversizeGuard:
+        """The messages no request can carry."""
+        return OversizeGuard(self.estimator, self.active)
+
     def assess(
         self,
         messages: list[LLMMessage],
@@ -171,7 +158,7 @@ class Compactor(BaseModel):
             # name the first thing to fix rather than the first thing checked.
             return CompactionPlan(needed=False, reason="no compaction strategy")
 
-        window = _context_window(agent)
+        window = context_window_of(agent)
         if window is None:
             return CompactionPlan(needed=False, reason="model context window unknown")
 
@@ -240,34 +227,21 @@ class Compactor(BaseModel):
         turn_context: list[LLMMessage] | None,
         state: dict[str, Any] | None,
         agent: Any,
-        *,
         window: int | None,
         key: str | None = None,
     ) -> Budget:
-        """The request measured: estimated, plus the correction the provider's last
-        count gives it. ``window`` ``None`` after a rejection: not the model's window
-        then, but the one whose threshold is half the request, which is all a strategy
-        reads from it."""
-        conversation = int(self.estimator.estimate_messages(messages))
-        fixed = int(self.estimator.estimate_messages(turn_context or []))
-        fixed += int(self.estimator.estimate_tool_definitions(tool_defs or []))
-        correction, base = self._anchor(state, agent, key)
-        current = conversation + fixed + correction
-        reserve = _reserve(self.policy, agent)
-        return Budget(
-            context_window=window if window is not None else reserve + current // 2,
-            reserve_tokens=reserve,
-            current_tokens=current,
-            fixed_tokens=fixed,
-            message_tokens=conversation,
-            correction_tokens=correction,
-            correction_base_tokens=base,
-            threshold_floor_tokens=(
-                _threshold_floor(self.policy, agent, window, reserve) if window is not None else 0
-            ),
-            max_context_tokens=self._threshold_cap,
-            target_tokens=None if self.strategy.caps_threshold else self._target_tokens,
-            estimator=self.estimator,
+        """``ContextMeter.budget``, with what the strategy and the record decide."""
+        return self.meter.budget(
+            messages=messages,
+            tool_defs=tool_defs,
+            turn_context=turn_context,
+            state=state,
+            agent=agent,
+            window=window,
+            key=key,
+            generation=self._generation(state, agent, key),
+            cap=self._threshold_cap,
+            target=None if self.strategy.caps_threshold else self._target_tokens,
         )
 
     @property
@@ -285,6 +259,11 @@ class Compactor(BaseModel):
         """``CompactionPolicy.max_context_tokens`` when it lowers the threshold."""
         return self.policy.max_context_tokens if self.strategy.caps_threshold else None
 
+    @staticmethod
+    def _generation(state: dict[str, Any] | None, agent: Any, key: str | None) -> int:
+        """The generation of the record the next request renders with."""
+        return read_record(state, key or getattr(agent, "name", None) or "").generation
+
     def observe(
         self,
         usage: dict[str, Any] | None,
@@ -293,113 +272,16 @@ class Compactor(BaseModel):
         agent_name: str,
         provider: Any = None,
     ) -> bool:
-        """Remember what the provider counted for the request just answered, and say
-        whether it was kept.
-
-        ``measured`` is the ``usage_metadata`` that went out with that request. From
-        then on the size of a request is the provider's count of the last one plus
-        an estimate of what was added since: the error of the estimate stays on the
-        addition, instead of on the whole conversation. Arithmetically it is the
-        estimate plus a fixed correction, reported minus estimated, kept for the
-        rendering it was counted on (carried over a compaction, see ``run``) and for
-        ``provider``'s deployment alone.
-
-        Not the calibration this replaces: that multiplied every estimate by a
-        ratio learned on other text, so prose made dense text look small.
-
-        The model took the request and answered it, so a window assumed for ``provider``
-        smaller than the two counts together is raised to them (`raise_assumed_window`).
-        """
-        reported = reported_prompt_tokens(usage)
-        raw = (measured or {}).get(CONTEXT_USAGE_METADATA_KEY) or {}
-        estimated = int(raw.get("message_tokens") or 0) + int(
-            raw.get("tool_definition_tokens") or 0
-        )
-        if state is None or reported is None or estimated <= 0:
-            return False
-        low, high = _ANCHOR_RATIO
-        if not low <= reported / estimated <= high:
-            get_logger().warning(
-                f"provider token count ignored for {agent_name}: {reported} reported "
-                f"against {estimated} estimated"
-            )
-            return False
-        answer = TokenUsage.from_provider(usage)
-        raise_assumed_window(provider, reported + ((answer and answer.output_tokens) or 0))
-        save_anchor(
-            state,
-            agent_name,
-            {
-                "reported": reported,
-                "estimated": estimated,
-                "generation": read_record(state, agent_name).generation,
-                "deployment": _deployment(provider),
-            },
-        )
-        return True
-
-    def _anchor(
-        self, state: dict[str, Any] | None, agent: Any, key: str | None = None
-    ) -> tuple[int, int]:
-        """``(correction, the estimate it was measured on)`` for the history as it
-        renders now. ``(0, 0)`` without a count, after a change to the record that
-        did not carry it, or when another deployment counted it: a ``/model``, a
-        conversation resumed on another model, a model the gateway replaced."""
-        name = key or getattr(agent, "name", None)
-        if not state or not name:
-            return 0, 0
-        anchor = read_anchor(state, name)
-        if not isinstance(anchor, dict):
-            return 0, 0
-        if anchor.get("generation") != read_record(state, name).generation:
-            return 0, 0
-        if anchor.get("deployment") != _deployment(getattr(agent, "llm_provider", None)):
-            return 0, 0
-        try:
-            reported, estimated = int(anchor["reported"]), int(anchor["estimated"])
-        except (KeyError, TypeError, ValueError):
-            return 0, 0
-        return reported - estimated, estimated
-
-    def _carry_anchor(
-        self, state: dict[str, Any] | None, agent_name: str, generation: int, dropped: int
-    ) -> int:
-        """Carry the last count over a compaction that dropped ``dropped`` estimated
-        tokens of the conversation; return how much of the correction went with them.
-
-        Without it a compaction retired the count, and the request it produced went
-        out measured on the estimate alone, while the compaction had judged it with
-        the whole correction: two bases for one request. Carried, the request that
-        goes out, a recovery from its rejection and the result reported all read the
-        same number until the next response counts again. Only a count that described
-        the rendering before the compaction (``generation``) is carried.
-        """
-        if state is None:
-            return 0
-        anchor = read_anchor(state, agent_name)
-        now = read_record(state, agent_name).generation
-        if not isinstance(anchor, dict) or anchor.get("generation") != generation:
-            return 0
-        if now == generation:
-            return 0
-        try:
-            reported, estimated = int(anchor["reported"]), int(anchor["estimated"])
-        except (KeyError, TypeError, ValueError):
-            return 0
-        correction, base = _rescale(reported - estimated, estimated, dropped)
-        save_anchor(
-            state,
-            agent_name,
-            {**anchor, "reported": base + correction, "estimated": base, "generation": now},
-        )
-        return reported - estimated - correction
+        """``ContextMeter.observe``, for the request rendered with ``agent_name``'s record."""
+        generation = read_record(state, agent_name).generation
+        return self.meter.observe(usage, measured, state, agent_name, generation, provider)
 
     def carry_count(
         self, state: dict[str, Any] | None, key: str, generation: int, dropped: int
     ) -> int:
-        """Carry the provider's last count over a change to the record made outside
-        ``run`` (``compact_context``): ``_carry_anchor``."""
-        return self._carry_anchor(state, key, generation, dropped)
+        """``ContextMeter.carry``, over a change to ``key``'s record made since
+        ``generation``."""
+        return self.meter.carry(state, key, generation, read_record(state, key).generation, dropped)
 
     def request_notice(
         self, plan: CompactionPlan, tool_defs: list[dict[str, Any]] | None
@@ -476,7 +358,7 @@ class Compactor(BaseModel):
             out = restore_summaries(out, record.summaries)
 
         if record.excluded:
-            out = _with_exclusion_notes(out, record.excluded)
+            out = with_exclusion_notes(out, record.excluded)
 
         if record.pruned_event_ids:
             # The strategy's own pruner when it has one, so the placeholder text
@@ -512,7 +394,7 @@ class Compactor(BaseModel):
         ``rendered`` is the conversation as the next request would render it.
         Given, the event carries ``tokens_saved``: the record replayed onto it
         before and after, so the saving is counted on the text the model reads, plus
-        the share of the measured correction that went with it (``_carry_anchor``).
+        the share of the measured correction that went with it (``carry_count``).
 
         Returns the event to show, always: "nothing to compact" is an answer, and
         a command that stays silent looks broken. The record is ``key``'s
@@ -558,7 +440,7 @@ class Compactor(BaseModel):
         after = size()
         if before is not None and after is not None:
             dropped = before - after
-            metadata["tokens_saved"] = dropped + self._carry_anchor(
+            metadata["tokens_saved"] = dropped + self.carry_count(
                 state, agent_name, generation, dropped
             )
 
@@ -571,7 +453,7 @@ class Compactor(BaseModel):
         )
 
     def tokens_after(self, messages: list[LLMMessage]) -> int:
-        return int(self.estimator.estimate_messages(messages))
+        return self.meter.tokens(messages)
 
     # --- for a planner to use ---------------------------------------------
     #
@@ -640,7 +522,7 @@ class Compactor(BaseModel):
             # The next request is measured on the rendering this produced: carried,
             # the count keeps the share of its correction that belongs to the text
             # kept, which is the share `after` was computed with.
-            self._carry_anchor(
+            self.carry_count(
                 state,
                 key,
                 generation,
@@ -706,60 +588,19 @@ class Compactor(BaseModel):
         turn_context: list[LLMMessage] | None = None,
         key: str | None = None,
     ) -> dict[str, Any]:
-        """The context measurement, ready for ``LLM_START`` metadata.
-
-        ``turn_context`` is what the turn injected into ``messages``; the recalled
-        memories in it are counted apart, so a front-end can say how much of the
-        request they are. The total is the same.
-
-        Computed like ``assess`` computes its total, so the usage a front-end
-        shows and the number the threshold is checked against are one number.
-        Threshold and strategy name only when a compaction will actually happen:
-        a threshold announced and never reached is misinformation. Against a window that is
-        a lower bound only a rejection compacts (`waits_for_rejection`), or
-        ``max_context_tokens``, which is then the threshold: without it, the strategy is
-        named without a threshold.
-        """
-        window = _context_window(agent)
-        memory = [m for m in (turn_context or []) if getattr(m, "part", None) == "memory"]
-        threshold = None
-        lower_bound = window_is_lower_bound(getattr(agent, "llm_provider", None))
-        if self.active and window is not None:
-            # The same cap `_budget` gives the threshold: under a strategy that lets
-            # the model compact (`caps_threshold` false) the policy's cap is the size
-            # the model is asked to keep under, not the threshold checked here.
-            cap = self._threshold_cap
-            reserve = _reserve(self.policy, agent)
-            floor = _threshold_floor(self.policy, agent, window, reserve)
-            threshold = _threshold(window, reserve, floor, cap)
-            # A lower bound is no limit: the cap alone compacts, at its own size even
-            # when the window less the reserve is smaller.
-            if lower_bound:
-                threshold = cap
-        usage = measure(
-            messages,
-            tool_defs,
-            memory_tokens=self.estimator.estimate_messages(memory) if memory else 0,
-            memory_entries=sum(
-                1
-                for m in memory
-                for line in str(m.content or "").splitlines()
-                if line.startswith("- ")
-            ),
-            estimator=self.estimator,
-            context_window=window,
-            threshold_tokens=threshold,
+        """``ContextMeter.usage``: the threshold only when a compaction will happen, and
+        the one ``assess`` checks against."""
+        return self.meter.usage(
+            messages=messages,
+            tool_defs=tool_defs,
+            agent=agent,
+            state=state,
+            turn_context=turn_context,
+            key=key,
+            generation=self._generation(state, agent, key),
             strategy=self.strategy_name,
-            correction_tokens=self._anchor(state, agent, key)[0],
+            cap=self._threshold_cap,
         )
-        get_logger().debug(
-            f"context usage: {usage.total_tokens} tokens "
-            f"({usage.message_tokens} messages + {usage.tool_definition_tokens} "
-            f"definitions of {len(tool_defs or [])} tools, estimated; "
-            f"{usage.correction_tokens:+d} measured), window "
-            f"{usage.context_window or 'unknown'}"
-        )
-        return {CONTEXT_USAGE_METADATA_KEY: usage.model_dump()}
 
     # --- messages no request can carry ---------------------------------------
     #
@@ -777,42 +618,10 @@ class Compactor(BaseModel):
         window_stated: bool = True,
         include_assumed: bool = False,
     ) -> dict[str, int]:
-        """The requests over ``window``, by event id, with their estimated tokens (no
-        correction); without ``window``, over twice the agent's context window unless
-        that window is assumed, which a rejection decides on (counted all the same with
-        ``include_assumed``). Each is counted together with what every request carries (system
-        prompt, turn context, tool definitions) when ``window_stated``; alone when
-        ``window`` is half a rejected request, which already holds all that."""
-        context_window = window
-        limit = window
-        if window is None and (
-            include_assumed or not has_assumed_window(getattr(agent, "llm_provider", None))
-        ):
-            context_window = _context_window(agent)
-            if context_window is not None:
-                # The estimate counts prose at up to about twice its tokens: only past
-                # twice the window is a message surely over it.
-                limit = 2 * context_window
-        if not self.active or limit is None or context_window is None:
-            return {}
-        fixed = 0
-        if window_stated:
-            fixed += int(
-                self.estimator.estimate_messages([m for m in messages if m.role == "system"])
-            )
-            fixed += int(self.estimator.estimate_messages(turn_context or []))
-            fixed += int(self.estimator.estimate_tool_definitions(tool_defs or []))
-            # Over the window by themselves: no message is to blame.
-            if fixed >= context_window:
-                return {}
-        found: dict[str, int] = {}
-        for message in messages:
-            if not message.source_event_id or not is_request(message):
-                continue
-            tokens = int(self.estimator.estimate_messages([message]))
-            if fixed + tokens > limit:
-                found[message.source_event_id] = tokens
-        return found
+        """``OversizeGuard.oversized``."""
+        return self.guard.oversized(
+            messages, agent, tool_defs, turn_context, window, window_stated, include_assumed
+        )
 
     def waits_for_rejection(
         self,
@@ -822,16 +631,9 @@ class Compactor(BaseModel):
         turn_context: list[LLMMessage] | None,
         budget: Budget | None = None,
     ) -> bool:
-        """Whether compaction waits for a rejection to say where an assumed window is: for
-        a request a declared window of its size would refuse, or once the window is a
-        lower bound (`window_is_lower_bound`). A request over ``max_context_tokens`` (``budget``'s) is compacted all the same:
-        the cap is a choice, not a guess."""
-        provider = getattr(agent, "llm_provider", None)
-        if not has_assumed_window(provider) or (budget is not None and budget.over_cap):
-            return False
-        return window_is_lower_bound(provider) or bool(
-            self.oversized_requests(messages, agent, tool_defs, turn_context, include_assumed=True)
-        )
+        """``OversizeGuard.waits_for_rejection``, unless ``budget`` is over the cap."""
+        over_cap = budget is not None and budget.over_cap
+        return self.guard.waits_for_rejection(messages, agent, tool_defs, turn_context, over_cap)
 
     def exclude_oversized(
         self,
@@ -846,27 +648,23 @@ class Compactor(BaseModel):
         rejected: bool = False,
         own_requests: set[str] | None = None,
     ) -> tuple[list[LLMMessage], BaseEvent | None]:
-        """Exclude the ``oversized_requests`` and return the messages without them, with
-        the event to yield (``None`` when none is over). The event is a
-        ``REQUEST_TOO_LONG`` refusal ending the turn when the agent's current request is
-        among them (see ``own_requests``), a ``CONTEXT_COMPACTED`` otherwise. A refusal
-        quotes ``window`` only when stated; ``rejected`` says a rejection came first."""
-        oversized = self.oversized_requests(
-            messages, agent, tool_defs, turn_context, window, window_stated
+        """``OversizeGuard.exclude_oversized``, with the event to yield: a
+        ``REQUEST_TOO_LONG`` refusal ending the turn, or a ``CONTEXT_COMPACTED``.
+        ``rejected`` says a rejection came first."""
+        messages, exclusion = self.guard.exclude_oversized(
+            messages,
+            agent,
+            tool_defs,
+            turn_context,
+            state,
+            key,
+            window,
+            window_stated,
+            own_requests,
         )
-        # Already a note: excluded again, nothing would change and the retry would loop.
-        done = read_record(state, key).excluded
-        oversized = {k: v for k, v in oversized.items() if k not in done}
-        if not oversized:
+        if exclusion is None:
             return messages, None
-        messages = self.exclude(messages, oversized, state, key)
-        current = current_request_id(messages, own_requests)
-        if current in oversized:
-            window = window or _context_window(agent)
-            return messages, self.request_too_long_refusal(
-                oversized[current], window if window_stated else None, agent.name, rejected
-            )
-        return messages, self.exclusion_event(oversized, agent.name)
+        return messages, self.exclusion_event_for(exclusion, agent.name, rejected)
 
     def exclude_last_or_refuse(
         self,
@@ -877,41 +675,9 @@ class Compactor(BaseModel):
         rejected_tokens: int,
         own_requests: set[str] | None = None,
     ) -> BaseEvent:
-        """The event for a rejected request nothing could shorten. When the last message
-        is a request over half the rejected one (``rejected_tokens``, estimated), it is
-        excluded: the turn ends if it is the agent's current request (``own_requests``),
-        and goes on without it otherwise. Else the turn ends with
-        ``CONVERSATION_TOO_LONG``: a smaller message is not to blame."""
-        last = conversation[-1] if conversation else None
-        tokens = int(self.estimator.estimate_messages([last])) if last is not None else 0
-        if (
-            last is not None
-            and last.source_event_id
-            and is_request(last)
-            and tokens > rejected_tokens // 2
-            # Already a note: excluded again, nothing would change and the retry would loop.
-            and last.source_event_id not in read_record(state, key).excluded
-        ):
-            excluded = {last.source_event_id: tokens}
-            self.exclude(conversation, excluded, state, key)
-            # A sub-agent's report, say: the request goes again without it.
-            if last.source_event_id != current_request_id(conversation, own_requests):
-                return self.exclusion_event(excluded, author)
-            return self.refusal(
-                REQUEST_TOO_LONG,
-                "The model rejected the request as too long, and the conversation cannot be "
-                "shortened further: the request was not sent, and is left out of this "
-                "conversation. A shorter one, or a file to read instead, can be sent.",
-                author,
-                rejected=True,
-            )
-        return self.refusal(
-            CONVERSATION_TOO_LONG,
-            "The model rejected the request as too long, and the conversation cannot be "
-            "shortened further. Start a new conversation.",
-            author,
-            rejected=True,
-        )
+        """``OversizeGuard.exclude_last``, with the event that says it."""
+        exclusion = self.guard.exclude_last(conversation, state, key, rejected_tokens, own_requests)
+        return self.exclusion_event_for(exclusion, author, rejected=True)
 
     def exclude(
         self,
@@ -920,14 +686,31 @@ class Compactor(BaseModel):
         state: dict[str, Any] | None,
         key: str,
     ) -> list[LLMMessage]:
-        """Record ``excluded`` for ``key`` and return ``messages`` without their text:
-        every later request replays it (``replay``). The measured correction is retired
-        with the change, as for any change to the record not made by ``run``."""
-        record_exclusion(state, key, excluded)
-        get_logger().info(f"{len(excluded)} message(s) too long for the window excluded")
-        return _with_exclusion_notes(messages, excluded)
+        """``OversizeGuard.exclude``."""
+        return self.guard.exclude(messages, excluded, state, key)
 
-    def refusal(self, code: str, text: str, author: str, rejected: bool = False) -> BaseEvent:
+    def exclusion_event_for(
+        self, exclusion: Exclusion, author: str, rejected: bool = False
+    ) -> BaseEvent:
+        """The event saying what ``OversizeGuard`` left out, ending the turn unless only
+        earlier messages were."""
+        if exclusion.error_code is None:
+            return self.exclusion_event(exclusion.excluded, author)
+        if exclusion.error_code == ExclusionError.REQUEST_TOO_LONG:
+            return self.request_too_long_refusal(
+                exclusion.request_tokens, exclusion.window, author, rejected
+            )
+        return self.refusal(
+            ExclusionError.CONVERSATION_TOO_LONG,
+            "The model rejected the request as too long, and the conversation cannot be "
+            "shortened further. Start a new conversation.",
+            author,
+            rejected=rejected,
+        )
+
+    def refusal(
+        self, code: ExclusionError, text: str, author: str, rejected: bool = False
+    ) -> BaseEvent:
         """The event ending a turn whose request cannot be sent (``REQUEST_TOO_LONG``,
         ``CONVERSATION_TOO_LONG``), with ``rejected`` in its metadata when the provider
         rejected it: the window in use is then no fact about the model."""
@@ -935,23 +718,33 @@ class Compactor(BaseModel):
             event_type=ExecutionEventType.ERROR_OCCURRED,
             author=author,
             content=[Part(text=text)],
-            error_code=code,
+            error_code=code.value,
             error_message=text,
             metadata={"rejected": True} if rejected else {},
         )
 
     def request_too_long_refusal(
-        self, tokens: int, window: int | None, author: str, rejected: bool = False
+        self, tokens: int | None, window: int | None, author: str, rejected: bool = False
     ) -> BaseEvent:
         """The request alone is over the window, quoted only when known: a stand-in for
-        one (half a rejected request) is no fact about the model."""
+        one (half a rejected request) is no fact about the model. With no ``tokens`` it
+        is only presumed too long, from a rejection nothing else could answer."""
+        if tokens is None:
+            return self.refusal(
+                ExclusionError.REQUEST_TOO_LONG,
+                "The model rejected the request as too long, and the conversation cannot be "
+                "shortened further: the request was not sent, and is left out of this "
+                "conversation. A shorter one, or a file to read instead, can be sent.",
+                author,
+                rejected=rejected,
+            )
         size = (
             f"the model's context window holds {window:,}"
             if window
             else "the model rejected the request as too long"
         )
         return self.refusal(
-            REQUEST_TOO_LONG,
+            ExclusionError.REQUEST_TOO_LONG,
             f"The request is about {tokens:,} tokens and {size}: it was not sent, and is "
             "left out of this conversation. A shorter one, or a file to read instead, can "
             "be sent.",
