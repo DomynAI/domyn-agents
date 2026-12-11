@@ -225,14 +225,15 @@ class Compactor(BaseModel):
             agent=agent,
             window=window,
             key=key,
-            generation=self._generation(state, agent, key),
+            generation=self._record_generation(state, agent, key),
             cap=self._threshold_cap,
             target=None if self.strategy.caps_threshold else self._target_tokens,
         )
 
-    def _generation(self, state: dict[str, Any] | None, agent: Any, key: str | None) -> int:
-        """The generation of the record the next request renders with."""
-        return self.ledger.generation(state, key or getattr(agent, "name", None) or "")
+    def _record_generation(self, state: dict[str, Any] | None, agent: Any, key: str | None) -> int:
+        """``CompactionRecord.generation`` of the record the next request renders with:
+        ``key``'s, else ``agent``'s."""
+        return self.ledger.record(state, key or getattr(agent, "name", None) or "").generation
 
     @property
     def _target_tokens(self) -> int | None:
@@ -258,7 +259,7 @@ class Compactor(BaseModel):
         provider: Any = None,
     ) -> bool:
         """``ContextMeter.observe``, for the request rendered with ``agent_name``'s record."""
-        generation = self.ledger.generation(state, agent_name)
+        generation = self.ledger.record(state, agent_name).generation
         return self.meter.observe(usage, measured, state, agent_name, generation, provider)
 
     def carry_count(
@@ -266,7 +267,9 @@ class Compactor(BaseModel):
     ) -> int:
         """``ContextMeter.carry``, over a change to ``key``'s record made since
         ``generation``."""
-        return self.meter.carry(state, key, generation, self.ledger.generation(state, key), dropped)
+        return self.meter.carry(
+            state, key, generation, self.ledger.record(state, key).generation, dropped
+        )
 
     def persist(
         self,
@@ -286,11 +289,13 @@ class Compactor(BaseModel):
         the order is the point: the generation the count was measured on is read
         before the record changes. Done any other way, every later measurement is off.
         """
-        before = self.ledger.generation(state, key)
+        before = self.ledger.record(state, key).generation
         self.ledger.add_pruned(state, key, pruned)
         if summary is not None:
             self.ledger.add_summary(state, key, summary)
-        return self.meter.carry(state, key, before, self.ledger.generation(state, key), dropped)
+        return self.meter.carry(
+            state, key, before, self.ledger.record(state, key).generation, dropped
+        )
 
     def request_notice(
         self, plan: CompactionPlan, tool_defs: list[dict[str, Any]] | None
@@ -551,7 +556,7 @@ class Compactor(BaseModel):
             state=state,
             turn_context=turn_context,
             key=key,
-            generation=self._generation(state, agent, key),
+            generation=self._record_generation(state, agent, key),
             strategy=self.strategy_name,
             cap=self._threshold_cap,
         )
