@@ -573,7 +573,7 @@ planner_strategies:
 resources:
   - id: expert_notes
     type: local_dir
-    paths: ["{expert_dir}"]
+    paths: ["{expert_dir.as_posix()}"]
 agents:
   - name: SqlExpert
     description: sql specialist

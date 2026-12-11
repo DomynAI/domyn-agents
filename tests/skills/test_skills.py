@@ -1245,7 +1245,7 @@ planner_strategies:
 resources:
   - id: expert_skills
     type: local_dir
-    paths: ["{skills_dir}"]
+    paths: ["{skills_dir.as_posix()}"]
 agents:
   - name: SqlExpert
     description: sql specialist

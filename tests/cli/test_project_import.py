@@ -475,7 +475,7 @@ class TestTheProjectSkillsPicker:
         result = cli_setup._choose_project_skills(_console(), THEME, skills, project)
 
         assert result is not None
-        assert result["source"]["paths"] == [f"{folder}/poem", builtin]
+        assert result["source"]["paths"] == [str(Path(folder) / "poem"), builtin]
 
     def test_nothing_ticked_lists_nothing(
         self, imported: tuple[Path, dict[str, Any]], picker: dict[str, Any]
