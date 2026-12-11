@@ -60,15 +60,18 @@ def current_request_id(
 class ExclusionKind(StrEnum):
     """What leaving messages out means for the turn."""
 
-    EARLIER = "earlier"
+    EARLIER_MESSAGES = "earlier_messages"
     """Earlier messages were left out, and the turn goes on."""
-    REQUEST = "request"
-    """The current request alone does not fit the window: left out, the turn ends."""
-    REJECTED_REQUEST = "rejected_request"
-    """The provider rejected the request, nothing else could be shortened, and the
-    current request was left out: the turn ends."""
-    CONVERSATION = "conversation"
-    """The provider rejected the request and nothing could be left out: the turn ends."""
+    REQUEST_TOO_LONG = "request_too_long"
+    """The current request alone is estimated over the window: left out, the turn ends
+    with ``RequestTooLong``, quoting its size."""
+    REQUEST_PRESUMED_TOO_LONG = "request_presumed_too_long"
+    """The provider rejected the request, no message is estimated over the window and
+    nothing else could be shortened: the current request, over half of what was
+    rejected, is left out and the turn ends with ``RequestTooLong``."""
+    CONVERSATION_TOO_LONG = "conversation_too_long"
+    """The provider rejected the request and nothing could be left out: the turn ends
+    with ``ConversationTooLong``."""
 
 
 class Exclusion(BaseModel):
@@ -78,9 +81,10 @@ class Exclusion(BaseModel):
     excluded: dict[str, int] = Field(default_factory=dict)
     """The messages left out, by event id, with their estimated tokens."""
     request_tokens: int | None = None
-    """The current request's estimated tokens, for ``REQUEST``."""
+    """The current request's estimated tokens, for ``REQUEST_TOO_LONG``."""
     window: int | None = None
-    """The window to quote for ``REQUEST``; ``None`` when it is no fact about the model."""
+    """The window to quote for ``REQUEST_TOO_LONG``; ``None`` when it is no fact about the
+    model."""
 
 
 class OversizeGuard:
@@ -171,9 +175,9 @@ class OversizeGuard:
         own_requests: set[str] | None = None,
     ) -> tuple[list[LLMMessage], Exclusion | None]:
         """Leave out the ``oversized`` requests and return the messages without them,
-        with what was done (``None`` when none is over): ``REQUEST`` when the agent's
-        current request is among them (see ``own_requests``), ``EARLIER`` otherwise. The
-        window is quoted only when stated."""
+        with what was done (``None`` when none is over): ``REQUEST_TOO_LONG`` when the
+        agent's current request is among them (see ``own_requests``), ``EARLIER_MESSAGES``
+        otherwise. The window is quoted only when stated."""
         oversized = self.oversized(messages, agent, tool_defs, turn_context, window, window_stated)
         # Already a note: excluded again, nothing would change and the retry would loop.
         done = read_record(state, key).excluded
@@ -185,12 +189,12 @@ class OversizeGuard:
         if current in oversized:
             window = window or context_window_of(agent)
             return messages, Exclusion(
-                kind=ExclusionKind.REQUEST,
+                kind=ExclusionKind.REQUEST_TOO_LONG,
                 excluded=oversized,
                 request_tokens=oversized[current],
                 window=window if window_stated else None,
             )
-        return messages, Exclusion(kind=ExclusionKind.EARLIER, excluded=oversized)
+        return messages, Exclusion(kind=ExclusionKind.EARLIER_MESSAGES, excluded=oversized)
 
     def exclude_last(
         self,
@@ -202,9 +206,9 @@ class OversizeGuard:
     ) -> Exclusion:
         """For a rejected request nothing could shorten: when the last message is a
         request over half the rejected one (``rejected_tokens``, estimated), it is left
-        out: ``REJECTED_REQUEST`` if it is the agent's current request (``own_requests``),
-        ``EARLIER`` otherwise. Else ``CONVERSATION``: a smaller message is not to
-        blame."""
+        out: ``REQUEST_PRESUMED_TOO_LONG`` if it is the agent's current request
+        (``own_requests``), ``EARLIER_MESSAGES`` otherwise. Else ``CONVERSATION_TOO_LONG``:
+        a smaller message is not to blame."""
         last = conversation[-1] if conversation else None
         tokens = int(self.estimator.estimate_messages([last])) if last is not None else 0
         if (
@@ -219,9 +223,9 @@ class OversizeGuard:
             self.exclude(conversation, excluded, state, key)
             # A sub-agent's report, say: the request goes again without it.
             if last.source_event_id != current_request_id(conversation, own_requests):
-                return Exclusion(kind=ExclusionKind.EARLIER, excluded=excluded)
-            return Exclusion(kind=ExclusionKind.REJECTED_REQUEST, excluded=excluded)
-        return Exclusion(kind=ExclusionKind.CONVERSATION)
+                return Exclusion(kind=ExclusionKind.EARLIER_MESSAGES, excluded=excluded)
+            return Exclusion(kind=ExclusionKind.REQUEST_PRESUMED_TOO_LONG, excluded=excluded)
+        return Exclusion(kind=ExclusionKind.CONVERSATION_TOO_LONG)
 
     def exclude(
         self,

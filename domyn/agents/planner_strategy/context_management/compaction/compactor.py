@@ -696,13 +696,13 @@ class Compactor(BaseModel):
     ) -> BaseEvent:
         """The event saying what ``OversizeGuard`` left out, ending the turn unless only
         earlier messages were."""
-        if exclusion.kind == ExclusionKind.EARLIER:
+        if exclusion.kind == ExclusionKind.EARLIER_MESSAGES:
             return self.exclusion_event(exclusion.excluded, author)
-        if exclusion.kind == ExclusionKind.REQUEST:
+        if exclusion.kind == ExclusionKind.REQUEST_TOO_LONG:
             return self.request_too_long_refusal(
                 exclusion.request_tokens or 0, exclusion.window, author, rejected
             )
-        if exclusion.kind == ExclusionKind.REJECTED_REQUEST:
+        if exclusion.kind == ExclusionKind.REQUEST_PRESUMED_TOO_LONG:
             return self.refusal(
                 REQUEST_TOO_LONG,
                 "The model rejected the request as too long, and the conversation cannot be "
