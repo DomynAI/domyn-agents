@@ -64,7 +64,7 @@ class ExclusionKind(StrEnum):
     """Earlier messages were left out, and the turn goes on."""
     REQUEST = "request"
     """The current request alone does not fit the window: left out, the turn ends."""
-    LAST_REQUEST = "last_request"
+    REJECTED_REQUEST = "rejected_request"
     """The provider rejected the request, nothing else could be shortened, and the
     current request was left out: the turn ends."""
     CONVERSATION = "conversation"
@@ -202,7 +202,7 @@ class OversizeGuard:
     ) -> Exclusion:
         """For a rejected request nothing could shorten: when the last message is a
         request over half the rejected one (``rejected_tokens``, estimated), it is left
-        out: ``LAST_REQUEST`` if it is the agent's current request (``own_requests``),
+        out: ``REJECTED_REQUEST`` if it is the agent's current request (``own_requests``),
         ``EARLIER`` otherwise. Else ``CONVERSATION``: a smaller message is not to
         blame."""
         last = conversation[-1] if conversation else None
@@ -220,7 +220,7 @@ class OversizeGuard:
             # A sub-agent's report, say: the request goes again without it.
             if last.source_event_id != current_request_id(conversation, own_requests):
                 return Exclusion(kind=ExclusionKind.EARLIER, excluded=excluded)
-            return Exclusion(kind=ExclusionKind.LAST_REQUEST, excluded=excluded)
+            return Exclusion(kind=ExclusionKind.REJECTED_REQUEST, excluded=excluded)
         return Exclusion(kind=ExclusionKind.CONVERSATION)
 
     def exclude(
