@@ -1773,6 +1773,79 @@ def set_agent_source(
             agent_dict.pop(name, None)
 
 
+def resources_for_local_sources(raw: dict[str, Any]) -> None:
+    """Turn, in place, every agent's ``local_dir`` skills or instructions source into
+    resources read the way the source read its paths.
+
+    For what works on resources only (`domyn export`), given a configuration written
+    before them: ``domyn setup`` wrote its agent's sources as ``local_dir``, and such a
+    file still loads. The entrypoint agent's are written as setup writes them now
+    (`set_agent_source`), with its project's ``${DOMYN_PROJECT_DIR}`` expanded first so
+    the built-ins are known by their install folder, unless the file already declares
+    one of setup's resources; any other agent's get resources of their own
+    (`_own_resources`).
+    """
+    combine_sources(raw)
+    entrypoint, _ = _entrypoint_agent_and_provider(raw)
+    setup_free = not any(one in declared_resources(raw) for one in CLI_SOURCE_RESOURCE_IDS)
+    for agent in raw.get("agents") or []:
+        if not isinstance(agent, dict):
+            continue
+        local = [
+            key
+            for key in ("skills", "standing_instructions")
+            if _local_paths_of(agent.get(key)) is not None
+        ]
+        if not local:
+            continue
+        if agent is entrypoint and setup_free:
+            expanded = expand_project_dir({"agents": [agent]}, active_project())["agents"][0]
+            for key in local:
+                agent[key] = expanded[key]
+            set_agent_source(raw, agent, "skills", agent.get("skills"))
+            continue
+        for key in local:
+            _own_resources(raw, agent, key)
+
+
+def _own_resources(raw: dict[str, Any], agent: dict[str, Any], key: str) -> None:
+    """An agent's ``local_dir`` source of ``key`` as ``local_dir`` resources, in place:
+    one for skills; for instructions one per run of paths read alike, the ``.domyn``
+    and ``.agents`` entries walked as the source walked them and the rest read flat.
+    Named ``skills``, ``instructions``, ``-2``… when taken, never after the agent."""
+    mapping = agent[key]
+    paths = [str(path) for path in mapping["source"].get("paths") or []]
+    runs: list[tuple[bool, list[str]]] = []
+    for path in paths:
+        walk = key == "standing_instructions" and is_instruction_autodiscovery(path)
+        if runs and runs[-1][0] == walk:
+            runs[-1][1].append(path)
+        else:
+            runs.append((walk, [path]))
+    taken = set(declared_resources(raw)) | {
+        str(one.get("name")) for one in raw.get("agents") or [] if isinstance(one, dict)
+    }
+    entries: list[Any] = []
+    for walk, group in runs:
+        base, resource_id, n = _SOURCE_RESOURCES[key], _SOURCE_RESOURCES[key], 2
+        while resource_id in taken:
+            resource_id, n = f"{base}-{n}", n + 1
+        taken.add(resource_id)
+        raw.setdefault("resources", []).append(
+            {"id": resource_id, "type": "local_dir", "paths": group}
+        )
+        entries.append({"id": resource_id, "walk": True} if walk else resource_id)
+    rest = {k: v for k, v in mapping.items() if k != "source"}
+    if not entries:
+        # An empty `local_dir` source reads nothing, and neither does no source.
+        agent.pop(key)
+        return
+    agent[key] = {
+        **rest,
+        "source": {"type": "resource", "resource": entries[0] if len(entries) == 1 else entries},
+    }
+
+
 def _apply_decisions(config: dict[str, Any], decisions: DecisionsChoice | None) -> dict[str, Any]:
     """Write the decision model the wizard was told about, or leave it alone.
 

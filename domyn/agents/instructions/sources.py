@@ -27,6 +27,7 @@ from pydantic import (
 from domyn.agents.core.links import is_link
 from domyn.agents.instructions.discovery import (
     AGENTS_FILENAMES,
+    AUTODISCOVERY_DIRS,
     SOUL_FILENAME,
     find_instruction_files,
     is_regular_file,
@@ -128,11 +129,14 @@ class LocalDirInstructionsSource(InstructionsSource):
     order the paths were given, so the soul still comes first whichever way round
     two paths were typed; within a kind, path order is kept.
 
-    A directory contributes only the files directly in it, except one also listed in
-    ``walk``: that one is walked on every load, breadth first
-    (`find_instruction_files`), so its souls come shallowest first and its
-    ``AGENTS.md`` files from the most general to the most specific. What a project's ``.domyn`` and ``.agents`` need; said, never inferred
-    from how a path is spelled, so a copy of the folder elsewhere is walked the same.
+    A directory contributes only the files directly in it, except the two
+    autodiscovery entries ``.domyn`` and ``.agents`` (`AUTODISCOVERY_DIRS`, as
+    written): those are walked on every load, breadth first (`find_instruction_files`),
+    so their souls come shallowest first and their ``AGENTS.md`` files from the most
+    general to the most specific. A source made by :meth:`walking` walks the folders
+    it was given instead, whatever their names: that is how a ``resource`` source
+    reads the entries that say ``walk: true``, where the name decides nothing, so a
+    copy of ``.domyn`` elsewhere is walked the same.
 
     A relative entry is resolved against the working directory on every load:
     that is how ``domyn setup`` lists ``./.domyn`` and ``./.agents``. Nothing walks
@@ -144,11 +148,38 @@ class LocalDirInstructionsSource(InstructionsSource):
 
     type: str = "local_dir"
     paths: list[Path] = []
-    walk: list[Path] = []
-    """Entries of ``paths`` walked with their subfolders, rather than read flat."""
 
     soul_filename: ClassVar[str] = SOUL_FILENAME
     agents_filenames: ClassVar[tuple[str, ...]] = AGENTS_FILENAMES
+
+    _walked: list[Path] | None = PrivateAttr(default=None)
+    """The entries walked, when made by `walking`; ``None`` walks the autodiscovery ones."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_walk(cls, value: Any) -> Any:
+        """Refused rather than ignored: a key that silently does nothing would leave its
+        subfolders unread with no word about why."""
+        if isinstance(value, Mapping) and "walk" in value:
+            raise ValueError(
+                "'walk' is for a resource entry ({type: resource, id: <resource>, "
+                "walk: true}); a local_dir source walks its .domyn and .agents entries"
+            )
+        return value
+
+    @classmethod
+    def walking(cls, paths: list[Path], walked: list[Path]) -> LocalDirInstructionsSource:
+        """A source over ``paths`` that walks exactly the entries in ``walked``,
+        whatever they are called, and no other."""
+        source = cls(paths=paths)
+        source._walked = list(walked)
+        return source
+
+    def walked_paths(self) -> list[Path]:
+        """The entries of ``paths`` read with their subfolders."""
+        if self._walked is not None:
+            return list(self._walked)
+        return [path for path in self.paths if path.expanduser() in AUTODISCOVERY_DIRS]
 
     async def load(self) -> AgentInstructions:
         # Off the event loop: the runner loads every agent's sources at once.
@@ -199,7 +230,7 @@ class LocalDirInstructionsSource(InstructionsSource):
         if not source.is_dir():
             get_logger().debug(f"instructions: nothing at {source}")
             return []
-        if source in {one.expanduser() for one in self.walk}:
+        if source in {one.expanduser() for one in self.walked_paths()}:
             walked = find_instruction_files(source)
             # Every soul, so the first-soul rule in `_load_sync` records the others.
             souls = [*([walked.soul] if walked.soul else []), *walked.superseded]
@@ -299,7 +330,7 @@ class ResourceInstructionsSource(InstructionsSource):
         if local is not None:
             # One source over every path, so the first-soul rule and the de-duplication
             # of a file reached twice are the local source's own.
-            return await LocalDirInstructionsSource(paths=local, walk=self.walked_paths()).load()
+            return await LocalDirInstructionsSource.walking(local, self.walked_paths()).load()
         parts: list[Instruction] = []
         superseded: list[str] = []
         soul: str | None = None
@@ -307,8 +338,8 @@ class ResourceInstructionsSource(InstructionsSource):
             roots = one.local_roots()
             if roots is not None:
                 under = [root / subpath for root in roots]
-                loaded = await LocalDirInstructionsSource(
-                    paths=under, walk=under if walk else []
+                loaded = await LocalDirInstructionsSource.walking(
+                    under, under if walk else []
                 ).load()
                 found = list(loaded.parts)
                 superseded.extend(loaded.superseded)

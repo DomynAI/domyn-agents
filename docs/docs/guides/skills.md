@@ -136,7 +136,7 @@ agents:
         - {type: resource, id: project, path: skills}  # reads ./skills
 ```
 
-A `local_dir` source, which lists folders itself, is for agents built in Python; a configuration file refuses it and says how to write the resource instead.
+A `local_dir` source, which lists folders itself, is for agents built in Python and for configurations written before resources, which still load; `domyn setup` and `domyn export` write resources instead.
 
 Skill files are read again on every turn, so an edited skill applies from the next message. In a [team](orchestration.md), each agent has its own skills.
 

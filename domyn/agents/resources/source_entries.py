@@ -12,7 +12,7 @@ The form written before, one mapping whose list sits under a key of its type, is
 read::
 
     source: {type: resource, resource: [{id: autodiscovery, path: skills}, skills]}
-    source: {type: local_dir, paths: [a, b], walk: [b]}
+    source: {type: local_dir, paths: [a, b]}
 
 The source classes take the mapping (:func:`combined_source` builds it from the list),
 so both forms load the same source; :func:`source_entries` turns either into the list,
@@ -37,8 +37,8 @@ def source_entries(source: Any) -> list[dict[str, Any]]:
     """``source`` as a list of entries, whichever form it is written in; a copy.
 
     A ``resource`` mapping gives one ``{type: resource, id, path?, walk?}`` entry per
-    entry of its ``resource`` list, a ``local_dir`` one ``{type: local_dir, path,
-    walk?}`` per path (``walk: true`` for one its ``walk`` lists). Any other mapping is
+    entry of its ``resource`` list, a ``local_dir`` one ``{type: local_dir, path}`` per
+    path. Any other mapping is
     one entry as it is, and so is a mapping of the old form this cannot read (a
     ``path`` on a ``resource`` source, which its class refuses with the reason). A list
     is returned entry by entry, an entry in the old form inside it expanded in place.
@@ -57,18 +57,10 @@ def source_entries(source: Any) -> list[dict[str, Any]]:
                 {"type": "resource", "id": ref} if isinstance(ref, str) else _resource(ref)
                 for ref in refs
             ]
-    elif kind == "local_dir" and "paths" in source and set(source) <= {"type", "paths", "walk"}:
-        paths, walk = source.get("paths") or [], source.get("walk") or []
-        if isinstance(paths, list) and isinstance(walk, list):
-            walked = {str(one) for one in walk}
-            return [
-                {
-                    "type": "local_dir",
-                    "path": path,
-                    **({"walk": True} if str(path) in walked else {}),
-                }
-                for path in paths
-            ]
+    elif kind == "local_dir" and "paths" in source and set(source) <= {"type", "paths"}:
+        paths = source.get("paths") or []
+        if isinstance(paths, list):
+            return [{"type": "local_dir", "path": path} for path in paths]
     return [copy.deepcopy(source)]
 
 
@@ -110,15 +102,16 @@ def combined_source(source: Any) -> Any:
         return {"type": "resource", "resource": refs[0] if len(refs) == 1 else refs}
     if kind == "local_dir":
         for entry in entries:
-            if "path" not in entry or not set(entry) <= {"type", "path", "walk"}:
+            if "walk" in entry:
                 raise ValueError(
-                    f"a 'local_dir' entry of 'source' is {{type, path, walk}}, not {entry!r}"
+                    "'walk' is for a resource entry ({type: resource, id: <resource>, "
+                    "walk: true}); a local_dir source walks its .domyn and .agents entries"
                 )
-        combined: dict[str, Any] = {"type": "local_dir", "paths": [e["path"] for e in entries]}
-        walked = [entry["path"] for entry in entries if entry.get("walk")]
-        if walked:
-            combined["walk"] = walked
-        return combined
+            if "path" not in entry or not set(entry) <= {"type", "path"}:
+                raise ValueError(
+                    f"a 'local_dir' entry of 'source' is {{type, path}}, not {entry!r}"
+                )
+        return {"type": "local_dir", "paths": [e["path"] for e in entries]}
     if len(entries) > 1:
         raise ValueError(f"'source' lists {len(entries)} entries of type '{kind}': one at most")
     return entries[0]

@@ -1131,3 +1131,75 @@ class TestWhereTheCopiesGo:
             "skills-2",
             "skills",
         ]
+
+
+def _files(dest: Path) -> list[str]:
+    return sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file())
+
+
+class TestAConfigurationWrittenBeforeResources:
+    """Sources written as ``local_dir``, as setup wrote them before resources: such a file
+    still loads, so it exports too, as the resources it stands for."""
+
+    def test_setups_old_shape_exports_as_setup_would_write_it_now(
+        self, machine: dict[str, Path], tmp_path: Path
+    ) -> None:
+        cwd = machine["cwd"]
+        _skill(cwd / ".domyn" / "skills" / "local", "local")
+        (cwd / ".domyn" / "sub").mkdir(parents=True)
+        (cwd / ".domyn" / "sub" / "AGENTS.md").write_text("nested\n", encoding="utf-8")
+        mine = _skill(machine["home"] / "mine", "mine")
+        soul = machine["home"] / "SOUL.md"
+        soul.write_text("soul\n", encoding="utf-8")
+        builtin = _skill(cli_config.skills_install_dir() / "cli" / "helper", "helper")
+        skills = [".domyn/skills", ".agents/skills", str(mine), str(builtin)]
+        instructions = [str(soul), ".domyn", ".agents"]
+        new = _setup_config(skills, instructions)
+        old = copy.deepcopy(new)
+        old["resources"] = [
+            r for r in new["resources"] if r["id"] not in cli_config.CLI_SOURCE_RESOURCE_IDS
+        ]
+        old["agents"][0]["skills"] = {"source": {"type": "local_dir", "paths": skills}}
+        old["agents"][0]["standing_instructions"] = {
+            "source": {"type": "local_dir", "paths": instructions}
+        }
+
+        from_old = _export(old, machine, tmp_path / "old")
+        from_new = _export(new, machine, tmp_path / "new")
+
+        assert _exported(from_old.dest) == _exported(from_new.dest)
+        assert _files(from_old.dest) == _files(from_new.dest)
+        assert "resources/.domyn/sub/AGENTS.md" in from_old.instruction_files
+        assert old["agents"][0]["skills"]["source"]["type"] == "local_dir", "raw is not modified"
+
+    def test_another_agents_sources_get_resources_of_their_own(
+        self, machine: dict[str, Path], tmp_path: Path
+    ) -> None:
+        cwd = machine["cwd"]
+        (cwd / ".domyn" / "sub").mkdir(parents=True)
+        (cwd / ".domyn" / "sub" / "AGENTS.md").write_text("nested\n", encoding="utf-8")
+        mine = _skill(machine["home"] / "mine", "mine")
+        soul = machine["home"] / "SOUL.md"
+        soul.write_text("soul\n", encoding="utf-8")
+        raw = _config(str(_skill(machine["home"] / "root", "root").parent))
+        raw["agents"].append(
+            {
+                "name": "Helper",
+                "llm_provider": "p",
+                "skills": {"source": {"type": "local_dir", "paths": [str(mine)]}},
+                "standing_instructions": {
+                    "source": {"type": "local_dir", "paths": [str(soul), ".domyn"]}
+                },
+            }
+        )
+
+        report = _export(raw, machine, tmp_path / "out")
+
+        exported = _exported(report.dest)
+        helper = exported["agents"][1]
+        assert helper["skills"]["source"] == {"type": "resource", "resource": "skills-2"}
+        assert helper["standing_instructions"]["source"] == {
+            "type": "resource",
+            "resource": ["instructions", {"id": "instructions-2", "walk": True}],
+        }
+        assert "resources/.domyn/sub/AGENTS.md" in report.instruction_files

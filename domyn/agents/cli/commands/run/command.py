@@ -210,18 +210,19 @@ def apply_session_instructions(agent: Any) -> None:
     )
     if isinstance(declared, instructions.InstructionRuntime) and local is not None:
         # A `resource` source over local folders is read as the folders it names, so
-        # the same rules apply to it as to a `local_dir` one; the folders its entries
-        # say to walk are walked still.
+        # the same rules apply to it as to a `local_dir` one; the folders it walks
+        # (its entries saying `walk: true`, a `local_dir` one's `.domyn` and
+        # `.agents`) are walked still.
         source = declared.source
         walked_paths = getattr(source, "walked_paths", None)
-        walked = walked_paths() if callable(walked_paths) else list(getattr(source, "walk", []))
+        walked = walked_paths() if callable(walked_paths) else []
         paths = resolve_instruction_dirs(local, walked)
         # A copy, not an edit: the declared runtime may be shared with
         # another agent built from the same config.
         agent.standing_instructions = declared.model_copy(
             update={
-                "source": instructions.LocalDirInstructionsSource(
-                    paths=paths, walk=[one for one in walked if one in paths]
+                "source": instructions.LocalDirInstructionsSource.walking(
+                    paths, [one for one in walked if one in paths]
                 )
             }
         )

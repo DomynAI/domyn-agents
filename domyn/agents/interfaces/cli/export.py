@@ -387,8 +387,8 @@ class _Exporter:
 
         The list of each ``local_dir`` resource a ``type: resource`` source names. A
         resource two sources read is one entry, read for both. Any other source has no
-        files to copy, and is said so; a ``local_dir`` source, which no configuration
-        loads, refuses the export.
+        files to copy, and is said so. A ``local_dir`` source is turned into resources
+        before this runs (`_export_resources`).
         """
         declared = cli_config.declared_resources(self.config)
         reads: dict[int, tuple[dict[str, Any], list[tuple[str, str, bool]]]] = {}
@@ -409,12 +409,6 @@ class _Exporter:
                 if not isinstance(source, dict):
                     continue
                 kind = source.get("type", "local_dir")
-                if kind == "local_dir":
-                    raise ExportError(
-                        f"Agent {agent.get('name')!r} reads its {key} from a 'local_dir' "
-                        "source, which a configuration no longer accepts: declare the "
-                        "folders as a resource and name it, or run `domyn setup` again"
-                    )
                 if kind == "resource":
                     for resource_id, subpath, walk in cli_config.source_refs(source):
                         resource = declared.get(resource_id)
@@ -502,7 +496,11 @@ class _Exporter:
 
     def _export_resources(self) -> None:
         """Copy what every skills and instructions source reads, by position, and point
-        each path at its copy (see the module docstring)."""
+        each path at its copy (see the module docstring). A ``local_dir`` source, as
+        ``domyn setup`` wrote one before resources, is first read as the resources it
+        stands for (`resources_for_local_sources`), so it exports as setup would now
+        write it."""
+        cli_config.resources_for_local_sources(self.config)
         reads = self._reads()
         roots = self._roots(reads)
         if self.outside:

@@ -325,7 +325,7 @@ agents:
         - {type: resource, id: autodiscovery, walk: true}    # every AGENTS.md below them
 ```
 
-A `source` is a list of entries, read in order, each naming its type; the entries of one list are of one type. The form written before, one mapping with the list under its type's key (`{type: resource, resource: [{id: autodiscovery, path: skills}]}`, `{type: local_dir, paths: [...], walk: [...]}`), still loads; `domyn setup` and `domyn export` write the list.
+A `source` is a list of entries, read in order, each naming its type; the entries of one list are of one type. The form written before, one mapping with the list under its type's key (`{type: resource, resource: [{id: autodiscovery, path: skills}]}`, `{type: local_dir, paths: [...]}`), still loads; `domyn setup` and `domyn export` write the list.
 
 A `local_dir` source, listing folders itself, still loads from a file, but `domyn setup` writes resources instead, and a resource is what other tools can name by id.
 

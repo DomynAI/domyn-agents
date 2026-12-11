@@ -48,11 +48,11 @@ class TestTheEntries:
             {"type": "resource", "id": "team"}
         ]
 
-    def test_a_local_dir_mapping_is_one_entry_per_path_walked_ones_saying_so(self) -> None:
-        source = {"type": "local_dir", "paths": ["a", "b"], "walk": ["b"]}
+    def test_a_local_dir_mapping_is_one_entry_per_path(self) -> None:
+        source = {"type": "local_dir", "paths": ["a", "b"]}
         assert source_entries(source) == [
             {"type": "local_dir", "path": "a"},
-            {"type": "local_dir", "path": "b", "walk": True},
+            {"type": "local_dir", "path": "b"},
         ]
 
     def test_any_other_mapping_is_one_entry_as_it_is(self) -> None:
@@ -78,8 +78,7 @@ class TestCombining:
             {"type": "resource", "resource": [{"id": "autodiscovery", "path": "skills"}, "skills"]},
             {"type": "resource", "resource": "team"},
             {"type": "resource", "resource": [{"id": "project", "walk": True}]},
-            {"type": "local_dir", "paths": ["a", "b"], "walk": ["b"]},
-            {"type": "local_dir", "paths": ["a"]},
+            {"type": "local_dir", "paths": ["a", "b"]},
             {"type": "memory", "soul": "s"},
         ],
     )
@@ -109,8 +108,12 @@ class TestCombining:
             combined_source([{"type": "memory", "soul": "a"}, {"type": "memory", "soul": "b"}])
 
     def test_a_local_dir_entry_with_a_key_it_does_not_take_is_refused(self) -> None:
-        with pytest.raises(ValueError, match="type, path, walk"):
+        with pytest.raises(ValueError, match="type, path"):
             combined_source([{"type": "local_dir", "paths": ["a"], "extra": 1}])
+
+    def test_walk_on_a_local_dir_entry_is_refused_pointing_to_resources(self) -> None:
+        with pytest.raises(ValueError, match="resource entry"):
+            combined_source([{"type": "local_dir", "path": "a", "walk": True}])
 
 
 class TestAConfiguration:
@@ -202,7 +205,7 @@ class TestLoading:
         loaded = asyncio.run(source.load())
         assert [p.text for p in loaded.parts] == ["soul", "deeper"]
 
-    def test_a_local_dir_list_loads_its_paths_and_walks_those_it_says(self, tmp_path: Path) -> None:
+    def test_a_local_dir_list_loads_its_paths_flat(self, tmp_path: Path) -> None:
         raw = _config(tmp_path)
         team = tmp_path / "team"
         agent = _agent(
@@ -212,7 +215,7 @@ class TestLoading:
                     {
                         **raw["agents"][0],
                         "standing_instructions": {
-                            "source": [{"type": "local_dir", "path": str(team), "walk": True}]
+                            "source": [{"type": "local_dir", "path": str(team)}]
                         },
                     }
                 ],
@@ -221,7 +224,30 @@ class TestLoading:
         assert agent.standing_instructions is not None
         source = agent.standing_instructions.source
         assert isinstance(source, LocalDirInstructionsSource)
-        assert source.paths == [team] and source.walk == [team]
+        assert source.paths == [team] and source.walked_paths() == []
+        loaded = asyncio.run(source.load())
+        assert [p.text for p in loaded.parts] == ["soul"]
+
+    def test_the_old_local_dir_mapping_walks_its_autodiscovery_entries(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """As ``domyn setup`` wrote it before resources: ``.domyn`` and ``.agents`` are
+        walked because of how they are written, with no ``walk`` key."""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / ".domyn" / "sub").mkdir(parents=True)
+        (tmp_path / ".domyn" / "AGENTS.md").write_text("top\n", encoding="utf-8")
+        (tmp_path / ".domyn" / "sub" / "AGENTS.md").write_text("nested\n", encoding="utf-8")
+        agent = _agent(
+            _config(
+                tmp_path,
+                standing_instructions={
+                    "source": {"type": "local_dir", "paths": [".domyn", ".agents"]}
+                },
+            )
+        )
+        assert agent.standing_instructions is not None
+        loaded = asyncio.run(agent.standing_instructions.source.load())
+        assert [p.text for p in loaded.agent] == ["top", "nested"]
 
     def test_a_memory_entry_loads(self, tmp_path: Path) -> None:
         agent = _agent(

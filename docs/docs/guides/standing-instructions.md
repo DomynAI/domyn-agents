@@ -74,7 +74,7 @@ agents:
         - {type: resource, id: notes}
 ```
 
-A folder is read flat: its `SOUL.md` and `AGENTS.md`. To read its subfolders too, as `domyn setup` does for a project's `.domyn` and `.agents`, the entry says so: `{type: resource, id: notes, walk: true}`. A `local_dir` source, which lists the paths itself, is for agents built in Python; a configuration file refuses it.
+A folder is read flat: its `SOUL.md` and `AGENTS.md`. To read its subfolders too, as `domyn setup` does for a project's `.domyn` and `.agents`, the entry says so: `{type: resource, id: notes, walk: true}`. A `local_dir` source, which lists the paths itself, is for agents built in Python and for configurations written before resources; it walks the entries written `.domyn` and `.agents`, and takes no `walk`.
 
 ```python
 from domyn.agents.instructions import InstructionRuntime, LocalDirInstructionsSource
@@ -118,8 +118,7 @@ When such an agent is run with `domyn run`, its source is used as it is declared
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `paths` | list of paths | `[]` | Directories, from which `SOUL.md` and `AGENTS.md` (or `AGENT.md`) are read, and files, read whatever their name. Only the files directly in a directory are read, except those also in `walk`. `~` is expanded. |
-| `walk` | list of paths | `[]` | Entries of `paths` searched with their subfolders, hidden and dependency folders skipped and no link followed. |
+| `paths` | list of paths | `[]` | Directories, from which `SOUL.md` and `AGENTS.md` (or `AGENT.md`) are read, and files, read whatever their name. Only the files directly in a directory are read, except in the entries written `.domyn` and `.agents`, which are searched with their subfolders, hidden and dependency folders skipped and no link followed. `~` is expanded. |
 
 `resource` source, in a YAML file that declares [`resources`](../reference/yaml-schema.md#resources):
 
