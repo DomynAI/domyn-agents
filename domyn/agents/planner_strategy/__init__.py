@@ -136,7 +136,7 @@ def _resolve_compactor_config(compactor_cfg: Any) -> Any:
     Mirrors how `context_manager` is resolved just above each branch: a dict
     is the `CompactionConfig`-shaped YAML form, an already-built `Compactor`
     passes through unchanged (the in-Python construction path), and nothing
-    at all falls back to the framework default (`two_phase`).
+    at all falls back to the framework default (`agentic`).
     """
     from domyn.agents.planner_strategy.context_management.compaction import (
         CompactionConfig,

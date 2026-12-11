@@ -422,10 +422,10 @@ class TestThePruneTarget:
             build_compactor,
         )
 
-        compactor = build_compactor(CompactionConfig(prune_target=0.8))
+        compactor = build_compactor(CompactionConfig(strategy="two_phase", prune_target=0.8))
         assert isinstance(compactor.strategy, TwoPhaseCompaction)
         assert compactor.strategy.prune_target == 0.8
-        unset = build_compactor(CompactionConfig())
+        unset = build_compactor(CompactionConfig(strategy="two_phase"))
         assert isinstance(unset.strategy, TwoPhaseCompaction)
         assert unset.strategy.prune_target == 1.0
 

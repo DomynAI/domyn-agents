@@ -56,7 +56,7 @@ class TestTheCompactorField:
 
     def test_omitted_keeps_the_framework_default(self):
         strategy = PlannerStrategyFactory.from_config({"name": "tool_use", "type": "tool_use"})
-        assert strategy.compactor.strategy_name == "two_phase"
+        assert strategy.compactor.strategy_name == "agentic"
 
     def test_tool_use_also_resolves_it(self):
         strategy = PlannerStrategyFactory.from_config(

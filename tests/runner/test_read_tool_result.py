@@ -32,7 +32,9 @@ _CALL = re.compile(r'read_tool_result\(result_id="([^"]+)"(?:, offset=(\d+))?\)'
 _SPAN = re.compile(r"characters ([\d,]+) to ([\d,]+) of ([\d,]+)")
 # A cut: its note on a line of its own, inside the result.
 _CUT = re.compile(r"\n\[(characters [^\[\]\n]*read_tool_result\([^\[\]\n]*)\]\n")
-_HEADER = re.compile(r"^\[event_id: [^\]\n]+\]\n")
+# What starts a result before its text: the call's tag (`agentic`, the default
+# compaction strategy), then the event id.
+_HEADER = re.compile(r"^(?:\[call \d+ · [^\]\n]+\]\n)?\[event_id: [^\]\n]+\]\n")
 
 
 def _call(name: str, **arguments: Any) -> LLMResponse:

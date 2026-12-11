@@ -995,7 +995,8 @@ class TestTheUsageLine:
             assert "would save few tokens is not worth compacting" in notice
 
     def test_not_under_another_strategy(self) -> None:
-        assert Compactor().request_notice(_plan(9_000), _OFFERED) is None
+        compactor = Compactor(strategy=TwoPhaseCompaction())
+        assert compactor.request_notice(_plan(9_000), _OFFERED) is None
 
     def test_it_joins_the_last_user_message(self) -> None:
         messages = [LLMMessage(role="system", content="s"), LLMMessage(role="user", content="q")]

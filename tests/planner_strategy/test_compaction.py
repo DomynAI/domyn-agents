@@ -36,7 +36,9 @@ from domyn.agents.llm.openai import OpenAIProvider
 from domyn.agents.planner_strategy import HeuristicEstimator, ToolUseContextManager
 from domyn.agents.planner_strategy.context_management.compaction import (
     CONTEXT_USAGE_METADATA_KEY,
+    DEFAULT_FALLBACK_PRUNE_TARGET,
     DEFAULT_RESERVE_TOKENS,
+    DEFAULT_TARGET_TOKENS,
     SUMMARY_MARKER,
     AgenticCompaction,
     Budget,
@@ -49,6 +51,7 @@ from domyn.agents.planner_strategy.context_management.compaction import (
     PruneOnlyCompaction,
     TokenBudgetSplitter,
     ToolResultPruner,
+    TwoPhaseCompaction,
     _adopt_window,
     add_to_record,
     build_compactor,
@@ -675,26 +678,60 @@ class TestDoNotTrustTheWindowValue:
 class TestTheDefaultStrategy:
     """What a bare `Compactor()` does, which is what every planner mounts.
 
-    It prunes. The opposite was pinned here while the default was inert, on the
+    It acts. The opposite was pinned here while the default was inert, on the
     reasoning that a behaviour change should be opted into; that reasoning
     ignored what the alternative at the threshold actually is — not "leave the
     conversation alone" but a rejected request and a lost turn.
+
+    It is `agentic`, with the values `domyn run-headless` used to set on its own: it
+    did better than `two_phase` when the two were evaluated.
     """
 
     def test_the_default_acts(self) -> None:
         compactor = Compactor()
         assert compactor.active is True
-        assert compactor.strategy_name == "two_phase"
+        assert compactor.strategy_name == "agentic"
 
-    def test_the_default_prunes_before_it_spends_anything(self) -> None:
-        """`two_phase` is `prune_only` plus a fallback. It is only defensible as a
-        default because the model call needs the free phase to have failed first —
-        so that ordering is pinned here, not left to the strategy's docstring."""
-        from domyn.agents.planner_strategy.context_management.compaction import (
-            TwoPhaseCompaction,
-        )
+    def test_the_default_falls_back_to_pruning_first(self) -> None:
+        """At the threshold, where the model did not compact, `two_phase` prunes before
+        it spends anything, and summarizes once pruning leaves the request above 80%
+        of the threshold."""
+        strategy = Compactor().strategy
+        assert isinstance(strategy, AgenticCompaction)
+        assert isinstance(strategy.fallback, TwoPhaseCompaction)
+        assert strategy.fallback.prune_target == DEFAULT_FALLBACK_PRUNE_TARGET == 0.8
 
-        assert isinstance(Compactor().strategy, TwoPhaseCompaction)
+    def test_the_model_is_asked_to_keep_under_128k_whatever_the_window(self) -> None:
+        plan = Compactor().assess(_conversation(10), _Agent(1_000_000))
+        assert plan.budget is not None
+        assert plan.budget.target_tokens == DEFAULT_TARGET_TOKENS == 128_000
+        assert plan.budget.max_context_tokens is None, "the automatic compaction waits"
+
+    def test_the_policy_sets_another_size(self) -> None:
+        compactor = Compactor(policy=CompactionPolicy(max_context_tokens=64_000))
+        plan = compactor.assess(_conversation(10), _Agent(1_000_000))
+        assert plan.budget is not None and plan.budget.target_tokens == 64_000
+
+    def test_an_empty_config_builds_the_same(self) -> None:
+        built = build_compactor(CompactionConfig())
+        assert isinstance(built.strategy, AgenticCompaction)
+        assert built.strategy.target_tokens == DEFAULT_TARGET_TOKENS
+        assert isinstance(built.strategy.fallback, TwoPhaseCompaction)
+        assert built.strategy.fallback.prune_target == DEFAULT_FALLBACK_PRUNE_TARGET
+
+    def test_two_phase_named_as_the_fallback_is_the_same_fallback(self) -> None:
+        built = build_compactor(CompactionConfig(fallback="two_phase"))
+        assert isinstance(built.strategy, AgenticCompaction)
+        assert isinstance(built.strategy.fallback, TwoPhaseCompaction)
+        assert built.strategy.fallback.prune_target == DEFAULT_FALLBACK_PRUNE_TARGET
+
+    def test_two_phase_asked_for_keeps_its_own_defaults(self) -> None:
+        """The defaults belong to `agentic`: a configuration an earlier setup wrote,
+        naming `two_phase`, gets no cap and stops pruning at the threshold itself."""
+        built = build_compactor(CompactionConfig(strategy="two_phase"))
+        assert isinstance(built.strategy, TwoPhaseCompaction)
+        assert built.strategy.prune_target == 1.0
+        assert built.policy.max_context_tokens is None
 
 
 class TestTheInertStrategy:

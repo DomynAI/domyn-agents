@@ -38,6 +38,7 @@ from domyn.agents.llm.openai import OpenAIProvider
 from domyn.agents.planner_strategy import PlannerStrategyFactory
 from domyn.agents.planner_strategy.context_management.budget import HeuristicEstimator
 from domyn.agents.planner_strategy.context_management.compaction import (
+    AgenticCompaction,
     CompactionConfig,
     CompactionPolicy,
     Compactor,
@@ -585,14 +586,23 @@ class TestTheSummarizerReadingTheReasoning:
     def test_it_is_read_from_a_compactor_config(self, value: SummaryReasoning) -> None:
         compactor = build_compactor(CompactionConfig.model_validate({"reasoning": value.value}))
 
-        assert isinstance(compactor.strategy, TwoPhaseCompaction)
+        assert isinstance(compactor.strategy, AgenticCompaction)
         assert compactor.strategy.summarizer.reasoning is value
+        assert isinstance(compactor.strategy.fallback, TwoPhaseCompaction)
+        assert compactor.strategy.fallback.summarizer.reasoning is value
+        two_phase = build_compactor(
+            CompactionConfig.model_validate({"strategy": "two_phase", "reasoning": value.value})
+        )
+        assert isinstance(two_phase.strategy, TwoPhaseCompaction)
+        assert two_phase.strategy.summarizer.reasoning is value
 
     def test_carried_by_default(self) -> None:
         compactor = build_compactor(CompactionConfig())
 
-        assert isinstance(compactor.strategy, TwoPhaseCompaction)
+        assert isinstance(compactor.strategy, AgenticCompaction)
         assert compactor.strategy.summarizer.reasoning is SummaryReasoning.CARRY
+        assert isinstance(compactor.strategy.fallback, TwoPhaseCompaction)
+        assert compactor.strategy.fallback.summarizer.reasoning is SummaryReasoning.CARRY
         assert "reasoning" not in CompactionConfig().model_dump(exclude_none=True)
 
     def test_the_key_it_replaced_is_refused_with_its_replacement(self) -> None:
