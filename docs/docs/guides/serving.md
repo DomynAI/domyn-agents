@@ -93,12 +93,21 @@ serve:
 | Reaches the agent | polling: no public address | Socket Mode: no public address | a webhook: needs a public address | a consumer group |
 | One conversation per | chat | Slack thread | phone number | message key |
 | Sends back | the answer | the answer | the answer | the events you choose |
-| Approvals | buttons in the chat | not shown | not shown | events on the topic |
+| Approvals | buttons in the chat | buttons in the thread | reply buttons in the chat | events on the topic |
+| While it works | "typing…", and a status message with `progress` | a status message with `progress` | "typing…" | |
 | Voice notes | transcribed | transcribed | transcribed | |
 
 The chat channels send the agent's final answer, its `RESPONSE`. An agent served in a chat must therefore have `stream` off, the default: with `stream` on, the answer goes out as tokens, which no chat channel sends, and the chat gets nothing.
 
 Conversations are kept in memory: a restart of `domyn serve` forgets them, and approvals still waiting with them.
+
+### Approvals and failures in a chat
+
+Telegram, Slack and WhatsApp handle these two the same way.
+
+**Approvals.** When a tool needs [approval](approvals.md), the chat gets the action and its arguments, then **Approve** and **Deny** buttons. An argument too long for one message, or written on several lines, is sent whole in messages of its own just before, and the request names it "(above)": what is approved is read in full. Arguments cannot be edited from the chat. A button answers once, and only in the conversation it was sent to. Writing a new message instead closes the request: the action is not carried out, and a button pressed afterwards says the request is no longer waiting. In a group or a Slack channel, anyone in it can press the buttons.
+
+**When a turn fails** (the model times out, the provider refuses the request), the chat is told once, so nobody waits for an answer that will not come.
 
 ### Telegram
 
@@ -119,11 +128,9 @@ serve:
         analyse_statements: Financial statements and ratios
 ```
 
-Each chat is one conversation, and a group is one conversation for everyone in it. While a turn runs, the chat shows "typing…".
+Each chat is one conversation, and a group is one conversation for everyone in it. While a turn runs, the chat shows "typing…". Once an approval is answered, the request's message is edited to say what was decided.
 
-**Approvals.** When a tool needs [approval](approvals.md), the chat gets the action and its arguments, then **Approve** and **Deny** buttons. An argument too long for one message, or written on several lines, is sent whole in messages of its own just before, and the request names it "(above)": what is approved is read in full. Arguments cannot be edited from the chat. A button answers once, and only in the chat it was sent to. Writing a new message instead closes the request: the action is not carried out, and a button pressed afterwards says the request is no longer waiting. In a group, anyone in it can press the buttons.
-
-**A status message.** `progress` names the steps to show, a tool or a sub-agent each, with its label. When the first of them starts, the chat gets one message listing them, edited as each one starts and ends:
+**A status message.** `progress` names the steps to show, a tool or a sub-agent each, with its label (Slack takes it too). When the first of them starts, the chat gets one message listing them, edited as each one starts and ends:
 
 ```
 Working on it…
@@ -133,15 +140,15 @@ Working on it…
 
 It ends with "Done.", "Stopped." or "Waiting for your approval.", and goes on in the same message once the approval is answered. Without `progress`, there is no status message.
 
-**When a turn fails** (the model times out, the provider refuses the request), the chat is told once, so nobody waits for an answer that will not come.
-
 The bot's token is part of every address Telegram's API is called at. The channel replaces it with `<token>` in the log lines of `httpx` and of the Telegram library. A file sent to the bot reaches the agent as Telegram's `file_id`, never as its download address, which holds the token: a host that needs the file's bytes asks Telegram for them with `getFile`.
 
 ### Slack
 
-1. Create an app at [api.slack.com/apps](https://api.slack.com/apps) and turn on Socket Mode: the app-level token it generates (`xapp-…`) goes in `SLACK_APP_TOKEN`.
-2. Give the bot the `chat:write` scope, and subscribe it to the `message.im` event (`message.channels` for channels it is in).
-3. Install the app to your workspace and copy its bot token (`xoxb-…`) into `SLACK_BOT_TOKEN`.
+1. Create an app at [api.slack.com/apps](https://api.slack.com/apps) and turn on Socket Mode: the app-level token it generates, with the `connections:write` scope (`xapp-…`), goes in `SLACK_APP_TOKEN`.
+2. Give the bot the `chat:write` and `im:history` scopes (`channels:history` too for channels it is in, `files:read` for audio clips), and subscribe it to the `message.im` event (`message.channels` for channels).
+3. Turn on **Interactivity** (under *Interactivity & Shortcuts*), for the approval buttons. With Socket Mode it needs no request URL: a pressed button arrives through the same connection as the messages.
+4. Under *App Home*, turn on the **Messages Tab** and allow users to send messages from it, or nobody can write to the bot directly.
+5. Install the app to your workspace and copy its bot token (`xoxb-…`) into `SLACK_BOT_TOKEN`. A scope or an event added later takes a reinstall.
 
 ```yaml
 serve:
@@ -149,13 +156,19 @@ serve:
     - type: slack
       bot_token_env: SLACK_BOT_TOKEN   # the default
       app_token_env: SLACK_APP_TOKEN   # the default
+      progress:                        # optional: a status message, as for Telegram
+        get_client: Client record
 ```
 
 The bot answers in a thread of the message it got, and each thread is one conversation: a message written in the thread continues it, a new message outside it starts another. In a channel, the bot answers every message it sees. Only the first file of a message reaches the agent.
 
+An approval request is posted in the thread. Once answered, its buttons are replaced by what was decided; a button that answers nothing (pressed twice, or after a new message) is answered to the person who pressed it alone. Nothing the agent writes can mention `@channel` or anyone else: its answers keep their formatting, with Slack's control characters escaped, and the text of its arguments is posted as written, with formatting off.
+
+Slack shows no "typing…" for a bot outside its assistant threads, so `progress` is the way to show that the agent is working: the same status message as on Telegram, posted in the thread and updated in place.
+
 ### WhatsApp
 
-WhatsApp Business, through Meta's Cloud API. From a Meta app with WhatsApp enabled, you need a permanent access token, the id of the phone number the bot sends from, and a verification token you choose for the webhook:
+WhatsApp Business, through Meta's Cloud API. From a Meta app with WhatsApp enabled, you need a permanent access token, the id of the phone number the bot sends from, a verification token you choose for the webhook, and the app's secret (*App settings → Basic → App secret*):
 
 ```yaml
 serve:
@@ -164,11 +177,18 @@ serve:
       token_env: WHATSAPP_TOKEN                   # the default
       phone_number_id_env: WHATSAPP_PHONE_ID      # the default
       verify_token_env: WHATSAPP_VERIFY_TOKEN     # the default
+      app_secret_env: WHATSAPP_APP_SECRET         # the default; required
       webhook_host: 0.0.0.0                       # the default
       webhook_port: 8080                          # the default
 ```
 
-Meta sends the messages to a webhook, so the server must be reachable from the internet: during development, put a tunnel such as ngrok in front of the port, and register its address followed by `/webhook` in the Meta app. Each phone number is one conversation. The channel does not check the signature of the requests it receives, and does not drop a message Meta delivers twice: put both in front of it for production use.
+Meta sends the messages to a webhook, so the server must be reachable from the internet: during development, put a tunnel such as ngrok in front of the port, and register its address followed by `/webhook` in the Meta app. Each phone number is one conversation. While a turn runs, the chat shows "typing…": the user's message is marked as read, with WhatsApp's typing indicator, renewed until the answer comes. There is no status message: WhatsApp does not let a business edit a message it sent, so each step would be a message of its own.
+
+An approval request is an interactive message with two reply buttons; the chat is then told what was decided. Its text holds at most 1,024 characters, so a request longer than that is sent as a message of its own just before the buttons. WhatsApp lets a business send such a message only within 24 hours of the user's last message, which a request always is: it answers what the user just asked.
+
+**Only Meta's requests are read.** Meta signs every request to the webhook with the app's secret (the `X-Hub-Signature-256` header). The channel checks it, and refuses with 403 a request whose signature is missing or wrong: without the check, anyone who knows the webhook's address could write in the conversation of any number, as that number, and have the agent answer it. So `domyn serve` does not start without `WHATSAPP_APP_SECRET`. Keep it with the access token: whoever has it can sign requests too, and if it leaks, reset it in the Meta app.
+
+The signature proves that a message comes from the number it names, not that the number may use the agent: anyone can write to the bot's number. The channel drops a button reply Meta delivers twice, but not another message delivered twice.
 
 ### Kafka
 

@@ -76,12 +76,22 @@ Limitations
 
 import asyncio
 import logging
-import uuid
 from collections.abc import AsyncGenerator, Mapping
 from typing import TYPE_CHECKING, Any
 
 from domyn.agents.audio import Transcriber, TranscriptionError
+from domyn.agents.channels import _approvals
+from domyn.agents.channels._approvals import (
+    Answered,
+    FailureNotices,
+    PendingApprovals,
+    Verdict,
+    failure_text,
+    is_failure,
+    outcome,
+)
 from domyn.agents.channels._parts import extract_file, extract_text
+from domyn.agents.channels._progress import DONE, STOPPED, WAITING, Progress, StatusMessage
 from domyn.agents.channels._voice import as_transcriber, transcribe_voice
 from domyn.agents.core import BaseEvent, ExecutionEventType, File, FileType, Part
 from domyn.agents.logger import get_logger
@@ -123,15 +133,13 @@ class TelegramChannel:
         self._stop = asyncio.Event()
         # offset tracks the last processed update_id to avoid duplicates
         self._offset: int = 0
-        # Approval requests waiting for a button, by the token in the button's data:
-        # (conversation_id, the TOOL_NEEDS_FEEDBACK event).
-        self._pending: dict[str, tuple[str, BaseEvent]] = {}
+        # Approval requests waiting for a button, by the token in the button's data.
+        self._pending = PendingApprovals()
         # The "typing…" of each chat whose turn is running, and the chats already told
         # that their turn failed (an error comes as several events).
         self._typing: dict[str, asyncio.Task[None]] = {}
-        self._failed: set[str] = set()
-        self._labels = dict(progress or {})
-        self._status: dict[str, _Status] = {}  # each chat's status message, while it lasts
+        self._failed = FailureNotices()
+        self._progress = Progress(progress)  # each chat's status message, while it lasts
         _hide_token(token)
 
         # Lazy import: only required when this channel is actually used.
@@ -234,35 +242,37 @@ class TelegramChannel:
         if getattr(event, "is_partial", False):
             return
         if kind in (ExecutionEventType.TOOL_START, ExecutionEventType.AGENT_START):
-            step = (
-                getattr(event.action, "name", None)
-                if kind == ExecutionEventType.TOOL_START
-                else event.author
-            )
-            if step in self._labels:
-                await self._progress(conversation_id, self._labels[step])
+            label = self._progress.label(event)
+            if label is not None:
+                await self._show_status(
+                    conversation_id, self._progress.started(conversation_id, label)
+                )
             return
         if kind == ExecutionEventType.TOOL_NEEDS_FEEDBACK:
             self._stop_typing(conversation_id)
-            await self._end_progress(conversation_id, "Waiting for your approval.", keep=True)
+            await self._show_status(
+                conversation_id, self._progress.ended(conversation_id, WAITING, keep=True)
+            )
             await self._ask(conversation_id, event)
             return
-        if kind == ExecutionEventType.ERROR_OCCURRED or (
-            kind == ExecutionEventType.AGENT_END and event.error_message
-        ):
+        if is_failure(event):
             self._stop_typing(conversation_id)
-            await self._end_progress(conversation_id, "Stopped.", failed=True)
-            if conversation_id not in self._failed:
-                self._failed.add(conversation_id)
+            await self._show_status(
+                conversation_id, self._progress.ended(conversation_id, STOPPED, failed=True)
+            )
+            if self._failed.first(conversation_id):
                 await self._send_text(conversation_id, failure_text(event))
             return
         if kind == ExecutionEventType.AGENT_END and "request_id" in (event.metadata or {}):
-            self._stop_typing(conversation_id)  # the adapter's end of the turn
+            # The adapter's end of a turn that sent no answer (a streamed one, which
+            # the chat does not get): stop typing, and close a status message left open.
+            self._stop_typing(conversation_id)
+            await self._show_status(conversation_id, self._progress.ended(conversation_id, DONE))
             return
         if kind != ExecutionEventType.RESPONSE:
             return
         self._stop_typing(conversation_id)
-        await self._end_progress(conversation_id, "Done.")
+        await self._show_status(conversation_id, self._progress.ended(conversation_id, DONE))
 
         text = extract_text(event)
         file_part = extract_file(event)
@@ -304,12 +314,8 @@ class TelegramChannel:
     def _turn_starts(self, conversation_id: str, resumes: bool = False) -> None:
         """A turn starts for a chat: forget its last failure, show "typing…". The status
         message goes on after an approval (``resumes``); a new message starts another."""
-        self._failed.discard(conversation_id)
-        status = self._status.get(conversation_id)
-        if resumes and status is not None:
-            status.ending = None  # working again, in the same message
-        else:
-            self._status.pop(conversation_id, None)
+        self._failed.turn_starts(conversation_id)
+        self._progress.turn_starts(conversation_id, resumes)
         self._stop_typing(conversation_id)
         self._typing[conversation_id] = asyncio.create_task(self._keep_typing(conversation_id))
 
@@ -333,33 +339,13 @@ class TelegramChannel:
                 logger.debug(f"TelegramChannel: could not show typing: {exc}")
             await asyncio.sleep(4)
 
-    async def _progress(self, conversation_id: str, label: str) -> None:
-        """A labelled step started: tick the one before, and show this one running."""
-        status = self._status.setdefault(conversation_id, _Status())
-        if status.steps and status.steps[-1] == label:
-            return  # the same step again (a tool called twice): nothing new to show
-        status.steps.append(label)
-        await self._show_status(conversation_id, status)
-
-    async def _end_progress(
-        self, conversation_id: str, outcome: str, failed: bool = False, keep: bool = False
-    ) -> None:
-        """The turn ended: say how, tick every step, and cross the last one when it failed.
-        ``keep`` keeps the message for the turn an approval resumes."""
-        status = (
-            self._status.get(conversation_id) if keep else self._status.pop(conversation_id, None)
-        )
-        if status is None or status.message_id is None:
-            return
-        status.ending = (outcome, failed)
-        await self._show_status(conversation_id, status)
-
-    async def _show_status(self, conversation_id: str, status: "_Status") -> None:
+    async def _show_status(self, conversation_id: str, status: StatusMessage | None) -> None:
+        """Send the status message, or edit it to its new text."""
         import telegram
 
-        text = status.text()
-        if text == status.shown:
+        if status is None or not status.changed():
             return
+        text = status.text()
         bot = telegram.Bot(token=self._token)
         try:
             if status.message_id is None:
@@ -377,12 +363,14 @@ class TelegramChannel:
         """Send an approval request with its Approve and Deny buttons."""
         import telegram
 
-        token = uuid.uuid4().hex[:16]  # a button's data holds at most 64 bytes
+        token = PendingApprovals.new_token()
         keyboard = telegram.InlineKeyboardMarkup(
             [
                 [
-                    telegram.InlineKeyboardButton("Approve", callback_data=f"approve:{token}"),
-                    telegram.InlineKeyboardButton("Deny", callback_data=f"deny:{token}"),
+                    telegram.InlineKeyboardButton(
+                        "Approve", callback_data=f"{Verdict.APPROVE}:{token}"
+                    ),
+                    telegram.InlineKeyboardButton("Deny", callback_data=f"{Verdict.DENY}:{token}"),
                 ]
             ]
         )
@@ -403,137 +391,49 @@ class TelegramChannel:
             )
             logger.debug("TelegramChannel: approval send failure detail: %s", exc, exc_info=True)
             return
-        self._pending[token] = (conversation_id, request)
+        self._pending.wait(token, conversation_id, request)
         logger.debug("TelegramChannel: approval request sent to chat_id=%s", conversation_id)
 
     async def _answer(self, bot: "telegram.Bot", query: Any) -> tuple[str, BaseEvent] | None:
         """The TOOL_FEEDBACK a pressed button gives, or None for a button that answers
         nothing (an old request, another chat's, data that is not ours)."""
-        verdict, _, token = (query.data or "").partition(":")
         chat_id = str(query.message.chat_id) if query.message is not None else ""
-        pending = self._pending.get(token)
-        if verdict not in ("approve", "deny") or pending is None:
-            await _reply_to_button(bot, query, "This request is no longer waiting.")
+        answer = self._pending.answer(query.data or "", chat_id)
+        if not isinstance(answer, Answered):
+            await _reply_to_button(bot, query, answer.value)
             return None
-        conversation_id, request = pending
-        if chat_id != conversation_id:
-            await _reply_to_button(bot, query, "This request belongs to another chat.")
-            return None
-        del self._pending[token]
 
-        approve = verdict == "approve"
-        await _reply_to_button(bot, query, "Approved" if approve else "Denied")
+        decided = outcome(answer.approve)
+        await _reply_to_button(bot, query, decided.rstrip("."))
         if query.message is not None:
-            outcome = "Approved." if approve else "Denied."
             try:
                 await bot.edit_message_text(
                     chat_id=query.message.chat_id,
                     message_id=query.message.message_id,
-                    text=f"{query.message.text or ''}\n\n{outcome}",
+                    text=f"{query.message.text or ''}\n\n{decided}",
                 )
             except Exception as exc:
                 logger.debug(f"TelegramChannel: could not edit the approval message: {exc}")
-
-        action: Any = request.action  # a FeedbackAction: BaseEvent types it loosely
-        feedback = BaseEvent(
-            event_type=ExecutionEventType.TOOL_FEEDBACK,
-            author="user",
-            conversation_id=conversation_id,
-            action=action.model_copy(update={"approve": approve}),
-        )
-        logger.debug(f"TelegramChannel: {verdict} from chat_id={conversation_id}")
-        return conversation_id, feedback
+        logger.debug(f"TelegramChannel: {decided} from chat_id={answer.conversation_id}")
+        return answer.conversation_id, answer.feedback
 
     def _forget(self, conversation_id: str) -> None:
         """Drop the requests waiting in a chat."""
-        for token in [t for t, (c, _) in self._pending.items() if c == conversation_id]:
-            del self._pending[token]
-
-
-class _Status:
-    """A chat's status message: the steps started so far, and how the turn ended."""
-
-    def __init__(self) -> None:
-        self.steps: list[str] = []
-        self.message_id: int | None = None
-        self.shown = ""
-        self.ending: tuple[str, bool] | None = None
-
-    def text(self) -> str:
-        lines = ["Working on it…"] if self.ending is None else [self.ending[0]]
-        for i, step in enumerate(self.steps):
-            last = i == len(self.steps) - 1
-            if self.ending is None:
-                mark = "⏳" if last else "✅"
-            else:
-                mark = "❌" if last and self.ending[1] else "✅"
-            lines.append(f"{mark} {step}")
-        return "\n".join(lines)
+        self._pending.forget(conversation_id)
 
 
 TYPING_SECONDS = 600
-INLINE_ARGUMENT_CHARS = 300  # longer, or on several lines, and it gets messages of its own
 MAX_MESSAGE_CHARS = 3500  # under Telegram's 4096, with room for the outcome line
 
 
-def _is_long(value: str) -> bool:
-    return len(value) > INLINE_ARGUMENT_CHARS or "\n" in value.strip()
-
-
 def approval_text(request: BaseEvent) -> str:
-    """The message asking for an approval: the action, then each argument on its line. A
-    long argument is sent whole before it (``long_arguments``), and named here only."""
-    action: Any = request.action
-    name = getattr(action, "name", "this action")
-    lines = [f"Approval needed: {name}"]
-    for parameter in getattr(action, "parameters", None) or []:
-        value = str(parameter.value)
-        lines.append(
-            f"{parameter.name}: (above)" if _is_long(value) else f"{parameter.name}: {value}"
-        )
-    text = "\n".join(lines)
-    return text if len(text) <= MAX_MESSAGE_CHARS else text[: MAX_MESSAGE_CHARS - 1] + "…"
+    """The message asking for an approval, sized for Telegram (``_approvals``)."""
+    return _approvals.approval_text(request, MAX_MESSAGE_CHARS)
 
 
 def long_arguments(request: BaseEvent) -> list[str]:
-    """Each long argument of an approval request, whole, as the messages that carry it:
-    split between paragraphs, or lines, to fit Telegram's limit, never shortened."""
-    action: Any = request.action
-    messages: list[str] = []
-    for parameter in getattr(action, "parameters", None) or []:
-        value = str(parameter.value).strip()
-        if _is_long(value):
-            messages += _split(f"{parameter.name}:\n{value}")
-    return messages
-
-
-def _split(text: str) -> list[str]:
-    """Pieces of at most ``MAX_MESSAGE_CHARS``, cut at a blank line, else at a line break,
-    else (one line longer than a message) where the limit falls."""
-    pieces: list[str] = []
-    while len(text) > MAX_MESSAGE_CHARS:
-        window = text[:MAX_MESSAGE_CHARS]
-        cut = window.rfind("\n\n")
-        if cut <= 0:
-            cut = window.rfind("\n")
-        if cut <= 0:
-            cut = MAX_MESSAGE_CHARS
-        pieces.append(text[:cut].rstrip())
-        text = text[cut:].lstrip("\n")
-    if text:
-        pieces.append(text)
-    return pieces
-
-
-def failure_text(event: BaseEvent) -> str:
-    """What the chat is told when its turn fails. The error's own words, when it has any,
-    are a short line: providers' messages name endpoints by their origin only."""
-    reason = " ".join((event.error_message or "").split())[:200]
-    detail = f" ({reason})" if reason else ""
-    return (
-        f"Sorry, I could not finish this request{detail}. The model may be busy or slow: "
-        "please try again in a moment."
-    )
+    """The long arguments of a request, whole, in messages sized for Telegram."""
+    return _approvals.long_arguments(request, MAX_MESSAGE_CHARS)
 
 
 class _HideToken(logging.Filter):
