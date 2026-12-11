@@ -30,7 +30,6 @@ from domyn.agents.resources.base import (
     Resource,
     ResourceEntry,
     ResourceError,
-    relative_path,
 )
 
 # scheme -> (extra to install, package that provides the backend)
@@ -143,8 +142,7 @@ class RemoteStoreResource(Resource):
             self._relative_to_root(info["name"]), is_dir, int(size) if size is not None else None
         )
 
-    def _list_sync(self, path: str) -> builtins.list[ResourceEntry]:
-        relative = relative_path(path)
+    def _list_sync(self, relative: str) -> builtins.list[ResourceEntry]:
         fs = self._fs
         try:
             infos = fs.ls(self._full(relative), detail=True)
@@ -157,28 +155,20 @@ class RemoteStoreResource(Resource):
             key=lambda e: posixpath.basename(e.path),
         )
 
-    def _read_sync(self, path: str) -> bytes:
-        relative = relative_path(path)
-        if not relative:
-            raise ResourceError("A file needs a name: the path is the resource itself.")
+    def _read_sync(self, relative: str) -> bytes:
         try:
             data = self._fs.cat_file(self._full(relative))
         except FileNotFoundError:
-            raise FileNotFoundError(f"'{path}' is not in resource {self.id!r}") from None
+            raise FileNotFoundError(f"'{relative}' is not in resource {self.id!r}") from None
         return bytes(data)
 
-    def _write_sync(self, path: str, data: bytes) -> None:
-        self._refuse_read_only(path)
-        relative = relative_path(path)
-        if not relative:
-            raise ResourceError("A file needs a name: the path is the resource itself.")
+    def _write_sync(self, relative: str, data: bytes) -> None:
         fs = self._fs
         target = self._full(relative)
         fs.makedirs(posixpath.dirname(target), exist_ok=True)
         fs.pipe_file(target, data)
 
-    def _stat_sync(self, path: str) -> ResourceEntry | None:
-        relative = relative_path(path)
+    def _stat_sync(self, relative: str) -> ResourceEntry | None:
         try:
             info = self._fs.info(self._full(relative))
         except FileNotFoundError:
@@ -186,14 +176,14 @@ class RemoteStoreResource(Resource):
         entry = self._entry(info)
         return ResourceEntry(relative, entry.is_dir, entry.size)
 
-    async def list(self, path: str = "") -> builtins.list[ResourceEntry]:
-        return await asyncio.to_thread(self._list_sync, path)
+    async def _list(self, relative: str) -> builtins.list[ResourceEntry]:
+        return await asyncio.to_thread(self._list_sync, relative)
 
-    async def read(self, path: str) -> bytes:
-        return await asyncio.to_thread(self._read_sync, path)
+    async def _read(self, relative: str) -> bytes:
+        return await asyncio.to_thread(self._read_sync, relative)
 
-    async def write(self, path: str, data: bytes) -> None:
-        await asyncio.to_thread(self._write_sync, path, data)
+    async def _write(self, relative: str, data: bytes) -> None:
+        await asyncio.to_thread(self._write_sync, relative, data)
 
-    async def stat(self, path: str) -> ResourceEntry | None:
-        return await asyncio.to_thread(self._stat_sync, path)
+    async def _stat(self, relative: str) -> ResourceEntry | None:
+        return await asyncio.to_thread(self._stat_sync, relative)

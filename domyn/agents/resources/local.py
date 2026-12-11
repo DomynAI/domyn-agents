@@ -24,7 +24,6 @@ from domyn.agents.resources.base import (
     Resource,
     ResourceEntry,
     ResourceError,
-    relative_path,
 )
 
 
@@ -87,19 +86,14 @@ class LocalDirResource(Resource):
                 )
         return target
 
-    def _read_sync(self, path: str) -> bytes:
-        relative = relative_path(path)
+    def _read_sync(self, relative: str) -> bytes:
         for root in self.local_roots():
             candidate = self._candidate(root, relative)
             if candidate is not None and candidate.is_file():
                 return candidate.read_bytes()
-        raise FileNotFoundError(f"'{path}' is not in resource {self.id!r}")
+        raise FileNotFoundError(f"'{relative}' is not in resource {self.id!r}")
 
-    def _write_sync(self, path: str, data: bytes) -> None:
-        self._refuse_read_only(path)
-        relative = relative_path(path)
-        if not relative:
-            raise ResourceError("A file needs a name: the path is the resource itself.")
+    def _write_sync(self, relative: str, data: bytes) -> None:
         primary = self.local_roots()[0]
         if not primary.is_dir() or is_link(primary):
             raise ResourceError(
@@ -110,8 +104,7 @@ class LocalDirResource(Resource):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
-    def _list_sync(self, path: str) -> builtins.list[ResourceEntry]:
-        relative = relative_path(path)
+    def _list_sync(self, relative: str) -> builtins.list[ResourceEntry]:
         found: dict[str, ResourceEntry] = {}
         for root in self.local_roots():
             if not relative and root.is_file() and not is_link(root):
@@ -131,8 +124,7 @@ class LocalDirResource(Resource):
                 )
         return [found[name] for name in sorted(found)]
 
-    def _stat_sync(self, path: str) -> ResourceEntry | None:
-        relative = relative_path(path)
+    def _stat_sync(self, relative: str) -> ResourceEntry | None:
         for root in self.local_roots():
             candidate = self._candidate(root, relative)
             if candidate is None or not candidate.exists():
@@ -141,17 +133,17 @@ class LocalDirResource(Resource):
             return ResourceEntry(relative, is_dir, None if is_dir else candidate.stat().st_size)
         return None
 
-    async def list(self, path: str = "") -> builtins.list[ResourceEntry]:
-        return await asyncio.to_thread(self._list_sync, path)
+    async def _list(self, relative: str) -> builtins.list[ResourceEntry]:
+        return await asyncio.to_thread(self._list_sync, relative)
 
-    async def read(self, path: str) -> bytes:
-        return await asyncio.to_thread(self._read_sync, path)
+    async def _read(self, relative: str) -> bytes:
+        return await asyncio.to_thread(self._read_sync, relative)
 
-    async def write(self, path: str, data: bytes) -> None:
-        await asyncio.to_thread(self._write_sync, path, data)
+    async def _write(self, relative: str, data: bytes) -> None:
+        await asyncio.to_thread(self._write_sync, relative, data)
 
-    async def stat(self, path: str) -> ResourceEntry | None:
-        return await asyncio.to_thread(self._stat_sync, path)
+    async def _stat(self, relative: str) -> ResourceEntry | None:
+        return await asyncio.to_thread(self._stat_sync, relative)
 
     # -- mount view --------------------------------------------------------
 

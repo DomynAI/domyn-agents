@@ -87,7 +87,8 @@ def relative_path(path: str) -> str:
     something inside the resource. ``""`` and ``"."`` are the resource itself.
     """
     raw = str(path).replace("\\", "/")
-    if raw.startswith(("/", "~")):
+    # A drive (`C:`) too: on Windows, joining it to a folder replaces the folder.
+    if raw.startswith(("/", "~")) or (len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha()):
         raise ResourceError(f"'{path}' is not relative to the resource. Use a relative path.")
     normalized = posixpath.normpath(raw) if raw else "."
     if normalized == ".." or normalized.startswith("../"):
@@ -149,29 +150,54 @@ class Resource(BaseModel, ABC):
         return f"{self.type} {self.id!r}"
 
     # -- file-store view ---------------------------------------------------
+    #
+    # The four calls check what they are given here, once for every type: a path
+    # outside the resource and a write to a read-only one never reach a subclass,
+    # which implements the `_` methods below on a path already inside it.
 
-    @abstractmethod
     async def list(self, path: str = "") -> builtins.list[ResourceEntry]:
         """What a folder holds, sorted by name; empty when it does not exist."""
+        return await self._list(relative_path(path))
 
-    @abstractmethod
     async def read(self, path: str) -> bytes:
         """A file's contents. ``FileNotFoundError`` when there is none."""
+        return await self._read(self._file(path))
 
-    @abstractmethod
     async def write(self, path: str, data: bytes) -> None:
         """Create or replace a file. Refused on a read-only resource."""
+        if self.read_only:
+            raise ResourceError(f"Resource {self.id!r} is read-only: '{path}' was not written.")
+        await self._write(self._file(path), data)
 
-    @abstractmethod
     async def stat(self, path: str) -> ResourceEntry | None:
         """The entry at ``path``, or ``None`` when there is nothing there."""
+        return await self._stat(relative_path(path))
 
     async def read_text(self, path: str) -> str:
         return (await self.read(path)).decode("utf-8", errors="replace")
 
-    def _refuse_read_only(self, path: str) -> None:
-        if self.read_only:
-            raise ResourceError(f"Resource {self.id!r} is read-only: '{path}' was not written.")
+    @staticmethod
+    def _file(path: str) -> str:
+        relative = relative_path(path)
+        if not relative:
+            raise ResourceError("A file needs a name: the path is the resource itself.")
+        return relative
+
+    # A subclass implements these. `relative` is inside the resource, as
+    # `relative_path` gives it: forward slashes, no `..`, no leading `/` or `~`,
+    # `""` for the resource itself (never for `_read` and `_write`).
+
+    @abstractmethod
+    async def _list(self, relative: str) -> builtins.list[ResourceEntry]: ...
+
+    @abstractmethod
+    async def _read(self, relative: str) -> bytes: ...
+
+    @abstractmethod
+    async def _write(self, relative: str, data: bytes) -> None: ...
+
+    @abstractmethod
+    async def _stat(self, relative: str) -> ResourceEntry | None: ...
 
     # -- mount view --------------------------------------------------------
 

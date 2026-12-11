@@ -34,27 +34,26 @@ class InMemoryResource(Resource):
                 parent = posixpath.dirname(parent)
         return found
 
-    async def list(self, path: str = "") -> builtins.list[ResourceEntry]:
-        base = relative_path(path)
+    async def _list(self, relative: str) -> builtins.list[ResourceEntry]:
         children: dict[str, ResourceEntry] = {}
         for name in [*self._data, *self._folders()]:
             parent = posixpath.dirname(name)
-            if parent == base:
+            if parent == relative:
                 children[name] = ResourceEntry(name, name not in self._data)
         return [children[k] for k in sorted(children)]
 
-    async def read(self, path: str) -> bytes:
+    async def _read(self, relative: str) -> bytes:
         try:
-            return self._data[relative_path(path)]
+            return self._data[relative]
         except KeyError:
-            raise FileNotFoundError(path) from None
+            raise FileNotFoundError(relative) from None
 
-    async def write(self, path: str, data: bytes) -> None:
-        self._refuse_read_only(path)
-        self._data[relative_path(path)] = data
+    async def _write(self, relative: str, data: bytes) -> None:
+        self._data[relative] = data
 
-    async def stat(self, path: str) -> ResourceEntry | None:
-        name = relative_path(path)
-        if name in self._data:
-            return ResourceEntry(name, False, len(self._data[name]))
-        return ResourceEntry(name, True) if name in self._folders() or not name else None
+    async def _stat(self, relative: str) -> ResourceEntry | None:
+        if relative in self._data:
+            return ResourceEntry(relative, False, len(self._data[relative]))
+        return (
+            ResourceEntry(relative, True) if relative in self._folders() or not relative else None
+        )
