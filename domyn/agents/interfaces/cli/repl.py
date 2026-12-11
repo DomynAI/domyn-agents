@@ -102,7 +102,7 @@ from domyn.agents.interfaces.cli.voice import (
 from domyn.agents.llm.base import TokenUsage
 from domyn.agents.loader import load_application_from_file
 from domyn.agents.logger import get_logger
-from domyn.agents.planner_strategy.context_management.compaction.exclusion import REQUEST_TOO_LONG
+from domyn.agents.planner_strategy.context_management.compaction.exclusion import ExclusionError
 from domyn.agents.planner_strategy.context_management.compaction.usage import (
     CONTEXT_USAGE_METADATA_KEY,
     ContextUsage,
@@ -1469,7 +1469,7 @@ class Repl:
         """
         metadata = event.metadata or {}
         usage = self._state.last_usage
-        if event.error_code == REQUEST_TOO_LONG:
+        if event.error_code == ExclusionError.REQUEST_TOO_LONG:
             # After a rejection the window in use is the one the rejection stated, not the
             # config's: no hint about where it is declared.
             if not metadata.get("rejected"):

@@ -72,10 +72,7 @@ from domyn.agents.core import (
 from domyn.agents.interfaces.cli.calls import as_written, summary
 from domyn.agents.interfaces.cli.markdown import MarkdownStream, render_markdown
 from domyn.agents.memory.managers.base import MemoryAsset
-from domyn.agents.planner_strategy.context_management.compaction.exclusion import (
-    CONVERSATION_TOO_LONG,
-    REQUEST_TOO_LONG,
-)
+from domyn.agents.planner_strategy.context_management.compaction.exclusion import ExclusionError
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -936,7 +933,7 @@ class EventRenderer:
         detail = next((c for c in candidates if c.strip()), "")
 
         code = str(getattr(event, "error_code", "") or "")
-        if code in (REQUEST_TOO_LONG, CONVERSATION_TOO_LONG) and detail:
+        if code in ExclusionError and detail:
             # Written for the person who sent it: the event type and code add nothing.
             self._work(detail, "error")
             return

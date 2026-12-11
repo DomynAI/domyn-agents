@@ -26,10 +26,8 @@ from domyn.agents.planner_strategy.context_management.compaction.estimation impo
     HeuristicEstimator,
 )
 from domyn.agents.planner_strategy.context_management.compaction.exclusion import (
-    CONVERSATION_TOO_LONG,
-    REQUEST_TOO_LONG,
     Exclusion,
-    ExclusionKind,
+    ExclusionError,
     OversizeGuard,
     with_exclusion_notes,
 )
@@ -696,30 +694,23 @@ class Compactor(BaseModel):
     ) -> BaseEvent:
         """The event saying what ``OversizeGuard`` left out, ending the turn unless only
         earlier messages were."""
-        if exclusion.kind == ExclusionKind.EARLIER_MESSAGES:
+        if exclusion.error_code is None:
             return self.exclusion_event(exclusion.excluded, author)
-        if exclusion.kind == ExclusionKind.REQUEST_TOO_LONG:
+        if exclusion.error_code == ExclusionError.REQUEST_TOO_LONG:
             return self.request_too_long_refusal(
-                exclusion.request_tokens or 0, exclusion.window, author, rejected
-            )
-        if exclusion.kind == ExclusionKind.REQUEST_PRESUMED_TOO_LONG:
-            return self.refusal(
-                REQUEST_TOO_LONG,
-                "The model rejected the request as too long, and the conversation cannot be "
-                "shortened further: the request was not sent, and is left out of this "
-                "conversation. A shorter one, or a file to read instead, can be sent.",
-                author,
-                rejected=rejected,
+                exclusion.request_tokens, exclusion.window, author, rejected
             )
         return self.refusal(
-            CONVERSATION_TOO_LONG,
+            ExclusionError.CONVERSATION_TOO_LONG,
             "The model rejected the request as too long, and the conversation cannot be "
             "shortened further. Start a new conversation.",
             author,
             rejected=rejected,
         )
 
-    def refusal(self, code: str, text: str, author: str, rejected: bool = False) -> BaseEvent:
+    def refusal(
+        self, code: ExclusionError, text: str, author: str, rejected: bool = False
+    ) -> BaseEvent:
         """The event ending a turn whose request cannot be sent (``REQUEST_TOO_LONG``,
         ``CONVERSATION_TOO_LONG``), with ``rejected`` in its metadata when the provider
         rejected it: the window in use is then no fact about the model."""
@@ -727,23 +718,33 @@ class Compactor(BaseModel):
             event_type=ExecutionEventType.ERROR_OCCURRED,
             author=author,
             content=[Part(text=text)],
-            error_code=code,
+            error_code=code.value,
             error_message=text,
             metadata={"rejected": True} if rejected else {},
         )
 
     def request_too_long_refusal(
-        self, tokens: int, window: int | None, author: str, rejected: bool = False
+        self, tokens: int | None, window: int | None, author: str, rejected: bool = False
     ) -> BaseEvent:
         """The request alone is over the window, quoted only when known: a stand-in for
-        one (half a rejected request) is no fact about the model."""
+        one (half a rejected request) is no fact about the model. With no ``tokens`` it
+        is only presumed too long, from a rejection nothing else could answer."""
+        if tokens is None:
+            return self.refusal(
+                ExclusionError.REQUEST_TOO_LONG,
+                "The model rejected the request as too long, and the conversation cannot be "
+                "shortened further: the request was not sent, and is left out of this "
+                "conversation. A shorter one, or a file to read instead, can be sent.",
+                author,
+                rejected=rejected,
+            )
         size = (
             f"the model's context window holds {window:,}"
             if window
             else "the model rejected the request as too long"
         )
         return self.refusal(
-            REQUEST_TOO_LONG,
+            ExclusionError.REQUEST_TOO_LONG,
             f"The request is about {tokens:,} tokens and {size}: it was not sent, and is "
             "left out of this conversation. A shorter one, or a file to read instead, can "
             "be sent.",
