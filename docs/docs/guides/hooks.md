@@ -94,6 +94,10 @@ A tool hook cannot stop the call.
 
 ### LLM request hooks
 
+During a runner turn, `request.conversation_id` contains the stored conversation ID.
+It is read-only request metadata and is separate from the model payload and
+`run_config`. It is `None` on requests made outside the runner.
+
 A `PRE_LLM_CALL` hook runs inside an LLM provider, right before it sends a request, and is attached to the provider rather than to an agent: it runs on **every** request to that model, the agent's own and the ones made for it (the compaction summary, memory, skill search, `read_image`). Retries are requests too, so it runs again on each.
 
 `request` is an `LLMRequest`: `headers` and `payload` are what an updater may change; `provider_type`, `provider_name`, `model_name`, `url` and `stream` say which request it is, and cannot be changed. The payload is in the provider's own format: the Responses API for `openai`, the Messages API for `anthropic`, chat completions for the others. An updater returns the request, or `{"new_llm_request": ...}`, and only the `headers` and `payload` it gives are used:

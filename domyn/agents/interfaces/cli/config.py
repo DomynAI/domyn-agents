@@ -125,6 +125,7 @@ PROVIDER_HINTS: dict[str, dict[str, str]] = {
         "models": "https://docs.claude.com/en/docs/about-claude/models",
     },
     "open_router": {"env": "OPENROUTER_API_KEY", "models": "https://openrouter.ai/models"},
+    "opencode_go": {"env": "OPENCODE_API_KEY", "models": "https://opencode.ai/docs/console/go/"},
     "cerebras": {"env": "CEREBRAS_API_KEY", "models": "https://inference-docs.cerebras.ai/models"},
     "vllm": {"env": "VLLM_API_KEY", "models": "your vLLM deployment"},
 }

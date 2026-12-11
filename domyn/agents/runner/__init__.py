@@ -73,7 +73,12 @@ from domyn.agents.hooks.base import HookError, HookResult, HookType
 from domyn.agents.hooks.function_hook import FunctionHook
 from domyn.agents.instructions import AgentInstructions, InstructionRuntime
 from domyn.agents.instructions.conditional import apply as apply_conditional_instructions
-from domyn.agents.llm.base import BaseLLMProvider, LLMResponse, filter_run_config
+from domyn.agents.llm.base import (
+    BaseLLMProvider,
+    LLMResponse,
+    _request_conversation_id,
+    filter_run_config,
+)
 from domyn.agents.llm.context_window import resolve_context_window
 from domyn.agents.llm.delegate import DelegateLLMProvider
 from domyn.agents.logger import get_logger
@@ -1196,8 +1201,9 @@ class Runner:
         """
         registered: list[tuple[str, str]] = []
         on_stop: list[Callable[[], Awaitable[None]]] = []
+        resolved_id = None
         try:
-            async for event in self._run(
+            inner = self._run(
                 application_name,
                 user_id,
                 user_input,
@@ -1209,8 +1215,20 @@ class Runner:
                 metadata,
                 registered,
                 on_stop,
-            ):
-                yield event
+            )
+            async with contextlib.aclosing(inner):
+                while True:
+                    # The first step resolves the persisted ID. Rebind it on
+                    # later steps, which may be advanced by a different task.
+                    token = _request_conversation_id.set(resolved_id)
+                    try:
+                        event = await anext(inner)
+                        resolved_id = _request_conversation_id.get()
+                    except StopAsyncIteration:
+                        break
+                    finally:
+                        _request_conversation_id.reset(token)
+                    yield event
         finally:
             for key in registered:
                 self.injection_queue.pop(key, None)
@@ -1270,6 +1288,7 @@ class Runner:
             entrypoint=entrypoint,
             conversation_id=conversation_id,
         )
+        _request_conversation_id.set(state.conversation_id)
         if on_stop is not None:
             state.on_stop = on_stop
         state.tool_slots = asyncio.Semaphore(self.max_parallel_tool_calls)
