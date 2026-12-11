@@ -83,10 +83,6 @@ class Ledger:
             get_logger().warning(f"discarding an unreadable compaction record for {key}")
             return CompactionRecord()
 
-    def generation(self, state: dict[str, Any] | None, key: str) -> int:
-        """The generation of the record the next request renders with."""
-        return self.record(state, key).generation
-
     def add_pruned(
         self, state: dict[str, Any] | None, key: str, event_ids: Iterable[str]
     ) -> CompactionRecord:
