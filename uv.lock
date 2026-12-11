@@ -1054,7 +1054,7 @@ cli = [
     { name = "prompt-toolkit" },
 ]
 gcs = [
-    { name = "gcsfs" },
+    { name = "gcsfs", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
 ]
 kafka = [
     { name = "aiokafka" },
@@ -1114,7 +1114,7 @@ requires-dist = [
     { name = "fastmcp", specifier = ">=4.1.2,<5.0.0" },
     { name = "firecrawl-anydoc", specifier = ">=0.2.4,<0.3" },
     { name = "fsspec", marker = "extra == 'remote'", specifier = ">=2024.6.0" },
-    { name = "gcsfs", marker = "extra == 'gcs'", specifier = ">=2024.6.0" },
+    { name = "gcsfs", marker = "(platform_machine != 'ARM64' and extra == 'gcs') or (sys_platform != 'win32' and extra == 'gcs')", specifier = ">=2024.6.0" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "httpx-sse", specifier = ">=0.4.0" },
     { name = "httpx2", specifier = ">=2.13.0" },

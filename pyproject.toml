@@ -128,8 +128,11 @@ remote = [
 s3 = [
     "s3fs>=2024.6.0",
 ]
+# gcsfs needs grpcio, which has no wheel for Windows on ARM and does not build
+# there from its sdist: there the extra installs nothing, and a gs:// resource
+# says its backend is missing.
 gcs = [
-    "gcsfs>=2024.6.0",
+    "gcsfs>=2024.6.0; sys_platform != 'win32' or platform_machine != 'ARM64'",
 ]
 azure = [
     "adlfs>=2024.4.1",
