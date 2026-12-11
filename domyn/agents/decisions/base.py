@@ -24,7 +24,7 @@ from domyn.agents.decisions.models import (
 )
 from domyn.agents.logger import get_logger
 
-# Same ratio as HeuristicEstimator (context_management/budget.py), duplicated
+# Same ratio as HeuristicEstimator (context_management/compaction/estimation.py), duplicated
 # rather than imported to keep this package free of the planner machinery. It
 # only has to avoid *under*-estimating; see _state_tokens for why that matters
 # more here than it does there.

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from domyn.agents.planner_strategy.context_management.budget import ContextUsage
+from domyn.agents.planner_strategy.context_management.compaction.usage import ContextUsage
 
 if TYPE_CHECKING:
     from pathlib import Path

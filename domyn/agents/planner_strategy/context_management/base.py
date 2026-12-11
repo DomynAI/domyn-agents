@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Any, Self
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from domyn.agents.core import BaseAgent, BaseEvent, InteractionContext, Part
-from domyn.agents.planner_strategy.context_management.budget import (
+from domyn.agents.planner_strategy.context_management.compaction.estimation import (
     HeuristicEstimator,
 )
 from domyn.agents.planner_strategy.prompting.base import BasePrompting

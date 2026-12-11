@@ -27,7 +27,7 @@ from domyn.agents.llm import (
     ToolCallFunction,
 )
 from domyn.agents.planner_strategy import ToolUsePlannerStrategy
-from domyn.agents.planner_strategy.context_management.compaction import read_record
+from domyn.agents.planner_strategy.context_management.compaction.state import read_record
 
 
 class _ToolCallingProvider(BaseLLMProvider):

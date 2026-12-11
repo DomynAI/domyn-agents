@@ -1,7 +1,7 @@
 """The model chooses what to compact: ``compact_context``.
 
-Offered by ``AgenticCompaction`` (``compaction.py``), which the configuration selects
-as its compaction strategy. The model names the calls to compact by number: every
+Offered by ``AgenticCompaction`` (``strategies/agentic.py``), which the configuration
+selects as its compaction strategy. The model names the calls to compact by number: every
 response of the model that called tools has one, from 1, shared by all its calls, and
 each tool result the model is shown starts with it (``with_call_numbers``), with the
 estimated size of the call and of the result. The numbers are counted on the
@@ -37,30 +37,36 @@ from domyn.agents.planner_strategy.context_injection import (
     insert_turn_context,
     turn_context_messages,
 )
-from domyn.agents.planner_strategy.context_management.budget import (
-    CONTEXT_USAGE_METADATA_KEY,
-    ContextUsage,
-    TokenEstimator,
-)
-from domyn.agents.planner_strategy.context_management.compaction import (
+from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
+from domyn.agents.planner_strategy.context_management.compaction.estimation import TokenEstimator
+from domyn.agents.planner_strategy.context_management.compaction.messages import (
     SUMMARY_SOURCE_PREFIX,
-    AgenticCompaction,
-    CompactionRecord,
-    Compactor,
-    SummaryOrigin,
-    SummarySpan,
-    ToolResultPruner,
     _clean_boundary,
     _exclusive_event_ids,
     _last_requests,
-    absorb_adjacent_summaries,
+    is_summary_message,
+)
+from domyn.agents.planner_strategy.context_management.compaction.pruning import ToolResultPruner
+from domyn.agents.planner_strategy.context_management.compaction.state import (
+    CompactionRecord,
+    SummaryOrigin,
+    SummarySpan,
     add_to_record,
     compaction_key,
-    is_summary_message,
     read_record,
     record_summary,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
+    AgenticCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.summaries import (
+    absorb_adjacent_summaries,
     restore_summaries,
     with_detached_reasoning,
+)
+from domyn.agents.planner_strategy.context_management.compaction.usage import (
+    CONTEXT_USAGE_METADATA_KEY,
+    ContextUsage,
 )
 from domyn.agents.tools.function_tool import FunctionTool
 

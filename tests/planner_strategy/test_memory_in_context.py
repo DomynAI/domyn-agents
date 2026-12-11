@@ -17,12 +17,12 @@ from domyn.agents.interfaces.cli import context_view
 from domyn.agents.interfaces.cli.theme import Theme
 from domyn.agents.llm.base import LLMMessage, LLMResponse
 from domyn.agents.memory.managers import FilesystemMemoryManager
-from domyn.agents.planner_strategy.context_management.budget import (
+from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
+from domyn.agents.planner_strategy.context_management.compaction.usage import (
     CONTEXT_USAGE_METADATA_KEY,
     ContextUsage,
     measure,
 )
-from domyn.agents.planner_strategy.context_management.compaction import Compactor
 from domyn.agents.planner_strategy.tool_use import ToolUsePlannerStrategy
 from domyn.agents.planner_strategy.tool_use_thought import ToolUseWithThoughtPlannerStrategy
 from tests.planner_strategy.test_tool_use import make_context, make_mock_agent

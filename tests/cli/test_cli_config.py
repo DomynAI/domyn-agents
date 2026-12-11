@@ -620,7 +620,9 @@ class TestChoosingHowTheSessionShortensItself:
     and be unreachable, which is the failure this feature has already had once."""
 
     def _compactor(self, **compaction: object) -> object:
-        from domyn.agents.planner_strategy.context_management.compaction import build_compactor
+        from domyn.agents.planner_strategy.context_management.compaction.config import (
+            build_compactor,
+        )
 
         return build_compactor(cfg.CompactionConfig(**compaction))  # type: ignore[arg-type]
 

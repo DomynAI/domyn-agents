@@ -17,18 +17,22 @@ import pytest
 
 from domyn.agents.core import BaseEvent, ExecutionEventType, Part, ToolAction
 from domyn.agents.llm import LLMMessage, LLMToolCall, ToolCallFunction
-from domyn.agents.planner_strategy.context_management.budget import (
-    CONTEXT_USAGE_METADATA_KEY,
-    ContextUsage,
-)
-from domyn.agents.planner_strategy.context_management.compaction import (
-    CompactionPlan,
-    CompactionPolicy,
-    Compactor,
-    NoOpCompaction,
-    PruneOnlyCompaction,
+from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
+from domyn.agents.planner_strategy.context_management.compaction.plan import CompactionPlan
+from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
+from domyn.agents.planner_strategy.context_management.compaction.state import (
     add_to_record,
     read_record,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.noop import (
+    NoOpCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.strategies.prune_only import (
+    PruneOnlyCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.usage import (
+    CONTEXT_USAGE_METADATA_KEY,
+    ContextUsage,
 )
 
 AGENT = "Assistant"
@@ -336,7 +340,9 @@ class TestTheAutomaticPathRecordsToo:
     async def test_a_message_with_no_source_event_is_pruned_but_not_recorded(self) -> None:
         """Count and record are different numbers, and pretending otherwise would
         imply the record covers everything."""
-        from domyn.agents.planner_strategy.context_management.compaction import ToolResultPruner
+        from domyn.agents.planner_strategy.context_management.compaction.pruning import (
+            ToolResultPruner,
+        )
 
         message = LLMMessage(role="tool", tool_call_id="c", name="t", content="x" * 5_000)
         _, count, ids = ToolResultPruner().prune_reporting([message], over_chars=200)
