@@ -234,16 +234,16 @@ class Compactor(BaseModel):
     ) -> Budget:
         """``ContextMeter.budget``, with what the strategy and the record decide."""
         return self.meter.budget(
-            messages,
-            tool_defs,
-            turn_context,
-            state,
-            agent,
-            window,
-            key,
-            self._generation(state, agent, key),
-            self._threshold_cap,
-            None if self.strategy.caps_threshold else self._target_tokens,
+            messages=messages,
+            tool_defs=tool_defs,
+            turn_context=turn_context,
+            state=state,
+            agent=agent,
+            window=window,
+            key=key,
+            generation=self._generation(state, agent, key),
+            cap=self._threshold_cap,
+            target=None if self.strategy.caps_threshold else self._target_tokens,
         )
 
     @property
@@ -593,15 +593,15 @@ class Compactor(BaseModel):
         """``ContextMeter.usage``: the threshold only when a compaction will happen, and
         the one ``assess`` checks against."""
         return self.meter.usage(
-            messages,
-            tool_defs,
-            agent,
-            state,
-            turn_context,
-            key,
-            self._generation(state, agent, key),
-            self.strategy_name,
-            self._threshold_cap,
+            messages=messages,
+            tool_defs=tool_defs,
+            agent=agent,
+            state=state,
+            turn_context=turn_context,
+            key=key,
+            generation=self._generation(state, agent, key),
+            strategy=self.strategy_name,
+            cap=self._threshold_cap,
         )
 
     # --- messages no request can carry ---------------------------------------
@@ -702,7 +702,7 @@ class Compactor(BaseModel):
             return self.request_too_long_refusal(
                 exclusion.request_tokens or 0, exclusion.window, author, rejected
             )
-        if exclusion.kind == ExclusionKind.LAST_REQUEST:
+        if exclusion.kind == ExclusionKind.REJECTED_REQUEST:
             return self.refusal(
                 REQUEST_TOO_LONG,
                 "The model rejected the request as too long, and the conversation cannot be "
