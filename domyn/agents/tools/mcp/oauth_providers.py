@@ -444,6 +444,36 @@ _mcp_oauth_utils.get_client_metadata_scopes = _patched_get_client_metadata_scope
 _mcp_oauth2.get_client_metadata_scopes = _patched_get_client_metadata_scopes  # type: ignore[attr-defined]
 
 
+# --- Workaround for a root issuer advertised with its trailing slash -------
+#
+# Google's protected resource metadata (Gmail MCP, and any server it
+# authorizes) lists "https://accounts.google.com/" in authorization_servers,
+# while its authorization server metadata names "https://accounts.google.com"
+# as issuer. The SDK takes the PRM entry as the expected issuer and compares it
+# with the metadata's as exact strings (`validate_metadata_issuer`, RFC 8414
+# §3.3), so the 401-triggered flow fails with "Authorization server metadata
+# issuer mismatch" before any authorization. The SDK already treats the two
+# forms as the same issuer elsewhere (`issuers_match`: on the no-PRM path and
+# for stored client credentials), just not on this one, so the check itself
+# is relaxed to `issuers_match`. The advertised value is left as it is: a
+# server whose issuer does end in the slash (Auth0's) still matches exactly.
+# Patching the check rather than `_select_authorization_server` also covers
+# the providers that override the selection (the SDK's client-credentials
+# ones), since every flow goes through it.
+
+_original_validate_metadata_issuer = _mcp_oauth_utils.validate_metadata_issuer
+
+
+def _patched_validate_metadata_issuer(oauth_metadata: OAuthMetadata, expected_issuer: str) -> None:
+    if _mcp_oauth_utils.issuers_match(str(oauth_metadata.issuer), expected_issuer):
+        return
+    _original_validate_metadata_issuer(oauth_metadata, expected_issuer)
+
+
+_mcp_oauth_utils.validate_metadata_issuer = _patched_validate_metadata_issuer
+_mcp_oauth2.validate_metadata_issuer = _patched_validate_metadata_issuer  # type: ignore[attr-defined]
+
+
 # --- Serialize concurrent authorization round trips sharing a callback port -
 #
 # `callback_port` defaults to the same `DEFAULT_OAUTH_CALLBACK_PORT` for
