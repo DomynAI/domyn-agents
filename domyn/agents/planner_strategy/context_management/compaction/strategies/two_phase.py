@@ -1,6 +1,6 @@
 """``two_phase``, the default: prune, then summarize the middle when pruning is not enough."""
 
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from pydantic import Field
 
@@ -38,6 +38,11 @@ from domyn.agents.planner_strategy.context_management.compaction.summaries impor
     restore_summaries,
     with_detached_reasoning,
 )
+
+if TYPE_CHECKING:
+    from domyn.agents.planner_strategy.context_management.compaction.config import (
+        CompactionConfig,
+    )
 
 
 class TwoPhaseCompaction(CompactionStrategy):
@@ -83,6 +88,17 @@ class TwoPhaseCompaction(CompactionStrategy):
             "the default, stops at the threshold itself; 0 always summarizes."
         ),
     )
+
+    @classmethod
+    def from_config(cls, config: "CompactionConfig") -> Self:
+        strategy = super().from_config(config)
+        if config.reasoning is not None:
+            strategy.summarizer = strategy.summarizer.model_copy(
+                update={"reasoning": config.reasoning}
+            )
+        if config.prune_target is not None:
+            strategy.prune_target = config.prune_target
+        return strategy
 
     async def compact(
         self,

@@ -336,23 +336,6 @@ class Compactor(BaseModel):
             state, key, before, self.ledger.record(state, key).generation, dropped
         )
 
-    def request_notice(
-        self, plan: CompactionPlan, tool_defs: list[dict[str, Any]] | None
-    ) -> str | None:
-        """The strategy's line on the context's usage, when it offered the model a tool
-        to act on it in this request (``tool_defs``): a line pointing to a tool the
-        model does not have would only mislead it."""
-        if not self.offers_model_tools(tool_defs):
-            return None
-        return self.strategy.request_notice(plan)
-
-    def offers_model_tools(self, tool_defs: list[dict[str, Any]] | None) -> bool:
-        """Whether a tool of the strategy (``model_tools``) is among ``tool_defs``."""
-        if not self.active:
-            return False
-        offered = {(definition.get("function") or {}).get("name") for definition in tool_defs or []}
-        return any(tool.name in offered for tool in self.strategy.model_tools())
-
     async def apply(
         self,
         messages: list[LLMMessage],
@@ -494,22 +477,14 @@ class Compactor(BaseModel):
         3. A message over twice the window is left out before compacting: a summary
            would buy nothing.
         4. Decide, compact, record (``run``).
-        5. Measured before the call tags and the usage line are added: the provider
-           counts them, so the correction its count gives carries them.
+        5. Measured before the strategy's own additions (``prepare_request``): the
+           provider counts them, so the correction its count gives carries them.
         """
-        # The numbering and the tags are `compact_context`'s, a module that needs this one.
-        from domyn.agents.planner_strategy.context_management.compaction.strategies.compact_context import (
-            call_numbers,
-            with_call_numbers,
-            with_usage_notice,
-        )
-
         turn.tool_defs = tool_defs
         turn.turn_context = turn_context
         turn.ended = False
         agent, state, key = turn.agent, turn.state, turn.key
-        offers_tools = self.offers_model_tools(tool_defs)
-        numbers = call_numbers(messages) if offers_tools else {}
+        rendered = messages
         messages = self.ledger.replay(messages, state, key)
         messages, exclusion = self.guard.exclude_oversized(
             messages, agent, tool_defs, turn_context, state, key, own_requests=turn.own_requests
@@ -534,15 +509,13 @@ class Compactor(BaseModel):
         turn.conversation = messages
         messages = insert_turn_context(list(messages), turn_context or [])
         turn.usage = self.usage_metadata(messages, tool_defs, agent, state, turn_context, key)
-        # The numbers the model names calls by and how full the context is, for a
-        # strategy that lets it compact (`agentic`), at the end of this request alone:
-        # neither is stored, so they never pile up in the history, and the usage line
-        # goes once the context is smaller.
-        if offers_tools:
-            messages = with_call_numbers(messages, numbers, self.estimator)
-        notice = self.request_notice(plan, tool_defs)
-        if notice:
-            messages = with_usage_notice(messages, notice)
+        # For this request alone, never stored: what the strategy adds (`agentic`: the
+        # numbers the model names calls by, and how full the context is) never piles up
+        # in the history.
+        if self.active:
+            messages = self.strategy.prepare_request(
+                messages, rendered, plan, tool_defs, self.estimator
+            )
         turn.messages = messages
 
     async def recover(

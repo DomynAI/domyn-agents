@@ -1,11 +1,13 @@
 """What every compaction strategy is: the replaceable part of compaction."""
 
 from abc import ABC, abstractmethod
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict
 
 from domyn.agents.llm.base import LLMMessage
+from domyn.agents.logger import get_logger
+from domyn.agents.planner_strategy.context_management.compaction.estimation import TokenEstimator
 from domyn.agents.planner_strategy.context_management.compaction.plan import (
     Budget,
     CompactionOutcome,
@@ -13,9 +15,20 @@ from domyn.agents.planner_strategy.context_management.compaction.plan import (
 )
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
 
+if TYPE_CHECKING:
+    from domyn.agents.planner_strategy.context_management.compaction.config import (
+        CompactionConfig,
+    )
+
 
 class CompactionStrategy(ABC, BaseModel):
-    """A way of making the conversation fit the window."""
+    """A way of making the conversation fit the window.
+
+    A new one is this class and a registration (``compaction_strategy``): it builds
+    itself from the configuration (``from_config``), and offers the model tools
+    (``model_tools``) and changes to a request (``prepare_request``) through hooks the
+    compactor calls for every strategy, so nothing else names it.
+    """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -53,6 +66,17 @@ class CompactionStrategy(ABC, BaseModel):
         context management.
         """
 
+    @classmethod
+    def from_config(cls, config: "CompactionConfig") -> Self:
+        """This strategy, as the configuration's ``compactor`` block describes it. The
+        default reads nothing of it, and warns about the keys only ``agentic`` reads."""
+        if config.fallback is not None or config.usage_notice_share is not None:
+            get_logger().warning(
+                f"`fallback` and `usage_notice_share` apply to the `agentic` strategy only, "
+                f"not to `{cls.type}`: ignored"
+            )
+        return cls()
+
     def model_tools(self) -> list[Any]:
         """Tools this strategy offers the model, to compact on its own (``FunctionTool``s).
 
@@ -61,9 +85,26 @@ class CompactionStrategy(ABC, BaseModel):
         resolves it, so a strategy that offers nothing changes no request."""
         return []
 
-    def request_notice(self, plan: "CompactionPlan") -> str | None:
-        """A line on the context's usage for the end of the request, or ``None``.
+    def offered(self, tool_defs: list[dict[str, Any]] | None) -> bool:
+        """Whether one of this strategy's ``model_tools`` is among ``tool_defs``, the
+        tools of a request: a line pointing to a tool the model does not have would
+        only mislead it."""
+        offered = {(definition.get("function") or {}).get("name") for definition in tool_defs or []}
+        return any(tool.name in offered for tool in self.model_tools())
 
-        Asked by the planner after ``assess`` with the plan it made, so the number is
-        the one the threshold is checked against. ``None`` by default."""
-        return None
+    def prepare_request(
+        self,
+        request: list[LLMMessage],
+        rendered: list[LLMMessage],
+        plan: CompactionPlan,
+        tool_defs: list[dict[str, Any]] | None,
+        estimator: TokenEstimator,
+    ) -> list[LLMMessage]:
+        """The request about to go out, with what this strategy adds to it alone, never
+        stored. Asked by the compactor last, for every strategy that acts: after the
+        request was measured, so the provider's count puts the additions in its
+        correction, with the plan made for it (``plan``), so a number is the one the
+        threshold is checked against. ``rendered`` is the conversation as rendered from
+        the events, before the record was put back: what was compacted is still there.
+        ``request`` unchanged by default."""
+        return request
