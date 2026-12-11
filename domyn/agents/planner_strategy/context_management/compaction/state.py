@@ -149,7 +149,7 @@ class CompactionRecord(BaseModel):
         default_factory=dict,
         description=(
             "Messages excluded from every request, by event id, with their estimated tokens: "
-            "the model's window could not hold them (`Compactor.exclude`)."
+            "the model's window could not hold them (`OversizeGuard.exclude`)."
         ),
     )
     generation: int = Field(

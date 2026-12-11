@@ -39,6 +39,7 @@ from domyn.agents.planner_strategy.context_management.compaction.config import (
     CompactionConfig,
     build_compactor,
 )
+from domyn.agents.planner_strategy.context_management.compaction.exclusion import ExclusionError
 from domyn.agents.planner_strategy.context_management.compaction.ledger import Ledger
 from domyn.agents.planner_strategy.context_management.compaction.messages import SUMMARY_MARKER
 from domyn.agents.planner_strategy.context_management.compaction.plan import (
@@ -251,7 +252,7 @@ class TestWhatItDoesWhenItActs:
         assert plan.needed
         outcome = await compactor.apply(messages, plan)
         assert outcome.changed
-        assert compactor.tokens_after(outcome.messages) < plan.current_tokens
+        assert compactor.meter.tokens(outcome.messages) < plan.current_tokens
 
     @pytest.mark.asyncio
     async def test_prune_only_calls_no_model(self, respx_mock: Any) -> None:
@@ -850,7 +851,7 @@ def _measured(compactor: Compactor, messages: list[LLMMessage], reported: int) -
     """State after the provider counted ``reported`` tokens for ``messages``."""
     state: dict[str, Any] = {}
     sent = compactor.usage_metadata(messages, None, _Agent(None), state)
-    compactor.observe({"prompt_tokens": reported}, sent, state, "Assistant")
+    compactor.meter.observe({"prompt_tokens": reported}, sent, state, "Assistant", 0)
     return state
 
 
@@ -920,8 +921,8 @@ class TestMeasuringFromTheProvidersCount:
         state: dict[str, Any] = {}
         usage = compactor.usage_metadata(sent, None, _Agent(None), state)
         counted_by = VLLMProvider(model_name="qwen", url=url)
-        compactor.observe(
-            {"prompt_tokens": 2 * _total(usage)}, usage, state, "Assistant", counted_by
+        compactor.meter.observe(
+            {"prompt_tokens": 2 * _total(usage)}, usage, state, "Assistant", 0, counted_by
         )
 
         def on(model: str) -> SimpleNamespace:
@@ -949,7 +950,9 @@ class TestARequestTheModelTook:
         compactor = _active()
         sent = {"context_usage": {"message_tokens": 200_000, "tool_definition_tokens": 0}}
 
-        assert compactor.observe({"prompt_tokens": 190_000}, sent, {}, "Assistant", provider)
+        assert compactor.meter.observe(
+            {"prompt_tokens": 190_000}, sent, {}, "Assistant", 0, provider
+        )
         assert provider.context_window == kept
 
     def test_its_answer_counts_too(self) -> None:
@@ -961,7 +964,7 @@ class TestARequestTheModelTook:
         sent = {"context_usage": {"message_tokens": 200_000, "tool_definition_tokens": 0}}
         usage = {"prompt_tokens": 190_000, "completion_tokens": 1_500}
 
-        assert _active().observe(usage, sent, {}, "Assistant", provider)
+        assert _active().meter.observe(usage, sent, {}, "Assistant", 0, provider)
         assert provider.context_window == 191_500
 
     def test_a_count_on_another_basis_raises_nothing(self) -> None:
@@ -971,7 +974,9 @@ class TestARequestTheModelTook:
         assume_context_window(provider, 150_000)
         sent = {"context_usage": {"message_tokens": 20_000, "tool_definition_tokens": 0}}
 
-        assert not _active().observe({"prompt_tokens": 190_000}, sent, {}, "Assistant", provider)
+        assert not _active().meter.observe(
+            {"prompt_tokens": 190_000}, sent, {}, "Assistant", 0, provider
+        )
         assert provider.context_window == 150_000
 
 
@@ -1047,7 +1052,9 @@ class TestTheCorrectionAfterACompaction:
         agent = _Agent(None)
         state: dict[str, Any] = {}
         sent = compactor.usage_metadata(conversation, None, agent, state)
-        compactor.observe({"prompt_tokens": int(_total(sent) * 2.4)}, sent, state, "Assistant")
+        compactor.meter.observe(
+            {"prompt_tokens": int(_total(sent) * 2.4)}, sent, state, "Assistant", 0
+        )
         agent.llm_provider.context_window = 1_000 + _total(sent)
         plan = compactor.assess(conversation, agent, state=state)
         assert plan.needed
@@ -1297,7 +1304,7 @@ class TestAMessageNoWindowHolds:
         ]
 
     def test_only_a_request_over_the_window_on_its_own_is_found(self) -> None:
-        found = _active().oversized_requests(self._pasted(40_000), _Agent(5_000))
+        found = _active().guard.oversized(self._pasted(40_000), _Agent(5_000))
         assert list(found) == ["paste"]
         assert found["paste"] >= 10_000
 
@@ -1305,15 +1312,15 @@ class TestAMessageNoWindowHolds:
         """A request that fits alone, not with the tool definitions sent beside it."""
         messages = self._pasted(12_000)
         tools = [{"type": "function", "function": {"name": "t", "description": "x" * 3_000}}]
-        assert _active().oversized_requests(messages, _Agent(2_250)) == {}
-        assert list(_active().oversized_requests(messages, _Agent(2_250), tools)) == ["paste"]
+        assert _active().guard.oversized(messages, _Agent(2_250)) == {}
+        assert list(_active().guard.oversized(messages, _Agent(2_250), tools)) == ["paste"]
 
     def test_a_message_estimated_a_little_over_the_window_goes_out(self) -> None:
         """Prose costs as little as half its estimate: only a rejection proves it too long."""
         compactor = _active()
         messages = self._pasted(16_500)
         agent = _Agent(5_000)
-        assert compactor.oversized_requests(messages, agent) == {}
+        assert compactor.guard.oversized(messages, agent) == {}
 
     def test_an_assumed_window_refuses_nothing(self) -> None:
         """A guess is no reason to refuse: a rejection decides."""
@@ -1325,11 +1332,13 @@ class TestAMessageNoWindowHolds:
         assume_context_window(provider, 5_000)
         agent = SimpleNamespace(name="Assistant", llm_provider=provider)
 
-        assert compactor.oversized_requests(messages, agent) == {}
-        assert list(compactor.oversized_requests(messages, agent, window=5_000)) == ["paste"]
-        assert compactor.waits_for_rejection(messages, agent, None, None), "compacted for nothing"
-        assert not compactor.waits_for_rejection(self._pasted(300), agent, None, None)
-        assert not compactor.waits_for_rejection(messages, _Agent(5_000), None, None)
+        assert compactor.guard.oversized(messages, agent) == {}
+        assert list(compactor.guard.oversized(messages, agent, window=5_000)) == ["paste"]
+        assert compactor.guard.waits_for_rejection(messages, agent, None, None), (
+            "compacted for nothing"
+        )
+        assert not compactor.guard.waits_for_rejection(self._pasted(300), agent, None, None)
+        assert not compactor.guard.waits_for_rejection(messages, _Agent(5_000), None, None)
 
     def test_an_assumed_window_the_model_took_compacts_nothing(self) -> None:
         """Only a size the window is not below: compacted against, a paste the model had
@@ -1341,7 +1350,7 @@ class TestAMessageNoWindowHolds:
         agent = SimpleNamespace(name="Assistant", llm_provider=provider)
         raise_assumed_window(provider, 6_000)
 
-        assert _active().waits_for_rejection(self._pasted(300), agent, None, None)
+        assert _active().guard.waits_for_rejection(self._pasted(300), agent, None, None)
         usage = _active().usage_metadata(self._pasted(300), None, agent)[CONTEXT_USAGE_METADATA_KEY]
         assert usage["threshold_tokens"] is None, "a threshold never reached"
         assert usage["strategy"] is not None
@@ -1359,23 +1368,23 @@ class TestAMessageNoWindowHolds:
         capped, uncapped = _active(max_context_tokens=500), _active(max_context_tokens=10_000)
 
         plan = capped.assess(messages, agent)
-        assert plan.needed and not capped.waits_for_rejection(
-            messages, agent, None, None, plan.budget
+        assert plan.needed and not capped.guard.waits_for_rejection(
+            messages, agent, None, None, plan.budget is not None and plan.budget.over_cap
         )
         usage = capped.usage_metadata(messages, None, agent)[CONTEXT_USAGE_METADATA_KEY]
         assert usage["threshold_tokens"] == 500
 
         plan = uncapped.assess(messages, agent)
-        assert plan.needed and uncapped.waits_for_rejection(
-            messages, agent, None, None, plan.budget
+        assert plan.needed and uncapped.guard.waits_for_rejection(
+            messages, agent, None, None, plan.budget is not None and plan.budget.over_cap
         )
         usage = uncapped.usage_metadata(messages, None, agent)[CONTEXT_USAGE_METADATA_KEY]
         assert usage["threshold_tokens"] == 10_000, "the cap compacts, above the window too"
 
         larger = self._pasted(45_000)
         plan = uncapped.assess(larger, agent)
-        assert plan.needed and not uncapped.waits_for_rejection(
-            larger, agent, None, None, plan.budget
+        assert plan.needed and not uncapped.guard.waits_for_rejection(
+            larger, agent, None, None, plan.budget is not None and plan.budget.over_cap
         )
 
     def test_a_rejection_stating_no_window_makes_it_compact_again(self) -> None:
@@ -1391,55 +1400,54 @@ class TestAMessageNoWindowHolds:
         compactor.overflow_plan(self._pasted(300), agent, error=Exception("too long"), key="A")
 
         assert provider.context_window == 6_000
-        assert not compactor.waits_for_rejection(self._pasted(300), agent, None, None)
+        assert not compactor.guard.waits_for_rejection(self._pasted(300), agent, None, None)
         usage = compactor.usage_metadata(self._pasted(300), None, agent)[CONTEXT_USAGE_METADATA_KEY]
         assert usage["threshold_tokens"] is not None
 
     def test_against_a_window_a_rejection_stated_the_estimate_is_enough(self) -> None:
-        found = _active().oversized_requests(self._pasted(16_500), _Agent(None), window=5_000)
+        found = _active().guard.oversized(self._pasted(16_500), _Agent(None), window=5_000)
         assert list(found) == ["paste"]
 
     def test_over_the_window_without_any_message_none_is_to_blame(self) -> None:
         """Tool definitions alone over the window: every message would be found."""
         tools = [{"type": "function", "function": {"name": "t", "description": "x" * 30_000}}]
-        assert _active().oversized_requests(self._pasted(300), _Agent(5_000), tools) == {}
+        assert _active().guard.oversized(self._pasted(300), _Agent(5_000), tools) == {}
 
     def test_over_the_window_but_not_twice_it_no_message_is_to_blame(self) -> None:
         """Measured against twice the window, a message beside them was blamed, and its
         refusal read as a request smaller than the window."""
         tools = [{"type": "function", "function": {"name": "t", "description": "x" * 22_500}}]
-        assert _active().oversized_requests(self._pasted(9_000), _Agent(5_000), tools) == {}
+        assert _active().guard.oversized(self._pasted(9_000), _Agent(5_000), tools) == {}
 
     def test_against_half_a_rejected_request_a_message_counts_alone(self) -> None:
         """What every request carries is part of the half: added again, a greeting
         beside large tool definitions was over it."""
         tools = [{"type": "function", "function": {"name": "t", "description": "x" * 30_000}}]
         messages = self._pasted(300)
-        half = (_active().tokens_after(messages) + 10_000) // 2
-        assert _active().oversized_requests(messages, _Agent(None), tools, None, half, False) == {}
+        half = (_active().meter.tokens(messages) + 10_000) // 2
+        assert _active().guard.oversized(messages, _Agent(None), tools, None, half, False) == {}
         assert list(
-            _active().oversized_requests(
-                self._pasted(60_000), _Agent(None), tools, None, half, False
-            )
+            _active().guard.oversized(self._pasted(60_000), _Agent(None), tools, None, half, False)
         ) == ["paste"]
 
     def test_a_rejected_request_is_left_out_only_when_it_is_most_of_it(self) -> None:
         compactor = _active()
         state: dict[str, Any] = {}
         messages = self._pasted(300)
-        rejected = compactor.tokens_after(messages) + 10_000
+        rejected = compactor.meter.tokens(messages) + 10_000
 
-        event = compactor.exclude_last_or_refuse(messages, state, "A", "A", rejected)
+        exclusion = compactor.guard.exclude_last(messages, state, "A", rejected)
 
-        assert event.error_code == "ConversationTooLong"
-        assert compactor.replay(messages, state, "A") == messages, "nothing is left out"
-        event = compactor.exclude_last_or_refuse(messages, state, "A", "A", 100)
-        assert event.error_code == "RequestTooLong"
+        assert exclusion.error_code == ExclusionError.CONVERSATION_TOO_LONG
+        assert compactor.ledger.replay(messages, state, "A") == messages, "nothing is left out"
+        exclusion = compactor.guard.exclude_last(messages, state, "A", 100)
+        assert exclusion.error_code == ExclusionError.REQUEST_TOO_LONG
+        assert exclusion.request_tokens is None, "presumed: no size to quote"
 
     def test_without_a_window_or_a_strategy_nothing_is_found(self) -> None:
-        assert _active().oversized_requests(self._pasted(30_000), _Agent(None)) == {}
+        assert _active().guard.oversized(self._pasted(30_000), _Agent(None)) == {}
         inert = Compactor(strategy=NoOpCompaction())
-        assert inert.oversized_requests(self._pasted(30_000), _Agent(5_000)) == {}
+        assert inert.guard.oversized(self._pasted(30_000), _Agent(5_000)) == {}
 
     def test_a_message_left_out_is_not_left_out_again(self) -> None:
         """Its note over what the window leaves: picked again, nothing changed and the
@@ -1452,26 +1460,26 @@ class TestAMessageNoWindowHolds:
             _msg("assistant", "ok", source_event_id="ok"),
             _msg("user", "what happened?", source_event_id="q"),
         ]
-        compactor.exclude(messages, {"paste": 10_000}, state, "A")
-        replayed = compactor.replay(messages, state, "A")
+        compactor.guard.exclude(messages, {"paste": 10_000}, state, "A")
+        replayed = compactor.ledger.replay(messages, state, "A")
         system, note = (int(compactor.estimator.estimate_messages([m])) for m in replayed[:4:3])
 
-        _, event = compactor.exclude_oversized(
+        _, exclusion = compactor.guard.exclude_oversized(
             replayed, _Agent(None), None, None, state, "A", window=system + note - 1
         )
 
-        assert event is None
+        assert exclusion is None
 
     def test_left_out_it_stays_out_of_every_later_request(self) -> None:
         compactor = _active()
         state: dict[str, Any] = {}
         messages = self._pasted(30_000)
-        compactor.exclude(
-            messages, compactor.oversized_requests(messages, _Agent(5_000)), state, "A"
+        compactor.guard.exclude(
+            messages, compactor.guard.oversized(messages, _Agent(5_000)), state, "A"
         )
 
         later = [*self._pasted(30_000), _msg("user", "what happened?", source_event_id="q")]
-        replayed = compactor.replay(later, state, "A")
+        replayed = compactor.ledger.replay(later, state, "A")
 
         assert "not sent" in str(replayed[3].content)
         assert _long(100) not in str(replayed[3].content)
@@ -1492,7 +1500,7 @@ class TestAMessageNoWindowHolds:
         compactor = _active()
         state: dict[str, Any] = {}
 
-        _, event = compactor.exclude_oversized(
+        _, exclusion = compactor.guard.exclude_oversized(
             self._reported(30_000),
             _Agent(None),
             None,
@@ -1500,11 +1508,10 @@ class TestAMessageNoWindowHolds:
             state,
             "A",
             5_000,
-            rejected=True,
             own_requests={"task"},
         )
 
-        assert event is not None and event.event_type == ExecutionEventType.CONTEXT_COMPACTED
+        assert exclusion is not None and exclusion.error_code is None
         assert list(Ledger().record(state, "A").excluded) == ["report"]
 
     def test_a_report_most_of_a_rejected_request_is_left_out_and_the_turn_goes_on(
@@ -1513,11 +1520,11 @@ class TestAMessageNoWindowHolds:
         compactor = _active()
         state: dict[str, Any] = {}
 
-        event = compactor.exclude_last_or_refuse(
-            self._reported(3_000), state, "A", "A", 1_500, own_requests={"task"}
+        exclusion = compactor.guard.exclude_last(
+            self._reported(3_000), state, "A", 1_500, own_requests={"task"}
         )
 
-        assert event.event_type == ExecutionEventType.CONTEXT_COMPACTED
+        assert exclusion.error_code is None
         assert list(Ledger().record(state, "A").excluded) == ["report"]
 
     def test_a_report_left_out_is_not_left_out_again(self) -> None:
@@ -1526,14 +1533,12 @@ class TestAMessageNoWindowHolds:
         compactor = _active()
         state: dict[str, Any] = {}
         messages = self._reported(3_000)
-        compactor.exclude(messages, {"report": 1_000}, state, "A")
-        replayed = compactor.replay(messages, state, "A")
+        compactor.guard.exclude(messages, {"report": 1_000}, state, "A")
+        replayed = compactor.ledger.replay(messages, state, "A")
 
-        event = compactor.exclude_last_or_refuse(
-            replayed, state, "A", "A", 2, own_requests={"task"}
-        )
+        exclusion = compactor.guard.exclude_last(replayed, state, "A", 2, own_requests={"task"})
 
-        assert event.error_code == "ConversationTooLong"
+        assert exclusion.error_code == ExclusionError.CONVERSATION_TOO_LONG
 
 
 class TestALargeOlderRequestCanBeSummarized:

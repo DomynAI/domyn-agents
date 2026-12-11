@@ -151,7 +151,7 @@ class TestTheReasoningIsCarried:
         provider = _Provider()
         out, state, compactor = await _compact(provider)
 
-        replayed = compactor.replay(_conversation(), state, AGENT)
+        replayed = compactor.ledger.replay(_conversation(), state, AGENT)
 
         assert len(provider.seen) == 1
         assert Ledger().record(state, AGENT).reasoning_summary == THOUGHT
@@ -161,8 +161,8 @@ class TestTheReasoningIsCarried:
     async def test_replaying_twice_does_not_stack_it(self) -> None:
         _, state, compactor = await _compact(_Provider())
 
-        once = compactor.replay(_conversation(), state, AGENT)
-        twice = compactor.replay(once, state, AGENT)
+        once = compactor.ledger.replay(_conversation(), state, AGENT)
+        twice = compactor.ledger.replay(once, state, AGENT)
 
         assert [m.reasoning_content for m in once] == [m.reasoning_content for m in twice]
 
@@ -231,7 +231,7 @@ class TestWhereItGoes:
             role="assistant", content="done", reasoning_content="mine", source_event_id="r"
         )
 
-        out = _compactor().replay([*self._messages(), reply], state, AGENT)
+        out = _compactor().ledger.replay([*self._messages(), reply], state, AGENT)
 
         assert out[-1].reasoning_content == (
             f"{REASONING_SUMMARY_MARKER}\n{THOUGHT}\n{REASONING_SUMMARY_END}\n\nmine"
