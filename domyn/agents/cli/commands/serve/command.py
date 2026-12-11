@@ -6,11 +6,13 @@ Channel values
   relay  — Connect outbound to the Domyn relay WebSocket and process invoke requests.
            Requires DOMYN_API_KEY, --channel-id, --space-id, --base-url (or env vars).
            Accepts either a .py/.yaml agent file OR a 'module:symbol' runnable entrypoint.
-           --target may be repeated to serve the SAME agent (one shared adapter/
-           conversation state) on several relay channels — even across different
-           spaces/relay deployments — at once; one WebSocket connection is opened per
-           --target. Each value is a comma-separated 'channel_id=...,space_id=...,
-           base_url=...,configuration_id=...' set, e.g.::
+           --target may be repeated to serve the agent on several relay channels —
+           even across different spaces/relay deployments — at once; one WebSocket
+           connection is opened per --target, and each target gets an agent and an
+           adapter of its own, loaded with the target's DOMYN_* variables set and
+           given the platform tools of its own space (see targets.py). Each value is
+           a comma-separated 'channel_id=...,space_id=...,base_url=...,
+           configuration_id=...' set, e.g.::
 
                --target "channel_id=a,space_id=s1,base_url=relay1.example.com"
                --target "channel_id=b,space_id=s2,base_url=relay2.example.com,configuration_id=cfg2"
@@ -24,12 +26,15 @@ Channel values
            options (or their env vars) — the original single-target behavior.
            The adapter is auto-detected:
              * Agent instance          → DomynAgentAdapter
-             * object with .ainvoke    → LangGraphAdapter
-             * zero-arg async callable → LangGraphAdapter (called once at startup)
-  multi  — Run several InputChannel implementations concurrently against ONE shared
-           adapter (same agent, same Runner/conversation state, whichever channel an
-           AGENT_START arrives on gets the reply). Requires a .yaml/.yml agent file with
-           a top-level ``serve.channels`` list, e.g.::
+             * object with .ainvoke    → LangGraphAdapter (a single target only)
+             * zero-arg callable, sync or async → called once per target, and its
+                                         result detected as above
+  multi  — Run several InputChannel implementations concurrently. Each ``relay``
+           entry gets an agent and an adapter of its own, as each --target does; every
+           other channel shares the first relay entry's (or, with none, one built from
+           the DOMYN_* variables), and whichever channel an AGENT_START arrives on gets
+           the reply. Requires a .yaml/.yml agent file with a top-level
+           ``serve.channels`` list, e.g.::
 
                entrypoint: MyAgent
                serve:
@@ -73,10 +78,8 @@ Channel values
 """
 
 import asyncio
-import importlib
-import importlib.util
 import os
-import sys
+from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import Any, cast
 
@@ -91,6 +94,15 @@ from domyn.agents.cli.commands.run.command import (
     load_module_from_path,
 )
 from domyn.agents.cli.commands.serve.server import ServerInterface
+from domyn.agents.cli.commands.serve.targets import (
+    RelayTarget,
+    ServedTarget,
+    TargetSetupError,
+    build_targets,
+    describe_adapter,
+    ensure_distinct,
+    platform_catalog,
+)
 from domyn.agents.integrations.domyn_platform_sdk import (
     PlatformSDKNotInstalledError,
     platform_tools_enabled,
@@ -131,33 +143,6 @@ def _parse_target_spec(spec: str) -> dict[str, str]:
     if "channel_id" not in fields:
         raise ValueError(f"--target {spec!r} is missing the required 'channel_id=...' field")
     return fields
-
-
-def _load_symbol(entrypoint: str) -> Any:
-    """Load 'module:symbol' or 'path/to/file.py:symbol'."""
-    if ":" not in entrypoint:
-        raise ValueError(f"entrypoint must be 'module:symbol', got: {entrypoint!r}")
-
-    module_path, _, symbol = entrypoint.rpartition(":")
-
-    if module_path.endswith(".py") or os.sep in module_path or "/" in module_path:
-        abs_path = os.path.abspath(module_path)
-        spec = importlib.util.spec_from_file_location("_domyn_serve_module", abs_path)
-        if spec is None or spec.loader is None:
-            raise ImportError(f"Cannot load module from path: {abs_path}")
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["_domyn_serve_module"] = mod
-        spec.loader.exec_module(mod)
-    else:
-        cwd = os.getcwd()
-        if cwd not in sys.path:
-            sys.path.insert(0, cwd)
-        mod = importlib.import_module(module_path)
-
-    obj = mod
-    for attr in symbol.split("."):
-        obj = getattr(obj, attr)
-    return obj
 
 
 # ---------------------------------------------------------------------------
@@ -211,7 +196,8 @@ def serve_command(
             "Relay target (relay only). Repeatable — each one is a comma-separated "
             "'channel_id=...,space_id=...,base_url=...,configuration_id=...' set, "
             "letting one process serve several relay channels (even across different "
-            "spaces/relay deployments) at once. 'channel_id' is required; 'space_id'/"
+            "spaces/relay deployments) at once, each with an agent of its own. "
+            "'channel_id' is required; 'space_id'/"
             "'base_url' fall back to --space-id/--base-url when omitted. "
             "'configuration_id' is optional and per-space — NOT inherited from "
             "--configuration-id unless the target also omits 'space_id'. When omitted "
@@ -315,7 +301,8 @@ def connect_command(
             "Relay target. Repeatable — each one is a comma-separated "
             "'channel_id=...,space_id=...,base_url=...,configuration_id=...' set, "
             "letting one process serve several relay channels (even across different "
-            "spaces/relay deployments) at once. 'channel_id' is required; 'space_id'/"
+            "spaces/relay deployments) at once, each with an agent of its own. "
+            "'channel_id' is required; 'space_id'/"
             "'base_url' fall back to --space-id/--base-url when omitted. "
             "'configuration_id' is optional and per-space — NOT inherited from "
             "--configuration-id unless the target also omits 'space_id'. When omitted "
@@ -428,6 +415,7 @@ async def _tool_refresh_loop(
     base_url: str | None,
     configuration_id: str | None,
     attach_new_tools: bool,
+    catalog: Any = None,
 ) -> None:
     """Periodically re-run platform tool discovery against a live adapter."""
     while True:
@@ -440,6 +428,7 @@ async def _tool_refresh_loop(
                 base_url=base_url,
                 configuration_id=configuration_id,
                 attach_new_tools=attach_new_tools,
+                catalog=catalog,
             )
         except Exception as exc:
             console.print(
@@ -492,7 +481,6 @@ def _serve_relay(
         targets = [{"channel_id": eff_channel_id or ""}]
 
     from domyn.agents.channels import DomynRelayChannel
-    from domyn.agents.server import AgentServer
 
     # Each target resolves its own space_id/base_url/configuration_id: a field set
     # on the target wins, otherwise it falls back to the shared value — EXCEPT
@@ -501,21 +489,32 @@ def _serve_relay(
     # pins a *different* space_id (that target gets None — the platform's latest
     # release for its own space — unless it also sets its own configuration_id).
     resolved = [
-        (
-            fields["channel_id"],
-            fields.get("space_id") or eff_space_id or "",
-            fields.get("base_url") or eff_base_url,
-            fields.get("configuration_id") or (eff_cfg_id if "space_id" not in fields else None),
+        RelayTarget(
+            channel_id=fields["channel_id"],
+            space_id=fields.get("space_id") or eff_space_id or "",
+            base_url=fields.get("base_url") or eff_base_url,
+            configuration_id=(
+                fields.get("configuration_id") or (eff_cfg_id if "space_id" not in fields else None)
+            ),
         )
         for fields in targets
     ]
+    try:
+        ensure_distinct(resolved)
+    except TargetSetupError as exc:
+        console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(1) from exc
 
     try:
         channel_objs = [
             DomynRelayChannel.from_env(
-                api_key=api_key, channel_id=cid, space_id=sp, base_url=bu, configuration_id=cfg
+                api_key=api_key,
+                channel_id=t.channel_id,
+                space_id=t.space_id,
+                base_url=t.base_url,
+                configuration_id=t.configuration_id,
             )
-            for cid, sp, bu, cfg in resolved
+            for t in resolved
         ]
     except Exception as exc:
         # The message of a missing SDK already says what to install; anything
@@ -530,93 +529,100 @@ def _serve_relay(
         raise typer.Exit(1) from None
 
     console.print(f"[bold]domyn connect[/bold] {entrypoint}")
-    for (cid, sp, bu, cfg), channel_obj in zip(resolved, channel_objs, strict=True):
-        console.print(
-            f"  relay           : {channel_obj._ws_url}  "
-            f"(channel-id: {cid}, space-id: {sp}, base-url: {bu}, configuration-id: {cfg})"
-        )
+    for t, channel_obj in zip(resolved, channel_objs, strict=True):
+        console.print(f"  relay           : {channel_obj._ws_url}  ({t.describe()})")
     console.print(f"  max-concurrency : {max_concurrency}")
-    console.print("Press Ctrl+C to stop.")
-
-    # Load object — can be a .py/.yaml file (Agent) or module:symbol (anything)
-    path = Path(entrypoint)
-    obj: Any
-
-    if ":" in entrypoint:
-        try:
-            obj = _load_symbol(entrypoint)
-        except Exception as exc:
-            console.print(f"[red]ERROR:[/red] failed to load entrypoint: {exc}")
-            raise typer.Exit(1) from exc
-    elif path.suffix in (".yaml", ".yml"):
-        try:
-            obj = asyncio.run(load_agent_from_yaml(str(path)))
-        except Exception as exc:
-            console.print(f"[red]ERROR:[/red] failed to load YAML: {exc}")
-            raise typer.Exit(1) from exc
-    else:
-        try:
-            module = load_module_from_path(str(path))
-            all_agents = collect_all_agents(module)
-            obj = find_main_agent(all_agents, None)
-        except Exception as exc:
-            console.print(f"[red]ERROR:[/red] failed to load file: {exc}")
-            raise typer.Exit(1) from exc
-
-    # Auto-detect adapter — ONE shared adapter/conversation state across all channels.
-    first_cid, first_space, first_base_url, first_cfg = resolved[0]
-    adapter = _build_adapter(
-        obj,
-        max_concurrency,
-        api_key,
-        first_cid,
-        first_space,
-        first_base_url,
-        first_cfg,
-        attach_new_tools=attach_platform_tools,
-    )
-    servers = [AgentServer(channel=ch, adapter=adapter) for ch in channel_objs]
-
-    if tool_refresh_interval > 0 and not attach_platform_tools:
-        console.print(
-            "[yellow]WARNING:[/yellow] --tool-refresh-interval has no effect "
-            "without --platform-tools; ignoring."
-        )
-    refresh_enabled = (
-        attach_platform_tools
-        and tool_refresh_interval > 0
-        and hasattr(adapter, "refresh_delegate_tools")
-    )
-    if attach_platform_tools and tool_refresh_interval > 0 and not refresh_enabled:
-        console.print(
-            "[yellow]WARNING:[/yellow] --tool-refresh-interval has no effect for this adapter type."
-        )
-    if refresh_enabled:
-        console.print(f"  tool-refresh    : every {tool_refresh_interval:g}s")
+    refresh_interval = _refresh_interval(tool_refresh_interval, attach_platform_tools)
 
     async def _run_all() -> None:
-        tasks = [s.serve() for s in servers]
-        if refresh_enabled:
-            tasks.append(
-                _tool_refresh_loop(
-                    adapter,
-                    tool_refresh_interval,
-                    api_key=api_key,
-                    space_id=first_space,
-                    channel_id=first_cid,
-                    base_url=first_base_url,
-                    configuration_id=first_cfg,
-                    attach_new_tools=attach_platform_tools,
-                )
-            )
         try:
-            await asyncio.gather(*tasks)
+            # One agent and one adapter per target: see targets.py.
+            served = await build_targets(
+                entrypoint,
+                resolved,
+                api_key=api_key,
+                max_concurrency=max_concurrency,
+                attach_new_tools=attach_platform_tools,
+            )
+            _print_adapters(served, refresh_interval)
+            await _serve_all(
+                [(ch, s.adapter) for ch, s in zip(channel_objs, served, strict=True)],
+                served,
+                api_key=api_key,
+                refresh_interval=refresh_interval,
+                attach_new_tools=attach_platform_tools,
+            )
         finally:
             for ch in channel_objs:
                 await ch.close()
 
+    _run_until_stopped(_run_all)
+
+
+def _refresh_interval(interval: float, attach_platform_tools: bool) -> float:
+    """The platform tool refresh interval in effect: none without platform tools."""
+    if interval > 0 and not attach_platform_tools:
+        console.print(
+            "[yellow]WARNING:[/yellow] --tool-refresh-interval has no effect "
+            "without --platform-tools; ignoring."
+        )
+        return 0.0
+    return interval
+
+
+def _print_adapters(served: list[ServedTarget], refresh_interval: float) -> None:
+    several = len(served) > 1
+    for s in served:
+        where = f" for {s.target.channel_id}" if several else ""
+        console.print(f"  adapter         : {describe_adapter(s.adapter)}{where}")
+    if refresh_interval > 0:
+        if any(hasattr(s.adapter, "refresh_delegate_tools") for s in served):
+            console.print(f"  tool-refresh    : every {refresh_interval:g}s")
+        else:
+            console.print(
+                "[yellow]WARNING:[/yellow] --tool-refresh-interval has no effect for this "
+                "adapter type."
+            )
+    console.print("Press Ctrl+C to stop.")
+
+
+async def _serve_all(
+    pairs: list[tuple[Any, Any]],
+    served: list[ServedTarget],
+    *,
+    api_key: str,
+    refresh_interval: float,
+    attach_new_tools: bool,
+) -> None:
+    """Serve every ``(channel, adapter)`` pair, and refresh each target's platform tools."""
+    from domyn.agents.server import AgentServer
+
+    tasks = [AgentServer(channel=ch, adapter=adapter).serve() for ch, adapter in pairs]
+    if refresh_interval > 0:
+        tasks.extend(
+            _tool_refresh_loop(
+                s.adapter,
+                refresh_interval,
+                api_key=api_key,
+                space_id=s.target.space_id,
+                channel_id=s.target.channel_id,
+                base_url=s.target.base_url,
+                configuration_id=s.target.configuration_id,
+                attach_new_tools=attach_new_tools,
+                catalog=platform_catalog(s.target, api_key),
+            )
+            for s in served
+            if hasattr(s.adapter, "refresh_delegate_tools")
+        )
+    await asyncio.gather(*tasks)
+
+
+def _run_until_stopped(main: Callable[[], Coroutine[Any, Any, None]]) -> None:
     try:
-        asyncio.run(_run_all())
+        asyncio.run(main())
+    except TargetSetupError as exc:
+        console.print(f"[red]ERROR:[/red] {exc}", soft_wrap=True)
+        raise typer.Exit(1) from exc
     except KeyboardInterrupt:
         console.print("\n[dim]Stopped.[/dim]")
 
@@ -802,6 +808,23 @@ def _build_channel_from_config(entry: dict[str, Any]) -> Any:
     raise typer.Exit(1)
 
 
+def _relay_entry_target(entry: dict[str, Any]) -> RelayTarget:
+    """The target of a ``relay`` entry, its fields falling back to the ``DOMYN_*``
+    variables as the channel built from it does."""
+    return RelayTarget(
+        channel_id=entry.get("channel_id") or os.environ.get("DOMYN_CHANNEL_ID", ""),
+        space_id=entry.get("space_id") or os.environ.get("DOMYN_SPACE_ID", ""),
+        base_url=entry.get("base_url") or os.environ.get("DOMYN_BASE_URL", ""),
+        configuration_id=(
+            entry.get("configuration_id") or os.environ.get("DOMYN_CONFIGURATION_ID") or None
+        ),
+    )
+
+
+def _is_relay(entry: dict[str, Any]) -> bool:
+    return str(entry.get("type", "")).lower() == "relay"
+
+
 def _serve_multi(
     entrypoint: str,
     *,
@@ -809,10 +832,12 @@ def _serve_multi(
     attach_platform_tools: bool = False,
     tool_refresh_interval: float = 0.0,
 ) -> None:
-    """Run several channels concurrently against ONE shared adapter.
+    """Run several channels concurrently.
 
-    Same agent, same ``Runner``/conversation state — whichever channel an
-    ``AGENT_START`` arrives on gets the reply on that same channel. See the
+    Each ``relay`` entry gets its own agent and adapter, built for its space and
+    channel (see ``targets.py``). Every other channel shares the first relay entry's
+    adapter, or, with no relay entry, one built from the ``DOMYN_*`` variables: whichever
+    channel an ``AGENT_START`` arrives on gets the reply on that same channel. See the
     module docstring for the expected ``serve.channels`` YAML shape.
     """
     path = Path(entrypoint)
@@ -824,37 +849,15 @@ def _serve_multi(
         raise typer.Exit(1)
 
     channel_configs = _read_serve_channels_config(path)
-
-    try:
-        obj = asyncio.run(load_agent_from_yaml(str(path)))
-    except Exception as exc:
-        console.print(f"[red]ERROR:[/red] failed to load YAML: {exc}")
-        raise typer.Exit(1) from exc
-
-    # Relay credentials (if a 'relay' entry is present) are also used for the
-    # one-time DelegateTool schema population below; harmless/no-op otherwise
-    # since _build_adapter skips it when api_key is empty.
-    relay_entry = next(
-        (c for c in channel_configs if str(c.get("type", "")).lower() == "relay"), None
-    )
     api_key = os.environ.get("DOMYN_API_KEY", "")
-    eff_channel_id = (relay_entry or {}).get("channel_id") or os.environ.get("DOMYN_CHANNEL_ID", "")
-    eff_space_id = (relay_entry or {}).get("space_id") or os.environ.get("DOMYN_SPACE_ID", "")
-    eff_base_url = (relay_entry or {}).get("base_url") or os.environ.get("DOMYN_BASE_URL", "")
-    eff_cfg_id = (relay_entry or {}).get("configuration_id") or os.environ.get(
-        "DOMYN_CONFIGURATION_ID"
-    )
-
-    adapter = _build_adapter(
-        obj,
-        max_concurrency,
-        api_key,
-        eff_channel_id,
-        eff_space_id,
-        eff_base_url,
-        eff_cfg_id,
-        attach_new_tools=attach_platform_tools,
-    )
+    targets = [_relay_entry_target(c) for c in channel_configs if _is_relay(c)] or [
+        _relay_entry_target({})
+    ]
+    try:
+        ensure_distinct(targets)
+    except TargetSetupError as exc:
+        console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(1) from exc
 
     channels = [_build_channel_from_config(entry) for entry in channel_configs]
 
@@ -866,126 +869,34 @@ def _serve_multi(
             ready = "" if transcriber.is_ready() else ", model downloaded on the first voice note"
             console.print(f"    voice notes   : {transcriber.describe()}{ready}")
     console.print(f"  max-concurrency : {max_concurrency}")
-    console.print("Press Ctrl+C to stop.")
-
-    from domyn.agents.server import AgentServer
-
-    servers = [AgentServer(channel=ch, adapter=adapter) for ch in channels]
-
-    if tool_refresh_interval > 0 and not attach_platform_tools:
-        console.print(
-            "[yellow]WARNING:[/yellow] --tool-refresh-interval has no effect "
-            "without --platform-tools; ignoring."
-        )
-    refresh_enabled = (
-        attach_platform_tools
-        and tool_refresh_interval > 0
-        and hasattr(adapter, "refresh_delegate_tools")
-    )
-    if attach_platform_tools and tool_refresh_interval > 0 and not refresh_enabled:
-        console.print(
-            "[yellow]WARNING:[/yellow] --tool-refresh-interval has no effect for this adapter type."
-        )
-    if refresh_enabled:
-        console.print(f"  tool-refresh    : every {tool_refresh_interval:g}s")
+    refresh_interval = _refresh_interval(tool_refresh_interval, attach_platform_tools)
 
     async def _run_all() -> None:
-        tasks = [s.serve() for s in servers]
-        if refresh_enabled:
-            tasks.append(
-                _tool_refresh_loop(
-                    adapter,
-                    tool_refresh_interval,
-                    api_key=api_key,
-                    space_id=eff_space_id,
-                    channel_id=eff_channel_id,
-                    base_url=eff_base_url,
-                    configuration_id=eff_cfg_id,
-                    attach_new_tools=attach_platform_tools,
-                )
-            )
         try:
-            await asyncio.gather(*tasks)
+            served = await build_targets(
+                entrypoint,
+                targets,
+                api_key=api_key,
+                max_concurrency=max_concurrency,
+                attach_new_tools=attach_platform_tools,
+            )
+            _print_adapters(served, refresh_interval)
+            relay_adapters = iter(s.adapter for s in served)
+            pairs = [
+                (ch, next(relay_adapters) if _is_relay(entry) else served[0].adapter)
+                for entry, ch in zip(channel_configs, channels, strict=True)
+            ]
+            await _serve_all(
+                pairs,
+                served,
+                api_key=api_key,
+                refresh_interval=refresh_interval,
+                attach_new_tools=attach_platform_tools,
+            )
         finally:
             for ch in channels:
                 close = getattr(ch, "close", None)
                 if close is not None:
                     await close()
 
-    try:
-        asyncio.run(_run_all())
-    except KeyboardInterrupt:
-        console.print("\n[dim]Stopped.[/dim]")
-
-
-def _build_adapter(
-    obj: Any,
-    max_concurrency: int,
-    api_key: str,
-    channel_id: str | None,
-    space_id: str | None,
-    base_url: str,
-    configuration_id: str | None,
-    attach_new_tools: bool = True,
-) -> Any:
-    """Auto-detect and build the right FrameworkAdapter for *obj*."""
-    from domyn.agents.agents import Agent
-
-    if isinstance(obj, Agent):
-        from domyn.agents.adapters import DomynAgentAdapter
-
-        if api_key:
-            from domyn.agents.integrations.domyn import populate_delegate_tool_schemas
-
-            asyncio.run(
-                populate_delegate_tool_schemas(
-                    root=obj,
-                    api_key=api_key,
-                    space_id=space_id,
-                    channel_id=channel_id,
-                    base_url=base_url,
-                    configuration_id=configuration_id,
-                    attach_new_tools=attach_new_tools,
-                )
-            )
-        console.print(f"  adapter         : DomynAgentAdapter (agent={obj.name!r})")
-        return DomynAgentAdapter(
-            root=obj, application_name=obj.name, max_concurrency=max_concurrency
-        )
-
-    # LangGraph: has .ainvoke or is a zero-arg callable that produces something with .ainvoke
-    if callable(obj) and not hasattr(obj, "ainvoke"):
-        # factory — call once to get the compiled graph
-        try:
-            obj = obj()
-        except Exception as exc:
-            console.print(f"[red]ERROR:[/red] calling factory {obj!r} raised: {exc}")
-            raise typer.Exit(1) from exc
-
-    if hasattr(obj, "ainvoke"):
-        try:
-            from domyn.agents.adapters import LangGraphAdapter
-            from domyn.agents.integrations.langgraph import get_default_relay
-            from domyn.agents.integrations.langgraph.utils import get_input_mapper
-        except ImportError as exc:
-            console.print(
-                "[red]ERROR:[/red] LangGraph integration not available. "
-                "Install with: pip install 'domyn[langgraph]'"
-            )
-            raise typer.Exit(1) from exc
-
-        input_mapper = get_input_mapper(obj)
-        relay = get_default_relay()
-        console.print("  adapter         : LangGraphAdapter")
-        return LangGraphAdapter(
-            runnable=obj,
-            input_mapper=input_mapper,
-            platform_relay=relay,
-            max_concurrency=max_concurrency,
-        )
-
-    console.print(
-        f"[red]ERROR:[/red] cannot auto-detect adapter for {type(obj).__name__!r}. "
-        "The symbol must be an Agent instance or a LangGraph compiled graph (has .ainvoke)."
-    )
-    raise typer.Exit(1)
+    _run_until_stopped(_run_all)

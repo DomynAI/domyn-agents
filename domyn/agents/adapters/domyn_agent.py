@@ -14,7 +14,7 @@ WebSocket-specific code lives in the channel, not here.  The adapter:
 import asyncio
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from domyn.agents.adapters._invocation import InvocationCtx, invocation_ctx, spawn_invocation
 from domyn.agents.agents import Agent
@@ -23,6 +23,9 @@ from domyn.agents.interfaces import EmitFn, EmitPriorityFn
 from domyn.agents.logger import get_logger
 from domyn.agents.runner import Runner
 from domyn.agents.tools import DelegateTool
+
+if TYPE_CHECKING:
+    from domyn.agents.integrations.domyn_platform_sdk import ToolCatalog
 
 logger = get_logger()
 
@@ -142,8 +145,13 @@ class DomynAgentAdapter:
         base_url: str | None,
         configuration_id: str | None,
         attach_new_tools: bool = True,
+        catalog: "ToolCatalog | None" = None,
     ) -> None:
         """Re-run platform tool discovery against the live agent tree.
+
+        ``catalog`` replaces the one built from the arguments, which fall back to the
+        ``DOMYN_*`` variables when empty: a target with no configuration of its own
+        passes one so that the process's configuration is not used for it.
 
         Unlike the one-time call at startup, a failed fetch here leaves the
         existing tool set untouched (``drop_on_fetch_failure=False``) — a
@@ -162,6 +170,7 @@ class DomynAgentAdapter:
             configuration_id=configuration_id,
             attach_new_tools=attach_new_tools,
             drop_on_fetch_failure=False,
+            catalog=catalog,
         )
 
         fresh = _collect_delegate_tools(self._root)

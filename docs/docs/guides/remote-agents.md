@@ -197,7 +197,7 @@ What the variable holds decides how it is run:
 
 - an `Agent`: it runs under a `Runner`, with its tools and its team, exactly as it would locally;
 - a LangGraph compiled graph, or anything else with an `ainvoke` method: see [LangGraph graphs](#langgraph-graphs);
-- a function with no arguments that returns a LangGraph graph: it is called once, at startup. This works for graphs only: for an `Agent`, name the variable that holds the instance.
+- a function with no arguments, plain or `async`, that returns one of the two: it is called at startup, once per channel served.
 
 | Option | Environment variable | Default | Description |
 |---|---|---|---|
@@ -205,12 +205,24 @@ What the variable holds decides how it is run:
 | `--space-id` | `DOMYN_SPACE_ID` | | Space of the channel, sent to the relay in the `space-id` header. |
 | `--configuration-id` | `DOMYN_CONFIGURATION_ID` | | Sent to the relay in the `configuration-id` header, and used when platform tools are looked up. |
 | `--base-url` | `DOMYN_BASE_URL` | | Relay host, with an optional port. The relay is reached at `wss://<host>/relay/v1/ws`, or `ws://` for `localhost`, `127.0.0.1` and `::1`. |
-| `--target` | | | Serves several channels from one process, possibly in different spaces or on different relays. Repeatable; each is `channel_id=…,space_id=…,base_url=…,configuration_id=…`, where only `channel_id` is required. `space_id` and `base_url` default to `--space-id` and `--base-url`; `configuration_id` defaults to `--configuration-id` only when the target sets no `space_id`. Without `--target`, the one channel is `--channel-id`. |
+| `--target` | | | Serves several channels from one process, possibly in different spaces or on different relays, each with an agent of its own (see [Several channels](#several-channels)). Repeatable; each is `channel_id=…,space_id=…,base_url=…,configuration_id=…`, where only `channel_id` is required. `space_id` and `base_url` default to `--space-id` and `--base-url`; `configuration_id` defaults to `--configuration-id` only when the target sets no `space_id`. Without `--target`, the one channel is `--channel-id`. |
 | `--max-concurrency` | | `8` | Turns run at the same time. Beyond that, as many more wait, and further requests are refused. |
 | `--platform-tools` / `--no-platform-tools` | | on when the SDK is installed, else off | Attaches to the served agent every tool the platform offers that the agent does not already declare. `--no-platform-tools` turns it off; `--platform-tools` without the SDK stops and names the version it needs. |
 | `--tool-refresh-interval` | | `0` | With `--platform-tools`, looks the platform tools up again every this many seconds. `0` does not. |
 
 `DOMYN_API_KEY` must be set; the command stops if it is not. It is sent to the relay in the `api-key` header, for a relay that checks who connects.
+
+### Several channels
+
+With several `--target`s, each channel gets an agent of its own, loaded for it: a YAML file is read again, a Python file or module is executed again, a function is called again. Whatever the module does at import, it therefore does once per channel; the modules it imports run only once. While it loads, `DOMYN_CHANNEL_ID`, `DOMYN_SPACE_ID`, `DOMYN_BASE_URL` and `DOMYN_CONFIGURATION_ID` hold the target's values, so a `domyn` model provider that names no space, and a `${DOMYN_SPACE_ID}` in the YAML, take the target's space. Each agent gets the platform tools of its own channel and keeps its own conversations, so stopping or cancelling on one channel does not touch the others. One `DOMYN_API_KEY` serves every target: it must be valid for each of their spaces.
+
+Three things are refused, before anything is served:
+
+- an agent that is the same object for two targets. A module that the entrypoint imports runs once, so an agent built there would be shared by every space. Build it in the entrypoint's own file, or name a function that builds and returns it;
+- a `domyn` model that names no `space_id` and is the same object for two targets, for the same reason: it would answer every space from the space of the first. The same two fixes apply;
+- a LangGraph graph: its platform tools are bound into the graph when it is built, so it serves one channel per process.
+
+With `domyn serve --channel multi`, each `relay` entry gets an agent of its own in the same way, and the other channels share the first relay entry's.
 
 ### LangGraph graphs
 

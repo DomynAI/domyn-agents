@@ -334,6 +334,20 @@ class TestBuildChannelFromConfig:
         assert _exit_code(exc_info) == 1
 
 
+def _served_by_target(adapters: list[Any] | None = None) -> Any:
+    """A stand-in for ``build_targets``: one adapter per target, in order."""
+    from domyn.agents.cli.commands.serve.targets import ServedTarget
+
+    async def build(entrypoint: str, targets: list[Any], **kwargs: Any) -> list[Any]:
+        made = adapters or [MagicMock(name=f"adapter-{t.channel_id}") for t in targets]
+        return [ServedTarget(target=t, adapter=a) for t, a in zip(targets, made, strict=False)]
+
+    return patch(
+        "domyn.agents.cli.commands.serve.command.build_targets",
+        new=AsyncMock(side_effect=build),
+    )
+
+
 class TestServeMulti:
     def test_rejects_non_yaml_entrypoint(self, tmp_path: Path) -> None:
         from domyn.agents.cli.commands.serve.command import _serve_multi
@@ -345,59 +359,86 @@ class TestServeMulti:
             _serve_multi(str(py_file), max_concurrency=8)
         assert _exit_code(exc_info) == 1
 
-    def test_builds_one_adapter_and_one_server_per_channel(
-        self, tmp_path: Path, agent: Agent, monkeypatch: pytest.MonkeyPatch
+    def _serve(
+        self, tmp_path: Path, channels_yaml: str, built: list[Any]
+    ) -> tuple[Any, list[Any], list[Any]]:
+        from domyn.agents.cli.commands.serve.command import _serve_multi
+
+        yaml_file = tmp_path / "agent.yaml"
+        yaml_file.write_text("entrypoint: MyAgent\nserve:\n  channels:\n" + channels_yaml)
+        for ch in built:
+            ch.close = AsyncMock()
+        servers: list[Any] = []
+
+        def make_server(**kwargs: Any) -> Any:
+            server = MagicMock(serve=AsyncMock(), **kwargs)
+            server.kwargs = kwargs
+            servers.append(server)
+            return server
+
+        with (
+            _served_by_target() as build_targets,
+            patch(
+                "domyn.agents.cli.commands.serve.command._build_channel_from_config",
+                side_effect=built,
+            ),
+            patch("domyn.agents.server.AgentServer", side_effect=make_server),
+        ):
+            _serve_multi(str(yaml_file), max_concurrency=4)
+        return build_targets, servers, built
+
+    def test_channels_without_relay_share_one_adapter(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("DOMYN_API_KEY", raising=False)
+        monkeypatch.setenv("DOMYN_SPACE_ID", "env-space")
+        build_targets, servers, channels = self._serve(
+            tmp_path,
+            "    - type: telegram\n    - type: slack\n",
+            [MagicMock(name="telegram"), MagicMock(name="slack")],
+        )
+
+        [targets] = [c.args[1] for c in build_targets.await_args_list]
+        assert [t.space_id for t in targets] == ["env-space"]
+        assert [s.kwargs["channel"] for s in servers] == channels
+        assert servers[0].kwargs["adapter"] is servers[1].kwargs["adapter"]
+        for server in servers:
+            server.serve.assert_awaited_once()
+        for ch in channels:
+            ch.close.assert_awaited_once()
+
+    def test_each_relay_entry_gets_its_own_adapter(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("DOMYN_API_KEY", "key")
+        build_targets, servers, _ = self._serve(
+            tmp_path,
+            "    - {type: relay, channel_id: a, space_id: s1, base_url: h}\n"
+            "    - {type: telegram}\n"
+            "    - {type: relay, channel_id: b, space_id: s2, base_url: h}\n",
+            [MagicMock(name="relay-a"), MagicMock(name="telegram"), MagicMock(name="relay-b")],
+        )
+
+        [targets] = [c.args[1] for c in build_targets.await_args_list]
+        assert [(t.channel_id, t.space_id) for t in targets] == [("a", "s1"), ("b", "s2")]
+        relay_a, telegram, relay_b = (s.kwargs["adapter"] for s in servers)
+        assert relay_a is not relay_b
+        # A channel of no space is served by the first relay entry's agent.
+        assert telegram is relay_a
+
+    def test_two_relay_entries_on_one_channel_exit_with_1(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from domyn.agents.cli.commands.serve.command import _serve_multi
 
-        monkeypatch.delenv("DOMYN_API_KEY", raising=False)
+        monkeypatch.setenv("DOMYN_CHANNEL_ID", "same")
         yaml_file = tmp_path / "agent.yaml"
         yaml_file.write_text(
-            "entrypoint: MyAgent\n"
-            "serve:\n"
-            "  channels:\n"
-            "    - type: telegram\n"
-            "      token_env: TELEGRAM_BOT_TOKEN\n"
-            "    - type: slack\n"
-            "      bot_token_env: SLACK_BOT_TOKEN\n"
-            "      app_token_env: SLACK_APP_TOKEN\n",
-            encoding="utf-8",
+            "serve:\n  channels:\n    - {type: relay, space_id: s1}\n    - {type: relay, space_id: s2}\n"
         )
-
-        fake_channels = [MagicMock(name="telegram_channel"), MagicMock(name="slack_channel")]
-        for ch in fake_channels:
-            ch.close = AsyncMock()
-
-        fake_servers = [MagicMock(serve=AsyncMock()) for _ in fake_channels]
-
-        with (
-            patch(
-                "domyn.agents.cli.commands.serve.command.load_agent_from_yaml",
-                new_callable=AsyncMock,
-                return_value=agent,
-            ),
-            patch(
-                "domyn.agents.cli.commands.serve.command._build_adapter",
-                return_value=MagicMock(name="adapter"),
-            ) as mock_build_adapter,
-            patch(
-                "domyn.agents.cli.commands.serve.command._build_channel_from_config",
-                side_effect=fake_channels,
-            ) as mock_build_channel,
-            patch(
-                "domyn.agents.server.AgentServer",
-                side_effect=fake_servers,
-            ) as mock_agent_server,
-        ):
+        with pytest.raises(_ExitExc) as exc_info:
             _serve_multi(str(yaml_file), max_concurrency=4)
-
-        assert mock_build_channel.call_count == 2
-        mock_build_adapter.assert_called_once()
-        assert mock_agent_server.call_count == 2
-        for server in fake_servers:
-            server.serve.assert_awaited_once()
-        for ch in fake_channels:
-            ch.close.assert_awaited_once()
+        assert _exit_code(exc_info) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -405,64 +446,65 @@ class TestServeMulti:
 # ---------------------------------------------------------------------------
 
 
+def _relay_channel(name: str) -> Any:
+    ch = MagicMock(name=name)
+    ch._ws_url = "wss://relay.example.com/relay/v1/ws"
+    ch.close = AsyncMock()
+    return ch
+
+
 class TestServeRelayTargets:
     def _patch_relay_deps(
-        self, channels: list[Any], servers: list[Any], adapter: Any = None
+        self, channels: list[Any], servers: list[Any], adapters: list[Any] | None = None
     ) -> tuple[Any, ...]:
         return (
-            patch(
-                "domyn.agents.cli.commands.serve.command._load_symbol",
-                return_value=object(),
-            ),
             patch(
                 "domyn.agents.channels.domyn_relay.DomynRelayChannel.from_env",
                 side_effect=channels,
             ),
-            patch(
-                "domyn.agents.cli.commands.serve.command._build_adapter",
-                return_value=adapter if adapter is not None else MagicMock(name="adapter"),
-            ),
+            _served_by_target(adapters),
             patch("domyn.agents.server.AgentServer", side_effect=servers),
         )
 
-    def test_multiple_targets_share_one_adapter(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _relay(self, **kwargs: Any) -> None:
         from domyn.agents.cli.commands.serve.command import _serve_relay
 
+        defaults: dict[str, Any] = {
+            "channel_id": None,
+            "space_id": "sp",
+            "configuration_id": None,
+            "base_url": "relay.example.com",
+            "target": None,
+            "max_concurrency": 8,
+        }
+        _serve_relay("mod:sym", **{**defaults, **kwargs})
+
+    def test_each_target_gets_its_own_adapter(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("DOMYN_API_KEY", "key-123")
 
-        fake_channels = [MagicMock(name="chan-a"), MagicMock(name="chan-b")]
-        for ch in fake_channels:
-            ch._ws_url = "wss://relay.example.com/relay/v1/ws"
-            ch.close = AsyncMock()
+        fake_channels = [_relay_channel("chan-a"), _relay_channel("chan-b")]
         fake_servers = [MagicMock(serve=AsyncMock()) for _ in fake_channels]
+        adapters = [MagicMock(name="adapter-a"), MagicMock(name="adapter-b")]
 
-        patch_load, patch_from_env, patch_build_adapter, patch_agent_server = (
-            self._patch_relay_deps(fake_channels, fake_servers)
+        patch_from_env, patch_build, patch_agent_server = self._patch_relay_deps(
+            fake_channels, fake_servers, adapters
         )
         with (
-            patch_load,
             patch_from_env as mock_from_env,
-            patch_build_adapter as mock_build_adapter,
+            patch_build as mock_build,
             patch_agent_server as mock_agent_server,
         ):
-            _serve_relay(
-                "mod:sym",
-                channel_id=None,
-                space_id="sp",
-                configuration_id=None,
-                base_url="relay.example.com",
-                target=["channel_id=chan-a", "channel_id=chan-b"],
-                max_concurrency=8,
-            )
+            self._relay(target=["channel_id=chan-a", "channel_id=chan-b"])
 
         assert [c.kwargs["channel_id"] for c in mock_from_env.call_args_list] == [
             "chan-a",
             "chan-b",
         ]
-        mock_build_adapter.assert_called_once()
-        # first target's channel-id is used for one-time DelegateTool schema population
-        assert mock_build_adapter.call_args.args[3] == "chan-a"
-        assert mock_agent_server.call_count == 2
+        mock_build.assert_awaited_once()
+        assert [t.channel_id for t in mock_build.await_args.args[1]] == ["chan-a", "chan-b"]
+        # Each channel is served by its own target's adapter.
+        assert [c.kwargs["channel"] for c in mock_agent_server.call_args_list] == fake_channels
+        assert [c.kwargs["adapter"] for c in mock_agent_server.call_args_list] == adapters
         for server in fake_servers:
             server.serve.assert_awaited_once()
         for ch in fake_channels:
@@ -471,28 +513,16 @@ class TestServeRelayTargets:
     def test_no_target_falls_back_to_legacy_single_channel_id(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from domyn.agents.cli.commands.serve.command import _serve_relay
-
         monkeypatch.setenv("DOMYN_API_KEY", "key-123")
 
-        fake_channel = MagicMock(name="chan-a")
-        fake_channel._ws_url = "wss://relay.example.com/relay/v1/ws"
-        fake_channel.close = AsyncMock()
+        fake_channel = _relay_channel("chan-a")
         fake_server = MagicMock(serve=AsyncMock())
 
-        patch_load, patch_from_env, patch_build_adapter, patch_agent_server = (
-            self._patch_relay_deps([fake_channel], [fake_server])
+        patch_from_env, patch_build, patch_agent_server = self._patch_relay_deps(
+            [fake_channel], [fake_server]
         )
-        with patch_load, patch_from_env as mock_from_env, patch_build_adapter, patch_agent_server:
-            _serve_relay(
-                "mod:sym",
-                channel_id="chan-a",
-                space_id="sp",
-                configuration_id=None,
-                base_url="relay.example.com",
-                target=None,
-                max_concurrency=8,
-            )
+        with patch_from_env as mock_from_env, patch_build, patch_agent_server:
+            self._relay(channel_id="chan-a")
 
         mock_from_env.assert_called_once()
         assert mock_from_env.call_args.kwargs["channel_id"] == "chan-a"
@@ -501,29 +531,14 @@ class TestServeRelayTargets:
     def test_no_channel_id_and_no_target_falls_back_to_env_var(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from domyn.agents.cli.commands.serve.command import _serve_relay
-
         monkeypatch.setenv("DOMYN_API_KEY", "key-123")
         monkeypatch.setenv("DOMYN_CHANNEL_ID", "env-chan")
 
-        fake_channel = MagicMock(name="chan-env")
-        fake_channel._ws_url = "wss://relay.example.com/relay/v1/ws"
-        fake_channel.close = AsyncMock()
-        fake_server = MagicMock(serve=AsyncMock())
-
-        patch_load, patch_from_env, patch_build_adapter, patch_agent_server = (
-            self._patch_relay_deps([fake_channel], [fake_server])
+        patch_from_env, patch_build, patch_agent_server = self._patch_relay_deps(
+            [_relay_channel("chan-env")], [MagicMock(serve=AsyncMock())]
         )
-        with patch_load, patch_from_env as mock_from_env, patch_build_adapter, patch_agent_server:
-            _serve_relay(
-                "mod:sym",
-                channel_id=None,
-                space_id="sp",
-                configuration_id=None,
-                base_url="relay.example.com",
-                target=None,
-                max_concurrency=8,
-            )
+        with patch_from_env as mock_from_env, patch_build, patch_agent_server:
+            self._relay()
 
         assert mock_from_env.call_args.kwargs["channel_id"] == "env-chan"
 
@@ -531,23 +546,14 @@ class TestServeRelayTargets:
         """'channel_id=...,space_id=...,base_url=...' scopes those fields to just that
         one target, letting one process straddle several spaces/relay deployments.
         """
-        from domyn.agents.cli.commands.serve.command import _serve_relay
-
         monkeypatch.setenv("DOMYN_API_KEY", "key-123")
 
-        fake_channels = [MagicMock(name="chan-a"), MagicMock(name="chan-b")]
-        for ch in fake_channels:
-            ch._ws_url = "wss://relay.example.com/relay/v1/ws"
-            ch.close = AsyncMock()
-        fake_servers = [MagicMock(serve=AsyncMock()) for _ in fake_channels]
-
-        patch_load, patch_from_env, patch_build_adapter, patch_agent_server = (
-            self._patch_relay_deps(fake_channels, fake_servers)
+        fake_channels = [_relay_channel("chan-a"), _relay_channel("chan-b")]
+        patch_from_env, patch_build, patch_agent_server = self._patch_relay_deps(
+            fake_channels, [MagicMock(serve=AsyncMock()) for _ in fake_channels]
         )
-        with patch_load, patch_from_env as mock_from_env, patch_build_adapter, patch_agent_server:
-            _serve_relay(
-                "mod:sym",
-                channel_id=None,
+        with patch_from_env as mock_from_env, patch_build as mock_build, patch_agent_server:
+            self._relay(
                 space_id="default-space",
                 configuration_id="default-cfg",
                 base_url="relay1.example.com",
@@ -555,7 +561,6 @@ class TestServeRelayTargets:
                     "channel_id=chan-a,space_id=space-1",
                     "channel_id=chan-b,space_id=space-2,base_url=relay2.example.com",
                 ],
-                max_concurrency=8,
             )
 
         first_call, second_call = mock_from_env.call_args_list
@@ -575,31 +580,24 @@ class TestServeRelayTargets:
             "base_url": "relay2.example.com",
             "configuration_id": None,
         }
+        # The agents are built for the same targets the channels connect to.
+        first, second = mock_build.await_args.args[1]
+        assert (first.space_id, first.base_url) == ("space-1", "relay1.example.com")
+        assert (second.space_id, second.base_url) == ("space-2", "relay2.example.com")
 
     def test_configuration_id_override_wins_even_with_space_override(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from domyn.agents.cli.commands.serve.command import _serve_relay
-
         monkeypatch.setenv("DOMYN_API_KEY", "key-123")
 
-        fake_channel = MagicMock(name="chan-a")
-        fake_channel._ws_url = "wss://relay.example.com/relay/v1/ws"
-        fake_channel.close = AsyncMock()
-        fake_server = MagicMock(serve=AsyncMock())
-
-        patch_load, patch_from_env, patch_build_adapter, patch_agent_server = (
-            self._patch_relay_deps([fake_channel], [fake_server])
+        patch_from_env, patch_build, patch_agent_server = self._patch_relay_deps(
+            [_relay_channel("chan-a")], [MagicMock(serve=AsyncMock())]
         )
-        with patch_load, patch_from_env as mock_from_env, patch_build_adapter, patch_agent_server:
-            _serve_relay(
-                "mod:sym",
-                channel_id=None,
+        with patch_from_env as mock_from_env, patch_build, patch_agent_server:
+            self._relay(
                 space_id="default-space",
                 configuration_id="default-cfg",
-                base_url="relay.example.com",
                 target=["channel_id=chan-a,space_id=space-1,configuration_id=cfg-1"],
-                max_concurrency=8,
             )
 
         assert mock_from_env.call_args.kwargs["space_id"] == "space-1"
@@ -611,75 +609,42 @@ class TestServeRelayTargets:
         """No space_id field -> the target IS the shared/default space, so the
         shared --configuration-id legitimately applies to it.
         """
-        from domyn.agents.cli.commands.serve.command import _serve_relay
-
         monkeypatch.setenv("DOMYN_API_KEY", "key-123")
 
-        fake_channel = MagicMock(name="chan-a")
-        fake_channel._ws_url = "wss://relay.example.com/relay/v1/ws"
-        fake_channel.close = AsyncMock()
-        fake_server = MagicMock(serve=AsyncMock())
-
-        patch_load, patch_from_env, patch_build_adapter, patch_agent_server = (
-            self._patch_relay_deps([fake_channel], [fake_server])
+        patch_from_env, patch_build, patch_agent_server = self._patch_relay_deps(
+            [_relay_channel("chan-a")], [MagicMock(serve=AsyncMock())]
         )
-        with patch_load, patch_from_env as mock_from_env, patch_build_adapter, patch_agent_server:
-            _serve_relay(
-                "mod:sym",
-                channel_id=None,
+        with patch_from_env as mock_from_env, patch_build, patch_agent_server:
+            self._relay(
                 space_id="default-space",
                 configuration_id="default-cfg",
-                base_url="relay.example.com",
                 target=["channel_id=chan-a"],
-                max_concurrency=8,
             )
 
         assert mock_from_env.call_args.kwargs["space_id"] == "default-space"
         assert mock_from_env.call_args.kwargs["configuration_id"] == "default-cfg"
 
-    def test_invalid_target_field_exits_with_1(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from domyn.agents.cli.commands.serve.command import _serve_relay
-
+    @pytest.mark.parametrize(
+        "target",
+        [
+            ["channel_id=chan-a,bogus_key=x"],
+            ["space_id=space-1"],
+            ["channel_id=chan-a,space_id=s1", "channel_id=chan-a,space_id=s2"],
+        ],
+        ids=["unknown field", "no channel id", "one channel twice"],
+    )
+    def test_invalid_targets_exit_with_1(
+        self, monkeypatch: pytest.MonkeyPatch, target: list[str]
+    ) -> None:
         monkeypatch.setenv("DOMYN_API_KEY", "key-123")
 
         with pytest.raises(_ExitExc) as exc_info:
-            _serve_relay(
-                "mod:sym",
-                channel_id=None,
-                space_id="sp",
-                configuration_id=None,
-                base_url="relay.example.com",
-                target=["channel_id=chan-a,bogus_key=x"],
-                max_concurrency=8,
-            )
-        assert _exit_code(exc_info) == 1
-
-    def test_target_missing_channel_id_exits_with_1(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from domyn.agents.cli.commands.serve.command import _serve_relay
-
-        monkeypatch.setenv("DOMYN_API_KEY", "key-123")
-
-        with pytest.raises(_ExitExc) as exc_info:
-            _serve_relay(
-                "mod:sym",
-                channel_id=None,
-                space_id="sp",
-                configuration_id=None,
-                base_url="relay.example.com",
-                target=["space_id=space-1"],
-                max_concurrency=8,
-            )
+            self._relay(target=target)
         assert _exit_code(exc_info) == 1
 
     def _run_with_failing_channel(self, monkeypatch: pytest.MonkeyPatch, error: Exception) -> Any:
-        from domyn.agents.cli.commands.serve.command import _serve_relay
-
         monkeypatch.setenv("DOMYN_API_KEY", "key-123")
         with (
-            patch(
-                "domyn.agents.cli.commands.serve.command._load_symbol",
-                return_value=object(),
-            ),
             patch(
                 "domyn.agents.channels.domyn_relay.DomynRelayChannel.from_env",
                 side_effect=error,
@@ -687,15 +652,7 @@ class TestServeRelayTargets:
             patch("domyn.agents.cli.commands.serve.command.console") as mock_console,
             pytest.raises(_ExitExc) as exc_info,
         ):
-            _serve_relay(
-                "mod:sym",
-                channel_id="chan-a",
-                space_id="sp",
-                configuration_id=None,
-                base_url="relay.example.com",
-                target=None,
-                max_concurrency=8,
-            )
+            self._relay(channel_id="chan-a")
         assert _exit_code(exc_info) == 1
         return mock_console
 
@@ -720,46 +677,61 @@ class TestServeRelayTargets:
         assert "ValueError" in printed
         assert "secret-detail" not in printed
 
-    def test_each_agent_server_gets_its_own_channel_but_shared_adapter(
+    def test_a_target_that_cannot_be_built_exits_with_1_and_closes_the_channels(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Each --target must get its own AgentServer/channel pair, all backed by the
-        SAME adapter instance — this is what keeps a reply for a conversation started
-        on one channel from ever being routed through another one, since
-        AgentServer.send routes exclusively through the ``channel`` it was built with.
-        """
-        from domyn.agents.cli.commands.serve.command import _serve_relay
+        from domyn.agents.cli.commands.serve.targets import TargetSetupError
 
         monkeypatch.setenv("DOMYN_API_KEY", "key-123")
+        channels = [_relay_channel("chan-a"), _relay_channel("chan-b")]
+        with (
+            patch(
+                "domyn.agents.channels.domyn_relay.DomynRelayChannel.from_env",
+                side_effect=channels,
+            ),
+            patch(
+                "domyn.agents.cli.commands.serve.command.build_targets",
+                new=AsyncMock(side_effect=TargetSetupError("cannot build")),
+            ),
+            patch("domyn.agents.cli.commands.serve.command.console") as mock_console,
+            pytest.raises(_ExitExc) as exc_info,
+        ):
+            self._relay(target=["channel_id=chan-a", "channel_id=chan-b"])
 
-        fake_channels = [MagicMock(name="chan-a"), MagicMock(name="chan-b")]
-        for ch in fake_channels:
-            ch._ws_url = "wss://relay.example.com/relay/v1/ws"
-            ch.close = AsyncMock()
-        fake_servers = [MagicMock(serve=AsyncMock()) for _ in fake_channels]
-        shared_adapter = MagicMock(name="adapter")
+        assert _exit_code(exc_info) == 1
+        assert "cannot build" in mock_console.print.call_args.args[0]
+        for ch in channels:
+            ch.close.assert_awaited_once()
 
-        patch_load, patch_from_env, patch_build_adapter, patch_agent_server = (
-            self._patch_relay_deps(fake_channels, fake_servers, adapter=shared_adapter)
+    def test_each_target_refreshes_its_own_tools(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DOMYN_API_KEY", "key-123")
+        adapters = [MagicMock(name="adapter-a"), MagicMock(name="adapter-b")]
+        loops: list[tuple[Any, dict[str, Any]]] = []
+
+        async def loop(adapter: Any, interval: float, **kwargs: Any) -> None:
+            loops.append((adapter, kwargs))
+
+        patch_from_env, patch_build, patch_agent_server = self._patch_relay_deps(
+            [_relay_channel("a"), _relay_channel("b")],
+            [MagicMock(serve=AsyncMock()), MagicMock(serve=AsyncMock())],
+            adapters,
         )
         with (
-            patch_load,
             patch_from_env,
-            patch_build_adapter,
-            patch_agent_server as mock_agent_server,
+            patch_build,
+            patch_agent_server,
+            patch("domyn.agents.cli.commands.serve.command._tool_refresh_loop", new=loop),
         ):
-            _serve_relay(
-                "mod:sym",
-                channel_id=None,
-                space_id="sp",
-                configuration_id=None,
-                base_url="relay.example.com",
-                target=["channel_id=chan-a", "channel_id=chan-b"],
-                max_concurrency=8,
+            self._relay(
+                target=["channel_id=a,space_id=s1", "channel_id=b,space_id=s2"],
+                attach_platform_tools=True,
+                tool_refresh_interval=30.0,
             )
 
-        assert [c.kwargs["channel"] for c in mock_agent_server.call_args_list] == fake_channels
-        assert all(c.kwargs["adapter"] is shared_adapter for c in mock_agent_server.call_args_list)
+        assert [(a, k["channel_id"], k["space_id"]) for a, k in loops] == [
+            (adapters[0], "a", "s1"),
+            (adapters[1], "b", "s2"),
+        ]
 
     def test_reply_for_one_target_is_never_sent_on_another(
         self, monkeypatch: pytest.MonkeyPatch
@@ -767,8 +739,6 @@ class TestServeRelayTargets:
         """End-to-end (real AgentServer, not mocked): an AGENT_START on channel A must
         only ever produce a reply on channel A, never on channel B.
         """
-        from domyn.agents.cli.commands.serve.command import _serve_relay
-
         monkeypatch.setenv("DOMYN_API_KEY", "key-123")
 
         start_event = BaseEvent(
@@ -778,9 +748,7 @@ class TestServeRelayTargets:
         )
 
         def make_channel(events: list[Any]) -> Any:
-            ch = MagicMock()
-            ch._ws_url = "wss://relay.example.com/relay/v1/ws"
-            ch.close = AsyncMock()
+            ch = _relay_channel("chan")
             ch.send_event = AsyncMock()
             ch.send_event_priority = AsyncMock()
 
@@ -807,19 +775,14 @@ class TestServeRelayTargets:
             def on_cancel(self, event: BaseEvent) -> None: ...
             async def close(self) -> None: ...
 
-        patch_load, patch_from_env, patch_build_adapter, _unused_agent_server_patch = (
-            self._patch_relay_deps([chan_a, chan_b], [], adapter=FakeAdapter())
-        )
-        with patch_load, patch_from_env, patch_build_adapter:
-            _serve_relay(
-                "mod:sym",
-                channel_id=None,
-                space_id="sp",
-                configuration_id=None,
-                base_url="relay.example.com",
-                target=["channel_id=chan-a", "channel_id=chan-b"],
-                max_concurrency=8,
-            )
+        with (
+            patch(
+                "domyn.agents.channels.domyn_relay.DomynRelayChannel.from_env",
+                side_effect=[chan_a, chan_b],
+            ),
+            _served_by_target([FakeAdapter(), FakeAdapter()]),
+        ):
+            self._relay(target=["channel_id=chan-a", "channel_id=chan-b"])
 
         chan_a.send_event_priority.assert_awaited_once()
         chan_b.send_event_priority.assert_not_awaited()
@@ -1336,6 +1299,7 @@ class TestToolRefreshLoop:
             base_url="https://platform.example.com",
             configuration_id="cfg",
             attach_new_tools=True,
+            catalog=None,
         )
 
     @pytest.mark.asyncio
