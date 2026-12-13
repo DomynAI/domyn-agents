@@ -55,6 +55,7 @@ class SshConnection:
             )
         self.options = options
         self._sessions = threading.BoundedSemaphore(MAX_SESSIONS)
+        self._prepared = False
 
     @property
     def binary(self) -> str:
@@ -84,6 +85,7 @@ class SshConnection:
                 "socket of its connection there.",
                 fix=f"Remove it (`rm -rf {folder}`) and start again.",
             )
+        self._prepared = True
 
     def argv(self, remote: str | None = None, *, control: str | None = None) -> list[str]:
         """``ssh`` with every option this backend sets, then the server and ``remote``,
@@ -166,6 +168,8 @@ class SshConnection:
 
     async def close(self) -> None:
         """End the shared connection, if there is one."""
+        if not self._prepared:
+            return
         with contextlib.suppress(OSError, TimeoutError, BackendUnavailableError):
             process = await asyncio.create_subprocess_exec(
                 *self.argv(control="exit"),

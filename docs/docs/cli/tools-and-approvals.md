@@ -169,7 +169,14 @@ What runs where:
 - **The browser** runs on your machine. Set `ssh: browser: remote` to run it on the server, which then needs agent-browser and Chrome.
 - **Approvals** are the same as on your machine.
 
-Nothing isolates the commands: they can do what your user on the server can. The logs of background commands and the copy of the skills are kept on the server in `~/.cache/domyn/<id>/`, outside the workspace (`ssh: state_dir` to put them elsewhere).
+Nothing isolates the commands: they can do what your user on the server can. The logs of background commands and the copy of the skills are kept on the server in `~/.cache/domyn/<id>/`, outside the workspace (`ssh: state_dir` to put them elsewhere). Background commands keep running after the session ends, as on your machine: `/ps` and `/stop` see them again when you resume the conversation. `domyn clean` removes nothing on the server; delete that folder there to clean it.
+
+A few things work differently from your machine:
+
+- **Read-only resources apply to your machine's folders only.** A resource declared `read_only: true` protects the skills and files of this machine; the server's `workspace` is not a resource, and the file tools write there as your user can.
+- **An export does not carry how you connect.** `domyn export` keeps `host`, `user`, `port` and `workspace`, and leaves out `identity_file`, `config_file` and a `binary` given by path, which are files of your machine: whoever runs the export reaches the server with their own `~/.ssh`.
+- **A project used by its path asks before connecting** when it names an `ssh` configuration file or client, as it does for code: an ssh configuration can name commands to run (`ProxyCommand`).
+- **Not on Windows yet.** Windows' OpenSSH cannot share one connection between calls, which this backend relies on, so `domyn run` refuses `backend: ssh` there.
 
 The server needs a login shell of the `sh` family (`bash`, `zsh`, `sh`) that prints nothing in a non-interactive session, and GNU `bash`, `timeout`, `find`, `realpath`, `grep`, `xargs` and `tar`, plus `setsid`, `ps` and `pkill` for background commands: any Linux distribution has them. The session names any that are missing when it starts. There is no virtual environment per conversation: what the agent installs with `pip` goes where `pip` puts it for your user on the server.
 

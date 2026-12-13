@@ -16,7 +16,8 @@ being the folders `domyn setup` made or imported:
   project are judged by where they land — and every skill's ``external_files`` entry
   leading out of it (`external_files_outside`).
 - **Code** (`code_files`): the file of every ``tools``/``hooks`` entry, shown with what
-  it imports before ``domyn run`` runs it.
+  it imports before ``domyn run`` runs it, and the ``ssh`` client and configuration
+  an ``ssh`` backend names (a configuration can name commands to run: ``ProxyCommand``).
 
 Both are shown and asked about on a terminal, every time, and refused without one. A
 project ``domyn setup`` made, used by its path, can name files outside itself (a skills
@@ -54,15 +55,28 @@ def project_problems(folder: Path, raw: dict[str, Any]) -> list[str]:
     return problems + external_files_outside(skill_files_in(folder))
 
 
-def code_files(raw: dict[str, Any]) -> list[Path]:
-    """The file every ``tools``/``hooks`` entry of ``raw`` runs, as the loader finds it
-    (``${VAR}`` filled in, relative to the working directory), each once."""
-    found: list[Path] = []
-    for section in ("tools", "hooks"):
-        for entry in raw.get(section) or []:
-            if not isinstance(entry, dict) or not entry.get("path"):
-                continue
-            path = _resolved(entry["path"]) or Path(str(entry["path"]))
-            if path not in found:
-                found.append(path)
+def code_files(raw: dict[str, Any]) -> list[tuple[Path, str | None]]:
+    """Every file ``raw`` has this machine run, as the loader finds it (``${VAR}`` filled
+    in, relative to the working directory), each once, with what runs it: ``None`` for
+    the Python of a ``tools``/``hooks`` entry, else a line saying how ``ssh`` uses it."""
+    written: list[tuple[Any, str | None]] = [
+        (entry["path"], None)
+        for section in ("tools", "hooks")
+        for entry in raw.get(section) or []
+        if isinstance(entry, dict) and entry.get("path")
+    ]
+    for bundle in raw.get("tool_bundles") or []:
+        ssh = bundle.get("ssh") if isinstance(bundle, dict) else None
+        if not isinstance(ssh, dict):
+            continue
+        if isinstance(config := ssh.get("config_file"), str):
+            written.append((config, "an ssh configuration: it can name commands to run"))
+        binary = ssh.get("binary")
+        if isinstance(binary, str) and ("/" in binary or binary.startswith("~")):
+            written.append((binary, "run as the ssh client"))
+    found: list[tuple[Path, str | None]] = []
+    for value, how in written:
+        path = _resolved(value) or Path(str(value))
+        if path not in [p for p, _ in found]:
+            found.append((path, how))
     return found

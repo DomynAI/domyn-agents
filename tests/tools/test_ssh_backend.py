@@ -64,6 +64,7 @@ class TestTheOptions:
         assert backend.host == "box"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the ssh backend refuses Windows")
 class TestTheCommandLine:
     @pytest.fixture(autouse=True)
     def _ssh_on_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -374,6 +375,28 @@ class TestTheFileToolsOnTheServer:
         await backend.close()
 
 
+class TestOnWindows:
+    """Windows' OpenSSH has no shared connection: refused at the start, with nothing
+    asked of ``ssh`` on the way out either."""
+
+    @pytest.mark.asyncio
+    async def test_it_is_refused_at_the_start(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from domyn.agents.tools.builtin.backends.ssh import backend as ssh_backend
+
+        monkeypatch.setattr(ssh_backend, "_ON_WINDOWS", True)
+        backend = SshBackend(Workspace.at(tmp_path), options=_options())
+        with pytest.raises(BackendUnavailableError, match="Windows"):
+            await backend.start()
+
+        async def no_ssh(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError(f"ssh run: {args}")
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", no_ssh)
+        await backend.close()
+
+
 @needs_gnu
 class TestCommandsOnTheServer:
     @pytest.mark.asyncio
@@ -397,6 +420,26 @@ class TestCommandsOnTheServer:
         result = await backend.run(f"cat {skills}/demo/SKILL.md", timeout=10)
         assert "changed" in result.stdout and result.stdout != copied
         assert str(server["home"] / ".cache" / "domyn") in backend.state_dir
+        await backend.close()
+
+    @pytest.mark.asyncio
+    async def test_this_machines_read_only_folders_do_not_lock_the_server(
+        self, server: dict[str, Path]
+    ) -> None:
+        here = server["root"] / "here"
+        here.mkdir(exist_ok=True)
+        locked = Workspace.at(here, read_only=(here,))
+        backend = SshBackend(
+            locked,
+            options=SshBackendOptions(
+                host="fake", workspace=str(server["work"]), binary=str(server["bin"])
+            ),
+        )
+        tools = {t.name: t for t in bundle("files", workspace=locked, backend=backend)}
+        result = await tools["write_file"].execute(path="made.txt", content="x\n")
+        assert result.success, result.error
+        assert (server["work"] / "made.txt").read_text() == "x\n"
+        assert not (here / "made.txt").exists()
         await backend.close()
 
     @pytest.mark.asyncio

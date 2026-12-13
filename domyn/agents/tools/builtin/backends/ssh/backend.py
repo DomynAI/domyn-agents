@@ -26,6 +26,7 @@ the user's choice; the approval gate is the same as on this machine.
 
 import asyncio
 import hashlib
+import os
 import shlex
 import time
 from collections.abc import Callable, Iterable
@@ -57,6 +58,8 @@ _TIMED_OUT = (124, 137)
 
 _MARKER = b"domyn-probe\0"
 _NEEDED = ("bash", "timeout")
+# A module constant, so a test can play Windows without changing `os.name`.
+_ON_WINDOWS = os.name == "nt"
 _BACKGROUND = ("setsid", "nohup", "ps", "pkill")
 
 
@@ -144,6 +147,10 @@ class SshBackend(CommandBackend):
         async with self._lock:
             if self._root is not None:
                 return
+            if _ON_WINDOWS:
+                # Windows' OpenSSH has no shared connection (`ControlMaster`), which
+                # every call here goes through.
+                raise SshUnavailableError("the ssh backend does not run on Windows yet.")
             await asyncio.to_thread(self._connection.prepare)
             root, home, missing = await self._probe()
             needed = [name for name in missing if name in _NEEDED]

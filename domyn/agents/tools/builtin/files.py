@@ -776,17 +776,19 @@ def _hosted(
 
     async def hosted(**arguments: Any) -> str:
         conversation_id = arguments.pop("conversation_id", "")
-        # Refused here, on the host: the body is run against a workspace rebuilt from its
-        # roots alone, and an image of another release would not know the flag anyway.
-        if name in _WRITE_OPERATIONS:
-            workspace.refuse_write(arguments.get("path", ""))
         # Idempotent, and where an `auto` backend decides: what it decides is what it
         # says to do next.
         await host.start()
         remote = host.file_disk()
         if remote is not None and not on_this_machine(arguments.get("path"), workspace):
+            # Another machine's files: the folders of this one, and their access, say
+            # nothing about them.
             space, disk = remote
             return await asyncio.to_thread(lambda: build_tools(space, disk)[name](**arguments))
+        # Refused here, on the host: the body is run against a workspace rebuilt from its
+        # roots alone, and an image of another release would not know the flag anyway.
+        if name in _WRITE_OPERATIONS:
+            workspace.refuse_write(arguments.get("path", ""))
         where = host.tool_host
         if where is not None and "path" in arguments:
             arguments["path"] = host_path(arguments["path"], workspace)

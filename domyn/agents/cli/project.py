@@ -132,15 +132,17 @@ def _review(folder: Path, console: Console, theme: Theme, *, runs_code: bool) ->
             theme,
             "warning",
             f"The project {folder.as_posix()} runs code of its own when the agent starts, before any "
-            "approval is asked: Python with everything you can do on this machine.",
+            "approval is asked, with everything you can do on this machine.",
         )
-        for path in code:
-            lines = (
-                [f"    {w}" for w in import_warnings(path, path.name)]
-                or ["    imports nothing beyond Python and domyn"]
-                if path.is_file()
-                else ["    does not exist"]
-            )
+        for path, how in code:
+            if not path.is_file():
+                lines = ["    does not exist"]
+            elif how is not None:
+                lines = [f"    {how}"]
+            else:
+                lines = [f"    {w}" for w in import_warnings(path, path.name)] or [
+                    "    imports nothing beyond Python and domyn"
+                ]
             _say(console, theme, "meta", f"  {path.as_posix()}\n" + "\n".join(lines))
         _confirm(
             console,
