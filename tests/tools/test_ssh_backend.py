@@ -217,7 +217,8 @@ class TestTheSkillsCopies:
     def test_a_command_names_the_copy_of_a_skill_folder(self, tmp_path: Path) -> None:
         copies = SkillCopies([tmp_path / "skills"])
         copy = copies.destination(tmp_path / "skills", "/state/skills")
-        command = f"cd '{tmp_path}/skills/demo' && python {tmp_path}/skills/demo/run.py"
+        skills = tmp_path / "skills"
+        command = f"cd '{skills}/demo' && python {skills}/demo/run.py"
         assert copies.rewrite(command, "/state/skills") == (
             f"cd '{copy}/demo' && python {copy}/demo/run.py"
         )
