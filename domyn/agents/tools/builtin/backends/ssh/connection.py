@@ -1,7 +1,11 @@
 """Talking to the server through the system ``ssh``.
 
 One connection is opened and every call goes through it (``ControlMaster``): a call
-then costs a round trip, not a handshake. Nothing of this machine is handed to the
+then costs a round trip, not a handshake. Not on Windows, whose OpenSSH has no
+``ControlMaster`` (``getsockname failed: Not a socket``) and whose ``os`` has no
+``getuid`` for the socket's folder: there every call opens a connection of its own
+(``MULTIPLEXED``), a handshake each time, measured at 0.33 s on a LAN against
+0.05-0.1 s for a command on an open connection. Nothing of this machine is handed to the
 server: no agent forwarding, no port or X11 forwarding, and ``ssh`` sends only the
 environment its own configuration names. Host keys are checked as ``ssh`` always checks
 them, and ``BatchMode`` turns any question (an unknown host key, a password) into a
@@ -15,6 +19,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -37,6 +42,12 @@ SSH_ERROR = 255
 
 _TERMINATE_WAIT_SECONDS = 5
 
+MULTIPLEXED = sys.platform != "win32"
+"""Whether the calls share one connection. A module constant, so a test can play
+Windows without changing ``sys.platform``."""
+
+_ALIVE_SECONDS = 10
+
 
 @dataclass(frozen=True)
 class Output:
@@ -58,6 +69,10 @@ class SshConnection:
         self._prepared = False
 
     @property
+    def multiplexed(self) -> bool:
+        return MULTIPLEXED
+
+    @property
     def binary(self) -> str:
         found = shutil.which(self.options.binary)
         if found is None:
@@ -71,10 +86,15 @@ class SshConnection:
     def control_dir(self) -> Path:
         """Where the connection's socket is. Short, because a socket's path has a
         budget of about 100 bytes, which a macOS temporary folder already uses half of."""
+        if not hasattr(os, "getuid"):
+            raise SshUnavailableError("Windows' ssh cannot share a connection.")
         return Path("/tmp") / f"domyn-ssh-{os.getuid()}"
 
     def prepare(self) -> None:
-        """Make the socket's folder, ours alone, or refuse one that is not."""
+        """Make the socket's folder, ours alone, or refuse one that is not. Nothing to
+        make when the calls share no connection."""
+        if not self.multiplexed or not hasattr(os, "getuid"):
+            return
         folder = self.control_dir
         with contextlib.suppress(FileExistsError):
             folder.mkdir(mode=0o700)
@@ -91,12 +111,19 @@ class SshConnection:
         """``ssh`` with every option this backend sets, then the server and ``remote``,
         the command the server's login shell runs."""
         options = self.options
+        if self.multiplexed:
+            shared = [
+                "-S", str(self.control_dir / "%C"),
+                "-o", "ControlMaster=auto",
+                "-o", "ControlPersist=300",
+            ]  # fmt: skip
+        else:
+            # Off even when the user's ssh configuration turns it on: it would fail.
+            shared = ["-o", "ControlMaster=no", "-o", "ControlPath=none"]
         args = [
             self.binary,
             "-T",
-            "-S", str(self.control_dir / "%C"),
-            "-o", "ControlMaster=auto",
-            "-o", "ControlPersist=300",
+            *shared,
             "-o", "BatchMode=yes",
             "-o", f"ConnectTimeout={options.connect_timeout_s}",
             "-o", "ServerAliveInterval=15",
@@ -143,8 +170,7 @@ class SshConnection:
             try:
                 out, err = await asyncio.wait_for(process.communicate(stdin), timeout=timeout)
             except TimeoutError:
-                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                    os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                _kill(process)
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(process.wait(), timeout=_TERMINATE_WAIT_SECONDS)
                 return None
@@ -154,7 +180,14 @@ class SshConnection:
 
     async def alive(self) -> bool:
         """Whether the shared connection is up: what tells an exit code of 255 that
-        ``ssh`` failed from one the command returned."""
+        ``ssh`` failed from one the command returned. With no shared connection, whether
+        a new one can be opened."""
+        if not self.multiplexed:
+            try:
+                out = await self.run("exit 0", stdin=None, timeout=_ALIVE_SECONDS)
+            except (OSError, BackendUnavailableError):
+                return False
+            return out is not None and out.code == 0
         try:
             process = await asyncio.create_subprocess_exec(
                 *self.argv(control="check"),
@@ -168,7 +201,7 @@ class SshConnection:
 
     async def close(self) -> None:
         """End the shared connection, if there is one."""
-        if not self._prepared:
+        if not self._prepared or not self.multiplexed:
             return
         with contextlib.suppress(OSError, TimeoutError, BackendUnavailableError):
             process = await asyncio.create_subprocess_exec(
@@ -224,3 +257,14 @@ class SshConnection:
                     if pipe is not None:
                         pipe.close()
                 process.wait()
+
+
+def _kill(process: asyncio.subprocess.Process) -> None:
+    """Kill ``ssh`` and what it started here (a ``ProxyCommand``): its process group,
+    which ``start_new_session`` made its own. Windows has no groups, and the client
+    alone is killed there."""
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+        if sys.platform == "win32":
+            process.kill()
+        else:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)

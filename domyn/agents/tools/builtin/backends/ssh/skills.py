@@ -57,7 +57,10 @@ class SkillCopies:
         home = Path.home()
         for root in self._roots:
             copy = self.destination(root, base)
-            command = command.replace(str(root), copy)
+            # Both spellings on Windows: `C:\Users\…` as Python writes it, and
+            # `C:/Users/…` as the file tools show it (`Workspace.display`).
+            for spelling in dict.fromkeys((str(root), root.as_posix())):
+                command = command.replace(spelling, copy)
             if home in root.parents:
                 command = command.replace(f"~/{root.relative_to(home).as_posix()}", copy)
         return command

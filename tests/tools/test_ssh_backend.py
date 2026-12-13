@@ -26,8 +26,9 @@ from domyn.agents.tools.builtin.backends import (
     SshBackendOptions,
     build_backend,
 )
+from domyn.agents.tools.builtin.backends.ssh import connection as ssh_connection
 from domyn.agents.tools.builtin.backends.ssh.connection import Output, SshConnection
-from domyn.agents.tools.builtin.backends.ssh.disk import _match
+from domyn.agents.tools.builtin.backends.ssh.disk import _match, server_path
 from domyn.agents.tools.builtin.backends.ssh.skills import SkillCopies
 from domyn.agents.tools.builtin.files import build_tools, on_this_machine
 
@@ -64,7 +65,11 @@ class TestTheOptions:
         assert backend.host == "box"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the ssh backend refuses Windows")
+needs_posix = pytest.mark.skipif(
+    sys.platform == "win32", reason="a shared connection needs a POSIX ssh and os.getuid"
+)
+
+
 class TestTheCommandLine:
     @pytest.fixture(autouse=True)
     def _ssh_on_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -79,10 +84,27 @@ class TestTheCommandLine:
             "ForwardX11=no",
             "ClearAllForwardings=yes",
             "PermitLocalCommand=no",
-            "ControlMaster=auto",
         ):
             assert option in flags
         assert argv[-3:] == ["--", "box", "true"]
+
+    @needs_posix
+    def test_the_calls_share_one_connection(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(ssh_connection, "MULTIPLEXED", True)
+        argv = SshConnection(_options()).argv("true")
+        assert "ControlMaster=auto" in argv
+        assert "-S" in argv
+
+    def test_without_a_shared_connection_none_is_asked_for(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Windows: its OpenSSH fails on any ``ControlMaster``, one the user's own ssh
+        configuration turns on included."""
+        monkeypatch.setattr(ssh_connection, "MULTIPLEXED", False)
+        argv = SshConnection(_options()).argv("true")
+        assert "ControlMaster=no" in argv
+        assert "ControlPath=none" in argv
+        assert "-S" not in argv
 
     def test_the_connection_fields_are_passed(self, tmp_path: Path) -> None:
         argv = SshConnection(
@@ -92,12 +114,13 @@ class TestTheCommandLine:
         assert argv[argv.index("-p") + 1] == "2222"
         assert argv[argv.index("-i") + 1] == str(tmp_path / "key")
         assert "IdentitiesOnly=yes" in argv
-        assert argv[argv.index("-F") + 1] == "/c"
+        assert argv[argv.index("-F") + 1] == str(Path("/c"))
 
     def test_a_host_that_reads_as_an_option_is_refused(self) -> None:
         with pytest.raises(BackendUnavailableError):
             SshConnection(_options(host="-oProxyCommand=x"))
 
+    @needs_posix
     def test_the_socket_path_fits_the_budget_of_a_socket(self) -> None:
         # `%C` expands to 40 hex characters.
         socket = SshConnection(_options()).control_dir / ("x" * 40)
@@ -228,6 +251,16 @@ class TestTheSkillsCopies:
         copies = SkillCopies([outer, inner])
         rewritten = copies.rewrite(f"cat {inner}/x", "/b")
         assert rewritten == f"cat {copies.destination(inner, '/b')}/x"
+
+    def test_a_skill_folder_written_with_forward_slashes_is_replaced_too(
+        self, tmp_path: Path
+    ) -> None:
+        """On Windows the file tools show ``C:/Users/…``, and the model writes that."""
+        skills = tmp_path / "skills"
+        copies = SkillCopies([skills])
+        assert copies.rewrite(f"cat {skills.as_posix()}/x", "/b") == (
+            f"cat {copies.destination(skills, '/b')}/x"
+        )
 
     def test_a_skill_folder_written_from_home_is_replaced_too(self, tmp_path: Path) -> None:
         root = Path.home() / ".domyn-test-skills"
@@ -376,26 +409,53 @@ class TestTheFileToolsOnTheServer:
         await backend.close()
 
 
-class TestOnWindows:
-    """Windows' OpenSSH has no shared connection: refused at the start, with nothing
-    asked of ``ssh`` on the way out either."""
+class TestWithoutASharedConnection:
+    """Windows: every call opens a connection of its own, and the server's paths stay
+    the server's."""
+
+    @pytest.fixture(autouse=True)
+    def _not_multiplexed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(ssh_connection, "MULTIPLEXED", False)
+
+    def test_a_servers_path_is_not_read_as_this_machines(self) -> None:
+        path = server_path("/srv/work") / "src" / "a.py"
+        assert str(path) == "/srv/work/src/a.py"
+        assert str(path.parent) == "/srv/work/src"
+
+    def test_the_file_tools_work_in_the_servers_folder(self, tmp_path: Path) -> None:
+        connection = _Connection(None)
+        found = _started(tmp_path, connection).file_disk()
+        assert found is not None
+        assert str(found[0].root) == "/srv/work"
 
     @pytest.mark.asyncio
-    async def test_it_is_refused_at_the_start(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from domyn.agents.tools.builtin.backends.ssh import backend as ssh_backend
+    async def test_alive_opens_a_connection(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        connection = SshConnection(_options())
+        sent: list[str] = []
 
-        monkeypatch.setattr(ssh_backend, "_ON_WINDOWS", True)
-        backend = SshBackend(Workspace.at(tmp_path), options=_options())
-        with pytest.raises(BackendUnavailableError, match="Windows"):
-            await backend.start()
+        async def run(remote: str, *, stdin: bytes | None, timeout: float) -> Output:
+            sent.append(remote)
+            return Output(0, b"", b"")
+
+        monkeypatch.setattr(connection, "run", run)
+        assert await connection.alive()
+        assert sent == ["exit 0"]
+
+    @pytest.mark.asyncio
+    async def test_nothing_is_made_or_ended_on_this_machine(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def no_folder(self: SshConnection) -> Path:
+            raise AssertionError("the socket's folder is asked for")
 
         async def no_ssh(*args: Any, **kwargs: Any) -> Any:
             raise AssertionError(f"ssh run: {args}")
 
+        monkeypatch.setattr(SshConnection, "control_dir", property(no_folder))
         monkeypatch.setattr(asyncio, "create_subprocess_exec", no_ssh)
-        await backend.close()
+        connection = SshConnection(_options())
+        connection.prepare()
+        await connection.close()
 
 
 @needs_gnu

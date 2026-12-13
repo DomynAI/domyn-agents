@@ -26,11 +26,9 @@ the user's choice; the approval gate is the same as on this machine.
 
 import asyncio
 import hashlib
-import os
 import shlex
 import time
 from collections.abc import Callable, Iterable
-from pathlib import Path
 
 from domyn.agents.logger import get_logger
 from domyn.agents.tools.builtin.backends.base import (
@@ -45,7 +43,7 @@ from domyn.agents.tools.builtin.backends.ssh.connection import (
     SshConnection,
     SshUnavailableError,
 )
-from domyn.agents.tools.builtin.backends.ssh.disk import RemoteDisk
+from domyn.agents.tools.builtin.backends.ssh.disk import RemoteDisk, server_path
 from domyn.agents.tools.builtin.backends.ssh.skills import SkillCopies
 from domyn.agents.tools.builtin.disk import Disk, DiskError
 from domyn.agents.tools.builtin.workspace import Workspace
@@ -58,8 +56,6 @@ _TIMED_OUT = (124, 137)
 
 _MARKER = b"domyn-probe\0"
 _NEEDED = ("bash", "timeout")
-# A module constant, so a test can play Windows without changing `os.name`.
-_ON_WINDOWS = os.name == "nt"
 _BACKGROUND = ("setsid", "nohup", "ps", "pkill")
 
 
@@ -147,10 +143,6 @@ class SshBackend(CommandBackend):
         async with self._lock:
             if self._root is not None:
                 return
-            if _ON_WINDOWS:
-                # Windows' OpenSSH has no shared connection (`ControlMaster`), which
-                # every call here goes through.
-                raise SshUnavailableError("the ssh backend does not run on Windows yet.")
             await asyncio.to_thread(self._connection.prepare)
             root, home, missing = await self._probe()
             needed = [name for name in missing if name in _NEEDED]
@@ -277,7 +269,7 @@ class SshBackend(CommandBackend):
                 "Install them there with run_command (GNU findutils and coreutils), or "
                 "read and change files with run_command instead."
             )
-        space = Workspace(root=Path(self.remote_root), extra_roots=tuple(self._skill_roots))
+        space = Workspace(root=server_path(self.remote_root), extra_roots=tuple(self._skill_roots))
         return space, RemoteDisk(self._connection, home=self._home)
 
     async def close(self) -> None:

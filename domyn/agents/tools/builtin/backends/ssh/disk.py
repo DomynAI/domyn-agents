@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
-from typing import IO
+from typing import IO, cast
 
 from domyn.agents.tools.builtin.backends.base import BackendUnavailableError
 from domyn.agents.tools.builtin.backends.ssh.connection import SSH_ERROR, Output, SshConnection
@@ -56,6 +56,15 @@ class _Info:
     """``find``'s letter for what the path leads to: ``f`` a file, ``d`` a folder."""
     size: int | None = None
     links: int | None = None
+
+
+def server_path(name: str) -> Path:
+    """A path of the server. A ``PurePosixPath``, so that on Windows ``/srv/work`` stays
+    what it is instead of becoming a path of this machine; typed ``Path`` because that is what
+    ``Disk`` hands around, and nothing calls pathlib's filesystem methods on a
+    ``Disk``'s paths (``disk.py``). Every path ``RemoteDisk`` makes is made here, and
+    what is built from one (``parent``, ``joinpath``) stays a ``PurePosixPath``."""
+    return cast(Path, PurePosixPath(name))
 
 
 def _q(path: object) -> str:
@@ -148,7 +157,7 @@ class RemoteDisk(Disk):
                 self._remember(record, real)
             else:
                 self._info[real] = None
-        path = Path(resolved)
+        path = server_path(resolved)
         if not workspace.contains(path):
             allowed = ", ".join(str(root) for root in workspace.roots)
             raise WorkspaceError(
@@ -164,7 +173,7 @@ class RemoteDisk(Disk):
         if key not in self._real:
             out = self._checked(f"realpath -e -z -- {_q(path)}")
             self._real[key] = _records(out.stdout)[0]
-        return Path(self._real[key])
+        return server_path(self._real[key])
 
     def exists(self, path: Path) -> bool:
         return self._stat(path) is not None
@@ -239,7 +248,7 @@ class RemoteDisk(Disk):
                 # A link's own size and count say nothing of what it leads to: only
                 # its kind is kept, the rest asked when needed.
                 self._info[name] = _Info(kind)
-                entries.append(Path(name))
+                entries.append(server_path(name))
         return entries
 
     def glob(self, base: Path, pattern: str) -> list[Path]:
@@ -281,7 +290,7 @@ class RemoteDisk(Disk):
                 self._real.setdefault(name, real_start + name[len(str(start)) :])
             names = tuple(name.removeprefix(prefix).split("/"))
             if (not dirs_only or kind == "d") and _match(names, rest):
-                found.append(Path(name))
+                found.append(server_path(name))
         return found
 
     def search(
@@ -322,7 +331,7 @@ def _grepped(stream: IO[bytes], regex: re.Pattern[str], limit: int) -> tuple[lis
         number, _, line = rest.partition(b":")
         text = line.decode("utf-8", "replace").rstrip("\r")
         if regex.search(text):
-            hits.append((Path(os.fsdecode(name)), int(number), text))
+            hits.append((server_path(os.fsdecode(name)), int(number), text))
             if len(hits) >= limit:
                 break
     return hits, searched
@@ -346,7 +355,7 @@ def _searched_here(stream: IO[bytes], regex: re.Pattern[str], limit: int) -> tup
         searched += 1
         for number, line in enumerate(text.splitlines(), start=1):
             if regex.search(line):
-                hits.append((Path(os.fsdecode(name)), number, line))
+                hits.append((server_path(os.fsdecode(name)), number, line))
                 if len(hits) >= limit:
                     return hits, searched
     return hits, searched
