@@ -8,6 +8,13 @@ sends and remembers, apart from how its buttons are drawn.
 * ``PendingApprovals`` remembers each request by the token its buttons carry. A button
   answers once, and only from the conversation the request was sent to; a new message
   from that conversation forgets its requests, as the runner closes the waiting call.
+* A third button, **Allow similar**, appears when the tool proposes a pattern for its
+  call (``$ git *`` for a command) and the runner can remember a grant for the
+  conversation: it approves the call and allows, for the rest of the conversation,
+  every call the pattern covers. The pattern is shown in the request and never travels
+  in the button's data: the channel takes it from the request it remembers. A tool that
+  proposes no pattern gets no third button: a grant for the identical call alone would
+  say "always" and cover almost nothing.
 * A turn that fails is told once (``FailureNotices``), or the user would wait for an
   answer that never comes.
 """
@@ -17,6 +24,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from domyn.agents.approvals.models import ApprovalScope
 from domyn.agents.core import BaseEvent, ExecutionEventType
 
 INLINE_ARGUMENT_CHARS = 300  # longer, or on several lines, and it gets messages of its own
@@ -27,6 +35,29 @@ class Verdict(StrEnum):
 
     APPROVE = "approve"
     DENY = "deny"
+    SIMILAR = "similar"  # approve, and allow what the proposed pattern covers
+
+
+def offered_pattern(request: BaseEvent) -> str | None:
+    """The pattern the request offers to allow for the conversation: the tool's proposal,
+    when the runner can remember a grant for the conversation, else None."""
+    metadata = request.metadata or {}
+    pattern = metadata.get("approval_pattern")
+    scopes = [str(s) for s in metadata.get("approval_scopes") or []]
+    if not pattern or ApprovalScope.CONVERSATION not in scopes:
+        return None
+    return str(pattern)
+
+
+def verdicts(request: BaseEvent) -> list[Verdict]:
+    """The buttons a request gets, in order: Approve, Allow similar when a pattern is
+    offered, Deny."""
+    if offered_pattern(request) is None:
+        return [Verdict.APPROVE, Verdict.DENY]
+    return [Verdict.APPROVE, Verdict.SIMILAR, Verdict.DENY]
+
+
+LABELS = {Verdict.APPROVE: "Approve", Verdict.SIMILAR: "Allow similar", Verdict.DENY: "Deny"}
 
 
 def is_long(value: str) -> bool:
@@ -50,6 +81,11 @@ def approval_text(request: BaseEvent, limit: int) -> str:
         value = str(parameter.value)
         lines.append(
             f"{parameter.name}: (above)" if is_long(value) else f"{parameter.name}: {value}"
+        )
+    pattern = offered_pattern(request)
+    if pattern is not None:
+        lines.append(
+            f"Allow similar: approve, and allow in this chat everything matching {pattern}"
         )
     text = "\n".join(lines)
     return text if len(text) <= limit else text[: limit - 1] + "…"
@@ -127,6 +163,7 @@ class Answered:
     conversation_id: str
     feedback: BaseEvent
     approve: bool
+    allowed: str | None = None  # the pattern allowed for the conversation, if any
 
 
 class Refused(StrEnum):
@@ -154,21 +191,26 @@ class PendingApprovals:
         """What a pressed button (its data, ``approve:<token>``) does, from a conversation."""
         verdict, _, token = data.partition(":")
         waiting = self._waiting.get(token)
-        if verdict not in (Verdict.APPROVE, Verdict.DENY) or waiting is None:
+        if waiting is None or verdict not in verdicts(waiting[1]):
             return Refused.NOT_WAITING
         sent_to, request = waiting
         if conversation_id != sent_to:
             return Refused.OTHER_CONVERSATION
         del self._waiting[token]
-        approve = verdict == Verdict.APPROVE
+        approve = verdict != Verdict.DENY
+        update: dict[str, Any] = {"approve": approve}
+        # The pattern is the one the request offered, never one a button carried.
+        allowed = offered_pattern(request) if verdict == Verdict.SIMILAR else None
+        if allowed is not None:
+            update |= {"remember_scope": ApprovalScope.CONVERSATION, "remember_pattern": allowed}
         action: Any = request.action  # a FeedbackAction: BaseEvent types it loosely
         feedback = BaseEvent(
             event_type=ExecutionEventType.TOOL_FEEDBACK,
             author="user",
             conversation_id=sent_to,
-            action=action.model_copy(update={"approve": approve}),
+            action=action.model_copy(update=update),
         )
-        return Answered(sent_to, feedback, approve)
+        return Answered(sent_to, feedback, approve, allowed)
 
     def forget(self, conversation_id: str) -> None:
         """Drop the requests waiting in a conversation."""
@@ -182,5 +224,7 @@ class PendingApprovals:
         return token in self._waiting
 
 
-def outcome(approve: bool) -> str:
+def outcome(approve: bool, allowed: str | None = None) -> str:
+    if allowed is not None:
+        return f"Approved, and allowed in this chat: {allowed}"
     return "Approved." if approve else "Denied."

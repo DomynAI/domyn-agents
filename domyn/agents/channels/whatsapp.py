@@ -47,7 +47,9 @@ How it works
   (by ``link``) when the content contains a ``Part.file``.
 * **Approvals.** A ``TOOL_NEEDS_FEEDBACK`` (a call that waits for the user) is sent as an
   interactive message: the action and its arguments, with two reply buttons, Approve and
-  Deny. A pressed button comes back through the webhook as a message of type
+  Deny, and a third, Allow similar, when the tool proposes a pattern for its call (it
+  also allows, for the rest of the conversation, every call the pattern covers; the
+  pattern is in the message, as a button's title holds 20 characters). A pressed button comes back through the webhook as a message of type
   ``interactive``, which ``receive()`` yields as the ``TOOL_FEEDBACK`` answering that
   request, and the chat is told what was decided. A button answers once, and only from
   the number the request was sent to; a new message from that number closes the request
@@ -101,14 +103,15 @@ from typing import Any
 from domyn.agents.audio import Transcriber
 from domyn.agents.channels import _approvals
 from domyn.agents.channels._approvals import (
+    LABELS,
     Answered,
     FailureNotices,
     PendingApprovals,
-    Verdict,
     action_name,
     failure_text,
     is_failure,
     outcome,
+    verdicts,
 )
 from domyn.agents.channels._parts import extract_file, extract_text
 from domyn.agents.channels._voice import as_transcriber, transcribe_voice
@@ -500,8 +503,8 @@ class WhatsAppChannel:
                 "body": {"text": text},
                 "action": {
                     "buttons": [
-                        _reply_button(f"{Verdict.APPROVE}:{token}", "Approve"),
-                        _reply_button(f"{Verdict.DENY}:{token}", "Deny"),
+                        _reply_button(f"{verdict}:{token}", LABELS[verdict])
+                        for verdict in verdicts(request)
                     ]
                 },
             },
@@ -523,10 +526,11 @@ class WhatsAppChannel:
         if not isinstance(answer, Answered):
             await self._send(_text_payload(wa_id, answer.value))
             return None
-        await self._send(_text_payload(wa_id, outcome(answer.approve)))
+        decided = outcome(answer.approve, answer.allowed)
+        await self._send(_text_payload(wa_id, decided))
         self._failed.turn_starts(wa_id)
         self._start_typing(wa_id, message_id)
-        logger.debug(f"WhatsAppChannel: {outcome(answer.approve)} from wa_id={wa_id}")
+        logger.debug(f"WhatsAppChannel: {decided} from wa_id={wa_id}")
         return answer.conversation_id, answer.feedback
 
 

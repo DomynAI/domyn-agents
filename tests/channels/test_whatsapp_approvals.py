@@ -428,3 +428,29 @@ async def test_meta_verifying_the_webhook_needs_no_signature(channel: WhatsAppCh
 def test_the_channel_does_not_start_without_the_app_secret() -> None:
     with pytest.raises(ValueError, match="secret"):
         WhatsAppChannel(token="t", phone_number_id="p", verify_token="v", app_secret="")
+
+
+def _with_pattern(request: BaseEvent) -> BaseEvent:
+    """The request as the runner sends it for a tool that proposes a pattern."""
+    request.metadata.update(
+        {"approval_scopes": ["once", "conversation"], "approval_pattern": "$ git *"}
+    )
+    return request
+
+
+@pytest.mark.asyncio
+async def test_allow_similar_is_a_third_button_when_a_pattern_is_proposed(
+    channel: WhatsAppChannel, sent: list[dict[str, Any]]
+) -> None:
+    await channel.send_event(NUMBER, _with_pattern(_request()))
+
+    interactive = sent[-1]["interactive"]
+    buttons = interactive["action"]["buttons"]
+    assert [b["reply"]["title"] for b in buttons] == ["Approve", "Allow similar", "Deny"]
+    assert all(len(b["reply"]["title"]) <= 20 for b in buttons)
+    assert "everything matching $ git *" in interactive["body"]["text"]
+
+    await channel._handle_webhook(_reply(_button_id(sent, 1)))
+    _, feedback = channel._queue.get_nowait()
+    assert feedback.action.remember_pattern == "$ git *"
+    assert _texts(sent)[-1] == "Approved, and allowed in this chat: $ git *"

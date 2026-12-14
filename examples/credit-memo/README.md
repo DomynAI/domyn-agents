@@ -153,7 +153,8 @@ default of 2,000, which a reasoning model can spend before writing the memo.
 - The example is served on Telegram. Slack and WhatsApp show the same approval buttons:
   replace the `telegram` entry in `config.yaml` with theirs (see
   [Serving an agent](../../docs/docs/guides/serving.md)). WhatsApp needs a public URL
-  for its webhook.
+  for its webhook. On Slack each thread is a conversation: to go on with a memo, reply
+  in the bot's thread, since a message written outside it starts from nothing.
 - The figures are read from the PDFs by their table labels, which works because the
   example's statements share one layout (`make_statements.py` writes them). A bank reads
   statements of every shape through a spreading system that does this part.

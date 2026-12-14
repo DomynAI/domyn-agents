@@ -45,7 +45,8 @@ How it works
   button reaches the app through Socket Mode like a message (the app needs
   Interactivity turned on, and nothing public), and ``receive()`` yields it as the
   ``TOOL_FEEDBACK`` answering that request; the message is then updated to say what was
-  decided, without its buttons. A button answers once, and only in the thread the
+  decided, without its buttons. When the tool proposes a pattern for its call, a third
+  button, Allow similar, also allows for the rest of the thread every call it covers. A button answers once, and only in the thread the
   request was posted in; a new message in that thread closes the request (the runner
   closes the waiting call), and a button pressed after that, or after a restart, is
   told, to its presser only, that the request is no longer waiting. A long argument
@@ -62,7 +63,10 @@ How it works
   control characters (``&``, ``<``, ``>``) are escaped in its answers, which keep their
   formatting, and in its arguments, which are posted with formatting off.
 * ``conversation_id`` is the Slack ``channel`` ID (DM or channel) combined with
-  the ``thread_ts`` when available, so parallel threads stay isolated.
+  the ``thread_ts`` when available, so parallel threads stay isolated: **one thread is
+  one conversation**. A message written outside a thread, in a DM too, starts another
+  conversation with no context of the earlier ones; the bot answers it in a thread of
+  its own, which is where the user goes on.
 
 Limitations
 -----------
@@ -84,6 +88,7 @@ from typing import TYPE_CHECKING, Any
 from domyn.agents.audio import Transcriber
 from domyn.agents.channels import _approvals
 from domyn.agents.channels._approvals import (
+    LABELS,
     Answered,
     FailureNotices,
     PendingApprovals,
@@ -91,6 +96,7 @@ from domyn.agents.channels._approvals import (
     failure_text,
     is_failure,
     outcome,
+    verdicts,
 )
 from domyn.agents.channels._parts import extract_file, extract_text
 from domyn.agents.channels._progress import DONE, STOPPED, WAITING, Progress, StatusMessage
@@ -107,8 +113,8 @@ if TYPE_CHECKING:
 # A section block holds at most 3000 characters; a message's text is posted in pieces of
 # the same size.
 MAX_MESSAGE_CHARS = 3000
-# The action ids of the approval buttons, ``domyn_approve`` and ``domyn_deny``.
-APPROVAL_ACTIONS = re.compile(r"^domyn_(approve|deny)$")
+# The action ids of the approval buttons: ``domyn_approve``, ``domyn_similar``, ``domyn_deny``.
+APPROVAL_ACTIONS = re.compile(r"^domyn_(approve|similar|deny)$")
 
 _SLACK_MIMETYPE_PREFIX: dict[str, FileType] = {
     "image": FileType.IMAGE,
@@ -363,10 +369,7 @@ class SlackChannel:
             {
                 "type": "actions",
                 "block_id": "domyn_approval",
-                "elements": [
-                    _button("Approve", Verdict.APPROVE, token, "primary"),
-                    _button("Deny", Verdict.DENY, token, "danger"),
-                ],
+                "elements": [_button(verdict, token) for verdict in verdicts(request)],
             },
         ]
         if await self._post(conversation_id, text, blocks=blocks) is None:
@@ -394,7 +397,7 @@ class SlackChannel:
                 logger.debug(f"SlackChannel: could not answer a button: {exc}")
             return None
 
-        decided = outcome(answer.approve)
+        decided = outcome(answer.approve, answer.allowed)
         request_text = ((message.get("blocks") or [{}])[0].get("text") or {}).get("text", "")
         try:  # the request without its buttons, and what was decided
             await client.chat_update(
@@ -441,14 +444,19 @@ class SlackChannel:
         await client.files_upload_v2(**kwargs)
 
 
-def _button(label: str, verdict: Verdict, token: str, style: str) -> dict[str, Any]:
-    return {
+_STYLES = {Verdict.APPROVE: "primary", Verdict.DENY: "danger"}  # Allow similar: plain
+
+
+def _button(verdict: Verdict, token: str) -> dict[str, Any]:
+    button = {
         "type": "button",
-        "text": {"type": "plain_text", "text": label},
+        "text": {"type": "plain_text", "text": LABELS[verdict]},
         "action_id": f"domyn_{verdict}",
         "value": f"{verdict}:{token}",
-        "style": style,
     }
+    if verdict in _STYLES:
+        button["style"] = _STYLES[verdict]
+    return button
 
 
 def _escape(text: str) -> str:

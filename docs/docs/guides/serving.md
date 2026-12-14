@@ -107,6 +107,8 @@ Telegram, Slack and WhatsApp handle these two the same way.
 
 **Approvals.** When a tool needs [approval](approvals.md), the chat gets the action and its arguments, then **Approve** and **Deny** buttons. An argument too long for one message, or written on several lines, is sent whole in messages of its own just before, and the request names it "(above)": what is approved is read in full. Arguments cannot be edited from the chat. A button answers once, and only in the conversation it was sent to. Writing a new message instead closes the request: the action is not carried out, and a button pressed afterwards says the request is no longer waiting. In a group or a Slack channel, anyone in it can press the buttons.
 
+**Allow similar.** When the tool proposes a pattern for its call (a command tool proposes `$ git *` for `git status`), the request shows it and gets a third button, **Allow similar**: it approves the call and allows, for the rest of the conversation, every call the pattern covers, which then runs without asking. A tool that proposes no pattern gets only Approve and Deny, since a permission for the identical call alone would almost never apply again. A permission lasts as long as the conversation, which `domyn serve` keeps in memory: a restart forgets it. Permissions that outlast the conversation, as the CLI offers, are not available in a chat.
+
 **When a turn fails** (the model times out, the provider refuses the request), the chat is told once, so nobody waits for an answer that will not come.
 
 ### Telegram
@@ -160,7 +162,7 @@ serve:
         get_client: Client record
 ```
 
-The bot answers in a thread of the message it got, and each thread is one conversation: a message written in the thread continues it, a new message outside it starts another. In a channel, the bot answers every message it sees. Only the first file of a message reaches the agent.
+**One thread, one conversation.** The bot answers in a thread of the message it got, and the thread is the conversation: a message written in the thread continues it, with everything said there before. A message written outside it starts another conversation, which knows nothing of the first, in a direct message as in a channel: to go on with a request, reply in its thread. In a channel this keeps different people's requests apart; in a direct message it is what to tell the people using the bot, who would otherwise write one message under another and find the agent has forgotten. In a channel, the bot answers every message it sees. Only the first file of a message reaches the agent.
 
 An approval request is posted in the thread. Once answered, its buttons are replaced by what was decided; a button that answers nothing (pressed twice, or after a new message) is answered to the person who pressed it alone. Nothing the agent writes can mention `@channel` or anyone else: its answers keep their formatting, with Slack's control characters escaped, and the text of its arguments is posted as written, with formatting off.
 

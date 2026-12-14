@@ -41,7 +41,9 @@ How it works
   answered, or until the chat sends a new message instead (the runner closes the
   waiting call then): a button pressed after that, or after a restart, is told the
   request is no longer waiting. Only the chat the request was sent to can answer it.
-  The arguments cannot be changed from the chat: approving runs the call as asked. A long
+  The arguments cannot be changed from the chat: approving runs the call as asked. When
+  the tool proposes a pattern for its call, a third button, Allow similar, also allows
+  for the rest of the conversation every call the pattern covers. A long
   argument (over 300 characters, or on several lines: a memo) is sent whole, in messages
   of its own just before the request, split between paragraphs to fit Telegram's limit,
   and the request names it "(above)": what is approved is read in full.
@@ -82,13 +84,14 @@ from typing import TYPE_CHECKING, Any
 from domyn.agents.audio import Transcriber, TranscriptionError
 from domyn.agents.channels import _approvals
 from domyn.agents.channels._approvals import (
+    LABELS,
     Answered,
     FailureNotices,
     PendingApprovals,
-    Verdict,
     failure_text,
     is_failure,
     outcome,
+    verdicts,
 )
 from domyn.agents.channels._parts import extract_file, extract_text
 from domyn.agents.channels._progress import DONE, STOPPED, WAITING, Progress, StatusMessage
@@ -368,9 +371,9 @@ class TelegramChannel:
             [
                 [
                     telegram.InlineKeyboardButton(
-                        "Approve", callback_data=f"{Verdict.APPROVE}:{token}"
-                    ),
-                    telegram.InlineKeyboardButton("Deny", callback_data=f"{Verdict.DENY}:{token}"),
+                        LABELS[verdict], callback_data=f"{verdict}:{token}"
+                    )
+                    for verdict in verdicts(request)
                 ]
             ]
         )
@@ -403,8 +406,8 @@ class TelegramChannel:
             await _reply_to_button(bot, query, answer.value)
             return None
 
-        decided = outcome(answer.approve)
-        await _reply_to_button(bot, query, decided.rstrip("."))
+        decided = outcome(answer.approve, answer.allowed)
+        await _reply_to_button(bot, query, "Approved" if answer.approve else "Denied")
         if query.message is not None:
             try:
                 await bot.edit_message_text(

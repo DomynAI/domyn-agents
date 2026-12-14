@@ -301,3 +301,35 @@ async def test_an_answer_cannot_mention_the_channel_but_keeps_its_formatting(
     )
     assert "mrkdwn" not in posted  # formatting stays on for the answer
     assert posted["thread_ts"] == "1700000000.000100"
+
+
+def _with_pattern(request: BaseEvent) -> BaseEvent:
+    """The request as the runner sends it for a tool that proposes a pattern."""
+    request.metadata.update(
+        {"approval_scopes": ["once", "conversation"], "approval_pattern": "$ git *"}
+    )
+    return request
+
+
+@pytest.mark.asyncio
+async def test_allow_similar_is_a_third_button_when_a_pattern_is_proposed(
+    channel: SlackChannel, client: FakeClient
+) -> None:
+    await channel.send_event(THREAD, _with_pattern(_request()))
+
+    elements = client.posted[-1]["blocks"][1]["elements"]
+    assert [e["text"]["text"] for e in elements] == ["Approve", "Allow similar", "Deny"]
+    assert [e["action_id"] for e in elements] == ["domyn_approve", "domyn_similar", "domyn_deny"]
+    assert "style" not in elements[1]
+
+    answered = await channel._answer(_press(client, _value(client, 1)), client)
+    assert answered is not None
+    assert answered[1].action.remember_pattern == "$ git *"
+    assert client.updated[-1]["text"].endswith("Approved, and allowed in this chat: $ git *")
+
+
+def test_the_handler_catches_every_approval_button() -> None:
+    from domyn.agents.channels.slack import APPROVAL_ACTIONS
+
+    for action_id in ("domyn_approve", "domyn_similar", "domyn_deny"):
+        assert APPROVAL_ACTIONS.match(action_id)
