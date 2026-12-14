@@ -11,6 +11,7 @@ from typing import Any, Literal
 from pydantic import ConfigDict, Field, PrivateAttr
 
 from domyn.agents.core import ApprovalType
+from domyn.agents.core.tool_context import bind_tool_context
 from domyn.agents.core.utils import (
     CodeFromConfigDisabledError,
     SerializedCallable,
@@ -25,7 +26,6 @@ from domyn.agents.tools.base import (
     FunctionDeclaration,
     ToolResult,
 )
-from domyn.agents.tools.context import bind_tool_context
 from domyn.agents.tools.schema import python_type_to_json_type
 
 

@@ -4,8 +4,8 @@ from enum import Enum
 from functools import reduce
 from operator import or_
 
+from domyn.agents.core.tool_context import ToolContext
 from domyn.agents.tools.base import BaseTool, ConfigParam, Param, Tool, ToolResult
-from domyn.agents.tools.context import ToolContext
 from domyn.agents.tools.delegate_tool import DelegateTool
 from domyn.agents.tools.function_tool import FunctionTool
 from domyn.agents.tools.mcp.mcp_tool import MCPTool

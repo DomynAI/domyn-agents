@@ -70,7 +70,7 @@ async def my_orders(status: str, ctx: ToolContext) -> str:
     return format_orders(orders)
 ```
 
-`ctx` is not part of the tool's arguments: the model never sees it and cannot set it. A `ToolContext` has `conversation_id`, `user_id`, `agent_name`, `agent_call_id` (the call to a sub-agent the tool runs in, empty for the agent the conversation is addressed to), `call_id`, `run_config` (what the application passed to `Runner.run`), `state` (see [Conversation state](conversations-and-memory.md#conversation-state)) and `call_metadata` (what a `PRE_TOOL_CALL` hook added for the call). Called directly, outside a runner, the tool gets an empty one.
+`ctx` is not part of the tool's arguments: the model never sees it and cannot set it. A `ToolContext` has `conversation_id`, `user_id`, `agent_name`, `agent_call_id` (the call to a sub-agent the tool runs in, empty for the agent the conversation is addressed to), `call_id`, `run_config` (what the application passed to `Runner.run`, read-only: changing it raises a `TypeError`, `dict(ctx.run_config)` is a copy you can change), `state` (see [Conversation state](conversations-and-memory.md#conversation-state)) and `call_metadata` (what a `PRE_TOOL_CALL` hook added for the call). Called directly, outside a runner, the tool gets an empty one.
 
 A tool can also declare some of these by name: `run_config`, `state`, `conversation_id`, `agent_call_id` and `call_metadata`, which are left out of its arguments in the same way.
 

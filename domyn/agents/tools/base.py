@@ -28,8 +28,8 @@ from pydantic import (
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 
 from domyn.agents.core import Part
+from domyn.agents.core.tool_context import TOOL_CONTEXT_ARG, is_tool_context_annotation
 from domyn.agents.core.utils import dict_to_part
-from domyn.agents.tools.context import TOOL_CONTEXT_ARG, is_tool_context_annotation
 
 _TOOL_NAME_SANITIZE_RE: re.Pattern[str] = re.compile(r"[^a-zA-Z0-9_-]")
 

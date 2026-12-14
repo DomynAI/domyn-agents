@@ -10,8 +10,8 @@ from typing import Any, Literal
 from pydantic import ConfigDict, Field
 
 from domyn.agents.core import ApprovalType
+from domyn.agents.core.tool_context import bind_tool_context
 from domyn.agents.tools.base import BaseTool, ToolResult
-from domyn.agents.tools.context import bind_tool_context
 
 
 def accepts_keyword(function: Callable[..., Any], name: str) -> bool:

@@ -58,6 +58,14 @@ from domyn.agents.core import (
 )
 from domyn.agents.core.context import InteractionContext
 from domyn.agents.core.interfaces import BaseAgent
+from domyn.agents.core.tool_context import (
+    TOOL_CONTEXT_ARG,
+    ReadOnlyDict,
+    ToolContext,
+    apply_returned_state,
+    read_only,
+    tool_state_view,
+)
 from domyn.agents.decisions import runtime_of
 from domyn.agents.decisions.approvals import consult as consult_decision_for_approval
 from domyn.agents.decisions.approvals import event_metadata as decision_event_metadata
@@ -109,12 +117,6 @@ from domyn.agents.tools.base import (
     UpdateToolResult,
     model_arguments,
     reserved_names_sent,
-)
-from domyn.agents.tools.context import (
-    TOOL_CONTEXT_ARG,
-    ToolContext,
-    apply_returned_state,
-    tool_state_view,
 )
 from domyn.agents.tools.delegate_tool import DelegateTool
 from domyn.agents.tools.function_tool import FunctionTool
@@ -4786,7 +4788,7 @@ class Runner:
             agent_name=state.current_agent.name,
             agent_call_id=str(tool_args.get("agent_call_id") or ""),
             call_id=getattr(event.action, "call_id", None),
-            run_config=dict(run_config) if isinstance(run_config, Mapping) else {},
+            run_config=read_only(run_config) if isinstance(run_config, Mapping) else ReadOnlyDict(),
             state=tool_state_view(tool_args.get("state")),
             call_metadata=dict(call_metadata) if isinstance(call_metadata, Mapping) else {},
         )
@@ -4829,7 +4831,9 @@ class Runner:
             )
         tool_args = {
             **model_args,
-            "run_config": context.run_config,
+            # Read-only: the host's, for the whole turn; a tool or a hook that changed it
+            # in place would change it for every later call.
+            "run_config": read_only(context.run_config),
             # Without the runner's own keys (standing approvals, compaction records…):
             # a tool neither reads them nor, by returning a state, replaces them.
             "state": tool_state_view(context.state),

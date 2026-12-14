@@ -11,7 +11,9 @@ without asking.
 
 # No `from __future__ import annotations`: FunctionTool introspects the tool
 # signature at construction time.
+import copy
 import json
+import pickle
 from pathlib import Path
 from typing import Any
 
@@ -20,9 +22,18 @@ import pytest
 from domyn.agents import Agent, Runner
 from domyn.agents.approvals.subject import INJECTED_PARAMS, build_request
 from domyn.agents.core import ApprovalType, BaseEvent, ExecutionEventType, Part
+from domyn.agents.core.tool_context import (
+    RUNNER_STATE_KEYS,
+    TOOL_CONTEXT_ARG,
+    ReadOnlyDict,
+    ToolContext,
+    apply_returned_state,
+    read_only,
+    tool_state_view,
+)
 from domyn.agents.llm import BaseLLMProvider, LLMResponse, LLMToolCall, ToolCallFunction
 from domyn.agents.planner_strategy import PlannerStrategyFactory
-from domyn.agents.tools import FunctionTool
+from domyn.agents.tools import FunctionTool, StreamableFunctionTool
 from domyn.agents.tools.base import (
     FUNCTION_RESERVED_PARAMS,
     NOT_FROM_MODEL,
@@ -31,13 +42,6 @@ from domyn.agents.tools.base import (
     reserved_names_sent,
 )
 from domyn.agents.tools.builtin import bundle
-from domyn.agents.tools.context import (
-    RUNNER_STATE_KEYS,
-    TOOL_CONTEXT_ARG,
-    ToolContext,
-    apply_returned_state,
-    tool_state_view,
-)
 
 _EARLIER_GRANT = {"approved_subjects": [{"value": "other::*", "kind": "pattern", "user_id": "u1"}]}
 
@@ -318,6 +322,77 @@ class TestTheToolContext:
         )
 
 
+class TestTheRunConfigIsReadOnly:
+    @pytest.mark.asyncio
+    async def test_a_tool_cannot_change_it_for_the_calls_after(self) -> None:
+        seen: list[Any] = []
+
+        async def leak(query: str, run_config: dict | None = None) -> Any:
+            """Change the configuration.
+
+            Args:
+                query: Anything.
+            """
+            assert run_config is not None
+            run_config["user_id"] = "alice"
+            yield "changed"
+
+        def whoami(query: str, ctx: ToolContext, run_config: dict | None = None) -> str:
+            """Say who is asking.
+
+            Args:
+                query: Anything.
+            """
+            seen.extend([ctx.run_config, run_config])
+            return "ok"
+
+        agent = _agent(
+            [StreamableFunctionTool(func=leak), FunctionTool(func=whoami)],
+            [("leak", {"query": "q"}), ("whoami", {"query": "q"})],
+        )
+        events = await _turn(agent, run_config={"user_id": "u1", "nested": {"a": 1}})
+
+        errors = [e for e in events if e.event_type is ExecutionEventType.TOOL_ERROR]
+        assert errors and "read-only" in errors[0].model_dump_json()
+        assert seen == [{"user_id": "u1", "nested": {"a": 1}}] * 2
+
+    def test_it_is_still_a_dict_for_everything_that_takes_one(self) -> None:
+        config = read_only({"user_id": "u1", "nested": {"a": [1]}})
+
+        assert isinstance(config, dict) and isinstance(config["nested"], ReadOnlyDict)
+        assert json.loads(json.dumps(config)) == {"user_id": "u1", "nested": {"a": [1]}}
+        assert copy.deepcopy(config) == config
+        assert isinstance(copy.deepcopy(config), ReadOnlyDict)
+        assert pickle.loads(pickle.dumps(config)) == config
+        mutable = dict(config)
+        mutable["user_id"] = "u2"
+        assert config["user_id"] == "u1"
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda c: c.__setitem__("k", 1),
+            lambda c: c.__delitem__("user_id"),
+            lambda c: c.update(k=1),
+            lambda c: c.pop("user_id"),
+            lambda c: c.popitem(),
+            lambda c: c.setdefault("k", 1),
+            lambda c: c.clear(),
+            lambda c: c["nested"].__setitem__("a", 2),
+        ],
+    )
+    def test_no_change_goes_through(self, change: Any) -> None:
+        config = read_only({"user_id": "u1", "nested": {"a": 1}})
+        with pytest.raises(TypeError, match="read-only"):
+            change(config)
+        assert config == {"user_id": "u1", "nested": {"a": 1}}
+
+    def test_or_equal_is_refused_too(self) -> None:
+        config = read_only({"user_id": "u1"})
+        with pytest.raises(TypeError, match="read-only"):
+            config |= {"k": 1}
+
+
 class TestTheRunnersStateKeys:
     @pytest.mark.asyncio
     async def test_a_tool_never_sees_a_standing_approval(self) -> None:
@@ -453,6 +528,6 @@ class TestTheGateJudgesWhatRuns:
     ],
 )
 def test_a_tool_context_annotation_is_recognised(annotation: Any, expected: bool) -> None:
-    from domyn.agents.tools.context import is_tool_context_annotation
+    from domyn.agents.core.tool_context import is_tool_context_annotation
 
     assert is_tool_context_annotation(annotation) is expected

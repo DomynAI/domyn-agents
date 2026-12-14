@@ -1,8 +1,8 @@
 """What the runner hands a tool besides the model's arguments, and what a tool may
 not touch of the conversation's state.
 
-Two things live here, both about keeping the runner's values out of the model's
-reach:
+Three things live here, all about keeping the runner's and the host's values out of
+the reach of the model and of the tools:
 
 * ``ToolContext``: the call's runtime values (who, which conversation, which agent
   call, the state the tool may read) as one typed object. A tool receives it by
@@ -16,8 +16,11 @@ reach:
   state without them (``tool_state_view``), and whatever state they return is
   applied around them (``apply_returned_state``): no tool, and no bug in a tool,
   can read or replace a standing approval.
+* ``ReadOnlyDict``: the turn's ``run_config`` as tools and tool hooks get it, which
+  none of them can change for the calls after it.
 
-Imports nothing of the framework, so ``tools.base`` can import it.
+Imports nothing of the framework, so the tools, the runner and the approval gate can
+all import it without a cycle.
 """
 
 from __future__ import annotations
@@ -82,9 +85,56 @@ class ToolContext:
     agent_call_id: str = ""
     # The model's id for this call.
     call_id: str | None = None
-    run_config: Mapping[str, Any] = field(default_factory=dict)
+    # Read-only (`ReadOnlyDict`): the host's configuration for the turn.
+    run_config: Mapping[str, Any] = field(default_factory=lambda: ReadOnlyDict())
     state: dict[str, Any] = field(default_factory=dict)
     call_metadata: Mapping[str, Any] = field(default_factory=dict)
+
+
+class ReadOnlyDict(dict[str, Any]):
+    """A ``dict`` no one can change: what a tool and a tool hook are given as the
+    turn's ``run_config``, which belongs to the host that started the turn.
+
+    A ``dict`` rather than a ``MappingProxyType`` so that everything that takes one
+    keeps working: ``isinstance(…, dict)``, ``json.dumps`` (a REST hook posts its
+    arguments), ``deepcopy`` (a function tool copies its arguments), pydantic.
+    Nested mappings are read-only too; other values (a list, an object a host put
+    there) are shared as they are. ``dict(config)`` is a copy that can be changed.
+    """
+
+    def __init__(self, data: Mapping[str, Any] | None = None) -> None:
+        super().__init__(
+            {key: read_only(value) for key, value in (data or {}).items()},
+        )
+
+    def _refuse(self, *_: Any, **__: Any) -> Any:
+        raise TypeError(
+            "run_config is read-only: it belongs to the host that started the turn "
+            "(copy it with dict(...) to change a copy)"
+        )
+
+    __setitem__ = __delitem__ = __ior__ = _refuse
+    clear = pop = popitem = setdefault = update = _refuse
+
+    def __copy__(self) -> ReadOnlyDict:
+        return self
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> ReadOnlyDict:
+        from copy import deepcopy
+
+        return ReadOnlyDict(deepcopy(dict(self), memo))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (ReadOnlyDict, (dict(self),))
+
+
+def read_only(value: Any) -> Any:
+    """``value`` with every mapping in it made a ``ReadOnlyDict``, recursively."""
+    if isinstance(value, ReadOnlyDict):
+        return value
+    if isinstance(value, Mapping):
+        return ReadOnlyDict(value)
+    return value
 
 
 def tool_state_view(state: Mapping[str, Any] | None) -> dict[str, Any]:

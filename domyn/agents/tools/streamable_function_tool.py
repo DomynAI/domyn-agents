@@ -5,8 +5,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from domyn.agents.core import Part
+from domyn.agents.core.tool_context import bind_tool_context
 from domyn.agents.tools.base import ToolResult, UpdateToolResult
-from domyn.agents.tools.context import bind_tool_context
 from domyn.agents.tools.function_tool import FunctionTool
 
 
