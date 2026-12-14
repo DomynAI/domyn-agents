@@ -69,6 +69,16 @@ FONT = (
 #     fig.update_layout(legend=plotly_style.LEGEND_RIGHT)
 LEGEND_RIGHT = {"orientation": "v", "x": 1.02, "xanchor": "left", "y": 1, "yanchor": "top"}
 
+# Run after each chart is drawn (Plotly puts the chart's id in place of {plot_id}): redraw it
+# whenever its box changes size. A chart is drawn while the page is still being read, so the
+# first chart of a grid is drawn before its neighbours exist, as wide as the whole row, and its
+# right half (the end of the x axis) was cut off once they arrived. `responsive` redraws on a
+# window resize only, never on a change of the box.
+REDRAW_ON_RESIZE = (
+    "var gd = document.getElementById('{plot_id}');"
+    " new ResizeObserver(function () { Plotly.Plots.resize(gd); }).observe(gd);"
+)
+
 
 def colorscale(kind: str) -> list[list[float | str]]:
     """A Plotly colour scale from the palette: "sequential" for magnitude, light (little)
@@ -170,7 +180,12 @@ def save(fig: go.Figure, out: Path, name: str) -> str:
     not work offline.
     """
     base = safe_name(name)
-    fig.write_html(Path(out) / f"{base}.html", include_plotlyjs=True, full_html=True)
+    fig.write_html(
+        Path(out) / f"{base}.html",
+        include_plotlyjs=True,
+        full_html=True,
+        post_script=REDRAW_ON_RESIZE,
+    )
     return f"{base}.html"
 
 
@@ -183,11 +198,13 @@ def script() -> str:
 def div(fig: go.Figure, height: int = 450) -> str:
     """One chart as markup to place inside a page, without plotly.js (the page has it once,
     from `script()`): the full width of where it is placed, `height` pixels tall unless the
-    figure sets its own, redrawn when the window is resized."""
+    figure sets its own, redrawn whenever its box changes size (a grid laid out around it, the
+    window resized)."""
     return fig.to_html(
         full_html=False,
         include_plotlyjs=False,
         default_width="100%",
         default_height=f"{height}px",
         config={"responsive": True, "displaylogo": False},
+        post_script=REDRAW_ON_RESIZE,
     )

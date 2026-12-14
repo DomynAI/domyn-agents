@@ -431,6 +431,8 @@ class TestThePlotlyStyle:
         # A preview serving the page alone has nothing beside it to load.
         assert 'src="plotly.min.js"' not in page
         assert "Plotly" in page and len(page) > 1_000_000
+        # Redrawn when its box changes size, not only when the window does.
+        assert "new ResizeObserver" in page
 
     def test_without_the_palette_it_says_what_is_missing(self, tmp_path: Path) -> None:
         pytest.importorskip("plotly")

@@ -465,6 +465,16 @@ class TestTheHtmlModule:
         with pytest.raises(ValueError, match="not a PNG"):
             h.image(tmp_path / "chart.txt", alt="x")
 
+    @pytest.mark.parametrize(("count", "columns"), [(1, 1), (3, 3), (4, 4), (5, 3), (6, 3)])
+    def test_tiles_are_laid_out_in_balanced_rows(self, h: Any, count: int, columns: int) -> None:
+        # The grid used to take as many 200 px columns as fit: 6 tiles were 4 + 2 on a
+        # desktop, and the agent forced 3 columns with CSS of its own after a screenshot.
+        markup = h.tiles([(f"{n}%", "label") for n in range(count)])
+        assert f'data-cols="{columns}"' in markup and f"--cols: {columns}" in markup
+        css = h.page("", title="x")
+        assert "var(--cols, 4)" in css
+        assert '.tiles[data-cols="4"] { --cols: 2 !important; }' in css
+
     def test_it_writes_one_file_and_refuses_one_that_needs_another(
         self, h: Any, check_html: Any, tmp_path: Path
     ) -> None:
@@ -575,16 +585,30 @@ class TestInteractiveChartsInADocument:
         assert page.count(library[:500]) == 1
         assert check_html.check(path) == []
 
+    def test_each_chart_is_redrawn_when_its_box_changes_size(self, style: Any) -> None:
+        # The first chart of a grid is drawn before its neighbours exist, as wide as the row:
+        # without a redraw, the right half of its x axis stayed cut off.
+        import plotly.graph_objects as go
+
+        chart = style.div(go.Figure(go.Bar(x=["a"], y=[1])))
+        plot_id = re.search(r'<div id="([^"]+)" class="plotly-graph-div"', chart)
+        assert plot_id is not None
+        assert f"getElementById('{plot_id.group(1)}')" in chart
+        assert "new ResizeObserver" in chart and "Plotly.Plots.resize" in chart
+
 
 class TestTheRouting:
     """An infographic or a report starts from documents-style; interactive-charts claims a
-    chart, never a page or a document, and its description does not name documents-style."""
+    chart, never a page or a document. Neither description names the other skill."""
 
     @pytest.mark.asyncio
     async def test_the_descriptions_send_documents_to_documents_style(self) -> None:
         index = await LocalDirSkillSource(paths=builtin_skill_dirs()).index(SkillQuery(task=""))
         described = {s.name: s.description.lower() for s in index.skills}
         documents, interactive = described["documents-style"], described["interactive-charts"]
-        assert "infographic" in documents and "interactive-charts" in documents
+        assert "infographic" in documents and "charts" not in documents
+        # "An interactive (dynamic) infographic" went to interactive-charts, the only
+        # description saying interactive, which also promised a self-contained HTML file.
+        assert "interactive" in documents and "self-contained html" not in interactive
         assert "documents-style" not in interactive
         assert "page" not in interactive and "infographic" not in interactive

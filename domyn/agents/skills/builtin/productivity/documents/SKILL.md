@@ -1,6 +1,6 @@
 ---
 name: documents-style
-description: Write documents (reports, briefs, one-pagers, infographics, memos, write-ups) in the house style of the slides, as PDF, HTML (one file) or Word. Use first whenever a document, report or infographic is asked for; its charts come from `charts`, or `interactive-charts` if they must be interactive.
+description: Write documents (reports, briefs, one-pagers, infographics, memos, write-ups) in the house style of the slides, as PDF, HTML (one file) or Word, static or interactive. Use first whenever a document, report or infographic is asked for, a dynamic or interactive one included.
 external_files:
   - scripts/
   - ../../resources/seaborn_style.py
@@ -12,11 +12,9 @@ external_files:
 # Documents
 
 Documents and infographics in the house style, the one the slides use, in whatever format is
-asked for. This skill comes first: it decides the document, and the charts in it are drawn
-with the `charts` skill (PNG) or, when they must be interactive, the `interactive-charts`
-skill. The house style below holds for every format. PDF and HTML have a module of their own
-that applies it for you (see PDF and HTML); any other format (Word, …) follows the house style
-the same way.
+asked for. The house style below holds for every format. PDF and HTML have a module of their
+own that applies it for you (see PDF and HTML); any other format (Word, …) follows the house
+style the same way.
 
 ## The house style (every document)
 
@@ -31,7 +29,7 @@ the slides and charts use:
 | `../../resources/typography.json` | the fonts and the text sizes, by role (`title`, `heading`, `intro`, `body`, `caption`, `table_cell`…), shared with the slides. Each role names a style (the face and whether it is bold, and the font file) and a size in points |
 | `../../resources/palette.json` | every colour, by key: `primary` and the other accents, `text.light_background.*` / `text.dark_background.*`, `surfaces.*`, `lines.*`, `backgrounds.*` (the page backgrounds: `white`, `tint`, `blue`, `navy`, `violet`), `charts` |
 | `../../resources/assets/fonts/` | DM Sans, the only font (OFL) |
-| `../../resources/seaborn_style.py` | the chart style (the `charts` skill), for every chart in the document |
+| `../../resources/seaborn_style.py` | the chart style, for every chart in the document |
 
 - **Font**: DM Sans for every piece of text, in the style and size of the element's role in
   `typography.json`. Never another font.
@@ -45,9 +43,9 @@ the slides and charts use:
 - **Never blue on blue**: on a blue, navy or violet background, no text in `primary`, `secondary`,
   `tertiary` or `quaternary`, links included. A link keeps the colour of the text around it,
   underlined.
-- **Charts**: drawn with the `charts` skill (PNG), never with colours of their own. In an HTML
-  document, and only when the user asked for interactive charts, they are drawn with the
-  `interactive-charts` skill instead (see HTML); PDF and Word always take PNGs.
+- **Charts**: PNGs drawn with `seaborn_style.py`, never with colours of their own. In an HTML
+  document, and only when the user asked for interactive charts, they are interactive (see
+  HTML); PDF and Word always take PNGs.
 
 ## Infographic
 
@@ -56,16 +54,20 @@ user asks for another format it is an HTML page, one file (see HTML); as a PDF i
 the PDF module.
 
 - **Shape**, top to bottom: a band (`section()`) with the title written as the takeaway and one
-  `intro` line; a row of 3 to 6 KPI tiles (`tiles()`: the number, and a one-line label with its
-  unit and period). A tile's value is the number alone, at most 7 characters (`€1.6bn`,
-  `+26%`, `585k`): round it, abbreviate it, and put everything else in the label; the
-  module draws every value of the row at the size the longest one fits, so one long value
-  shrinks them all; 2 to 4 charts, side by side in a `<div class="grid">` when they compare;
-  short labelled blocks (an `h2` and two or three lines, or a small table) for what a number
-  cannot say; the source of the data last, in `<p class="source">`.
+  `intro` line; 3, 4 or 6 KPI tiles (`tiles()`: the number, and a one-line label with its
+  unit and period), never 5, which leaves 2 under 3. The module lays the tiles out in balanced
+  rows (4 in one row, 6 in 3 + 3), so never set their columns with CSS of your own. A tile's
+  value is the number alone, at most 7 characters (`€1.6bn`, `+26%`, `585k`): round it,
+  abbreviate it, and put everything else in the label; the module draws every value of the
+  row at the size the longest one fits, so one long value shrinks them all; 2 to 4 charts,
+  side by side in a `<div class="grid">` when they compare; short labelled blocks (an `h2`
+  and two or three lines, or a small table) for what a number cannot say; the source of the
+  data last, in `<p class="source">`.
 - **Little text**: no paragraph longer than three lines, no executive summary. Each chart's
-  title says what it shows; a chart that says nothing new is left out.
-- **Static charts** (`charts`, PNG) unless the user asked for interactive ones.
+  title says what it shows; a chart that says nothing new is left out. An interactive chart's
+  own title does not wrap: in a `grid`, keep it to a few words (about 40 characters), and
+  write the takeaway in an `<h3>` above the chart.
+- **Static charts** (PNG) unless the user asked for interactive ones.
 - Work from the data you were given; never invent a figure to fill a tile.
 
 ## Looking at the result (at most 3 images)
@@ -133,17 +135,17 @@ did not write as markup through `h.escape(...)`):
   write a page that needs another file;
 - `h.section(markup, background="blue")`: a band on `blue`, `navy` or `violet`, its text in the
   dark background's colours, for the opening;
-- `h.tiles([(value, label), ...])`: KPI tiles;
-- `h.image(png, alt=..., caption=None)`: a PNG chart put inside the page. Draw it with the
-  `charts` skill at `seaborn_style.figure(width=642, height=370)` for the full width, or half
-  that width for one of a grid. The PNG is a working file: deliver the HTML only;
+- `h.tiles([(value, label), ...])`: KPI tiles, in balanced rows (up to 4 in a row, 6 in 3 + 3);
+- `h.image(png, alt=..., caption=None)`: a PNG chart put inside the page. Draw it at
+  `seaborn_style.figure(width=642, height=370)` for the full width, or half that width for one
+  of a grid. The PNG is a working file: deliver the HTML only;
 - `h.table(rows, align=None)`: first row the header, numbers right-aligned;
 - `h.callout(markup, kind="highlight")`: `"highlight"` or `"light"`, at most one per screen;
 - `<div class="grid">…</div>`: puts what it holds side by side, one column on a phone.
 
-**Interactive charts**, only when the user asked for them: follow the `interactive-charts`
-skill's "Inside an HTML document". Each chart is placed in `body` like any block, and
-plotly.js goes once in `head`; the page stays one file (about 5 MB, plotly.js included).
+**Interactive charts**, only when the user asked for them: each chart is an HTML fragment
+placed in `body` like any block, and plotly.js goes once in `head`; the page stays one file
+(about 5 MB, plotly.js included).
 
 Before delivering, run the check and deliver only when it says `one file`:
 
@@ -188,7 +190,7 @@ the same on any machine. Never type a hex colour or load another font.
 Check `python -c "import reportlab, pymupdf"`; install what is missing (`pip install reportlab
 pymupdf`, or `uv pip install ...` in a uv project) and say in one line that you did. pymupdf
 runs the collision check before delivery. Charts also need
-`seaborn` (see the `charts` skill).
+`seaborn`.
 
 Import the module from the skill, by its absolute path; never copy it out, since it finds the
 resources from its own place in the tree:
@@ -275,7 +277,7 @@ add page breaks to keep a heading with its text.
 
 ### Charts
 
-Draw every chart with the `charts` skill: `seaborn_style.py` (copied, with `palette.json`,
+Draw every chart with `seaborn_style.py` (copied, with `palette.json`,
 `typography.json` and `fonts/`, next to the build script) gives it the same palette, font and
 text sizes as the document. Draw a full-width chart at the text width,
 `seaborn_style.figure(width=642, height=370)`: `d.chart(...)` then places it at its own size, so

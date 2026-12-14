@@ -159,6 +159,13 @@ def _css(page_background: str) -> str:
     rule, table_spec, box = LAYOUT["h1_rule"], LAYOUT["table"], LAYOUT["callout"]
     shadow = _rgba(surfaces["shadow_light"])
     scale = TYPOGRAPHY["scale"]
+    side_padding = 32
+    # Tiles: never narrower than `tile_width`, and never more columns than `tiles()` asks for
+    # (`--cols`), so 6 tiles are 3 + 3 rather than the 4 + 2 that fit. Below the width that
+    # holds 4 tiles in a row, 4 tiles are 2 + 2 rather than 3 + 1.
+    tile_width, tile_gap = 200, 16
+    four_tiles = 4 * tile_width + 3 * tile_gap + 2 * side_padding
+    tile_share = f"calc((100% - (var(--cols, 4) - 1) * {tile_gap}px) / var(--cols, 4) - 0.5px)"
     # A band is always on a cover background, all dark: its text takes the dark colours.
     bands = "\n".join(
         f".band-{name} {{ background: {background(name)}; }}"
@@ -168,7 +175,7 @@ def _css(page_background: str) -> str:
 * {{ box-sizing: border-box; }}
 html {{ background: {background(page_background)}; min-height: 100%; }}
 body {{ margin: 0; font-family: "{FAMILY}", system-ui, sans-serif; {_text("body")} }}
-main {{ max-width: {TEXT_WIDTH}px; margin: 0 auto; padding: 48px 32px 64px; }}
+main {{ max-width: {TEXT_WIDTH}px; margin: 0 auto; padding: 48px {side_padding}px 64px; }}
 h1 {{ {_text("h1")} margin: {LAYOUT["text"]["h1"].get("space_before", 0)}pt 0 0; }}
 h1::after {{ content: ""; display: block; width: 48px;
   border-bottom: {max(rule["width"], 2)}px solid {color(rule["color"])};
@@ -188,8 +195,9 @@ figcaption, .source {{ {_text("caption")} margin-top: {LAYOUT["text"]["caption"]
 .band h1, .band h2, .band h3, .band .intro {{ color: {dark["heading"]}; }}
 .band h1::after {{ border-color: {lines["title_rule_dark"]}; }}
 .band p, .band li {{ color: {dark["body"]}; }}
-.tiles {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 16px; margin: 0 0 24px; }}
+.tiles {{ display: grid; gap: {tile_gap}px; margin: 0 0 24px;
+  grid-template-columns: repeat(auto-fit, minmax(max({tile_width}px, {tile_share}), 1fr)); }}
+@media (max-width: {four_tiles - 1}px) {{ .tiles[data-cols="4"] {{ --cols: 2 !important; }} }}
 .tile {{ background: {surfaces["card_light"]}; border: 1px solid {lines["divider_light"]};
   border-radius: 12px; padding: 20px 22px; box-shadow: 0 4px 16px {shadow};
   container-type: inline-size; }}
@@ -230,18 +238,26 @@ def section(markup: str, background: str = LAYOUT["backgrounds"]["default_cover"
 
 
 def tiles(items: Iterable[tuple[str, str]]) -> str:
-    """A row of KPI tiles, one (value, label) each: the number big, a one-line label under it.
-    Both are markup; pass plain text through `escape()`.
+    """KPI tiles, one (value, label) each: the number big, a one-line label under it. Both are
+    markup; pass plain text through `escape()`.
+
+    The rows are balanced: up to 4 tiles go in one row, more in two rows of half each (6 are
+    3 + 3, 5 are 3 + 2), and 4 are 2 + 2 on a screen too narrow for them in a row. A tile is
+    never narrower than 200 px, so a phone takes fewer columns.
 
     A number is never broken across lines: every value of the row is drawn at the size at which
     the longest one fits its tile (`--chars`, its length without markup), so they match."""
     items = list(items)
     chars = max(len(unescape(re.sub(r"<[^>]*>", "", value))) for value, _ in items)
+    columns = len(items) if len(items) <= 4 else (len(items) + 1) // 2
     cells = "".join(
         f'<div class="tile"><div class="value">{value}</div><div class="label">{label}</div></div>'
         for value, label in items
     )
-    return f'<div class="tiles" style="--chars: {max(chars, 1)}">{cells}</div>'
+    return (
+        f'<div class="tiles" data-cols="{columns}" '
+        f'style="--chars: {max(chars, 1)}; --cols: {columns}">{cells}</div>'
+    )
 
 
 def callout(markup: str, kind: str = "highlight") -> str:
