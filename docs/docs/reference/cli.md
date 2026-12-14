@@ -97,6 +97,7 @@ Carries out one task with nobody to answer and no follow-up, then exits: every t
 | `--compaction-prune-target` | `float` | `0.8` | When compacting, summarize the older conversation unless dropping old tool outputs alone brings the request under this share of the threshold, 0 to 1. |
 | `--temperature` | `float` | the endpoint's | Sampling temperature. |
 | `--reasoning-effort` | `str` | `default` | Sent as `reasoning_effort` on every call, such as `low`, `medium` or `high`. `default` sends none. |
+| `--vision` / `--no-vision` | flag | `--vision` | Whether the model reads images: with `--vision` the agent gets `read_image`. Nothing is asked of the endpoint. |
 | `--max-iterations` | `int` | `1000` | The most model calls in the turn. |
 | `--instructions` | path | | A file whose text replaces the built-in standing instructions. |
 | `--no-instructions` | flag | off | Runs with no standing instructions. Cannot be combined with `--instructions`. |

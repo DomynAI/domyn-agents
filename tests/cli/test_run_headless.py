@@ -111,8 +111,23 @@ class TestTheConfiguration:
         assert bundle["workspace"] == "/"
         assert bundle["isolate_environment"] is False
 
+    def test_the_model_is_taken_to_read_images_unless_told_otherwise(self) -> None:
+        assert _config()["llm_providers"][0]["vision"] is True
+        assert "vision" not in _config(vision=False)["llm_providers"][0]
+
     def test_no_instructions_means_none_declared(self) -> None:
         assert "standing_instructions" not in _config(instructions=None)["agents"][0]
+
+    @pytest.mark.asyncio
+    async def test_without_vision_there_is_no_read_image(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(yaml.safe_dump(_config(vision=False)))
+
+        agent = await load_application_from_file(str(path))
+
+        assert agent.llm_provider.vision is False
+        assert agent.get_tool_by_name("read_image") is None
+        assert agent.get_tool_by_name("read_file") is not None
 
     @pytest.mark.asyncio
     async def test_it_loads_with_the_instructions_and_no_file_behind_them(
@@ -139,6 +154,9 @@ class TestTheConfiguration:
         assert isinstance(compactor.strategy.fallback, TwoPhaseCompaction)
         assert compactor.strategy.fallback.prune_target == DEFAULT_FALLBACK_PRUNE_TARGET
         assert "compact_context" in {tool.name for tool in compactor.strategy.model_tools()}
+        # The model is taken to read images, so the file tools include read_image.
+        assert agent.llm_provider.vision is True
+        assert agent.get_tool_by_name("read_image") is not None
         loaded = await load_declared(agent)
         assert loaded is not None
         assert "Do not ask questions." in loaded.agent[0].text
@@ -311,6 +329,16 @@ class TestTheCommand:
         assert result.exit_code == 2
         assert not started
 
+    @pytest.mark.parametrize(("given", "vision"), [([], True), (["--no-vision"], None)])
+    def test_vision_is_declared_unless_turned_off(
+        self, tmp_path: Path, started: dict[str, Any], given: list[str], vision: bool | None
+    ) -> None:
+        state = tmp_path / "state"
+        result = _invoke("--model_name", "m", "--state-dir", str(state), *given, "x")
+        assert result.exit_code == 0, result.output
+        written = yaml.safe_load((state / "config.yaml").read_text())
+        assert written["llm_providers"][0].get("vision") is vision
+
     def test_no_reasoning_effort_is_sent_unless_given(
         self, tmp_path: Path, started: dict[str, Any]
     ) -> None:
@@ -453,6 +481,8 @@ class TestAConfigFile:
             ["--compaction-prune-target", "0.5"],
             # An option's default given explicitly is still an option given.
             ["--reasoning-effort", "default"],
+            ["--vision"],
+            ["--no-vision"],
         ],
     )
     def test_the_options_that_build_a_configuration_are_refused_with_it(

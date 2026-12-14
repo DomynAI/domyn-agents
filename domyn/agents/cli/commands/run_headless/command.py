@@ -23,6 +23,9 @@ What differs from an interactive session, because nobody answers:
   its turn, without reading the input.
 * **Standing instructions** say so (`DEFAULT_INSTRUCTIONS`): work alone, do the work,
   do not ask. Given inline, so no file is needed; ``--instructions`` replaces them.
+* **The model is taken to read images** (``vision: true`` on the provider), so the
+  ``files`` bundle mounts ``read_image``: nothing is asked of the endpoint, as
+  ``domyn setup`` would, and ``--no-vision`` leaves the tool out.
 * **No step cap** to speak of (``--max-iterations``, 1000 by default against the
   planner's 25), and no temperature unless one is given: the server's default.
 * **The model compacts its own context** (the ``agentic`` strategy, ``compact_context``),
@@ -145,6 +148,7 @@ BUILD_OPTIONS = {
     "compaction_prune_target": "--compaction-prune-target",
     "temperature": "--temperature",
     "reasoning_effort": "--reasoning-effort",
+    "vision": "--vision/--no-vision",
     "max_iterations": "--max-iterations",
     "instructions": "--instructions",
     "no_instructions": "--no-instructions",
@@ -173,6 +177,7 @@ def run_headless_config(
     instructions: str | None,
     workspace: str,
     extra_roots: list[str] | None = None,
+    vision: bool = True,
 ) -> dict[str, Any]:
     """The ``config.yaml`` of a `domyn run-headless` session.
 
@@ -191,6 +196,9 @@ def run_headless_config(
     summarizes when dropping old tool outputs leaves the request above
     ``compaction_prune_target`` of the threshold; ``None`` leaves either to the
     framework's default, which is the value these default to.
+
+    ``vision`` declares that the model reads images, so the ``files`` bundle mounts
+    ``read_image``; a model that does not makes the tool's call fail, not the session.
     """
     generation_params: dict[str, Any] = {"max_tokens": max_tokens, "temperature": temperature}
     if reasoning_effort is not None:
@@ -208,6 +216,8 @@ def run_headless_config(
         provider["api_key"] = f"${{{api_key_env}}}"
     if context_window is not None:
         provider["context_window"] = context_window
+    if vision:
+        provider["vision"] = True
 
     # The model chooses what to summarize (`compact_context`), and is told when the
     # context fills up: nobody is there to `/compact`, and the model knows better than
@@ -393,6 +403,14 @@ def run_headless_command(
             f"(default: '{NO_REASONING_EFFORT}', none sent, the endpoint decides)"
         ),
     ),
+    vision: bool = typer.Option(
+        True,
+        "--vision/--no-vision",
+        help=(
+            "Whether the model reads images, which gives the agent read_image to look at "
+            "image files (default: on; nothing is asked of the endpoint)"
+        ),
+    ),
     max_iterations: int = typer.Option(
         DEFAULT_MAX_ITERATIONS, "--max-iterations", min=1, help="Most model calls in the turn"
     ),
@@ -485,6 +503,7 @@ def run_headless_command(
             temperature=temperature,
             reasoning_effort=None if reasoning_effort == NO_REASONING_EFFORT else reasoning_effort,
             max_iterations=max_iterations,
+            vision=vision,
             instructions=standing,
             workspace=workspace if workspace is not None else start,
             extra_roots=["/"] if workspace is None else [],
