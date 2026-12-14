@@ -173,7 +173,11 @@ class Workspace:
     def refuse_write(self, candidate: str | os.PathLike[str]) -> None:
         """Raise when ``candidate`` is in a read-only folder, before anything is written.
 
-        A path outside the workspace is left to the tool, which refuses it as such."""
+        A path outside the workspace is left to the tool, which refuses it as such. With no
+        read-only folder nothing is resolved: a server's workspace (``backends/ssh``) has
+        none, and its paths are not this machine's to resolve."""
+        if not self.read_only_folders:
+            return
         try:
             resolved = self.resolve(candidate)
         except WorkspaceError:
