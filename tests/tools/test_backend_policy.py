@@ -25,6 +25,8 @@ from domyn.agents.tools.builtin.backends import (
     CommandResult,
     DockerBackend,
     LocalBackend,
+    SshBackend,
+    SshBackendOptions,
     build_backend,
 )
 
@@ -74,11 +76,13 @@ class _Model(BaseLLMProvider):
 
 
 class TestTheValue:
-    def test_unset_is_both(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_unset_is_all_three(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("DOMYN_ALLOWED_BACKENDS", raising=False)
-        assert HostSettings().allowed_backends == {"local", "docker"}
+        assert HostSettings().allowed_backends == {"local", "docker", "ssh"}
 
-    @pytest.mark.parametrize("names", [[], ["local"], ["docker"], ["docker", "local"]])
+    @pytest.mark.parametrize(
+        "names", [[], ["local"], ["docker"], ["ssh"], ["docker", "local", "ssh"]]
+    )
     def test_is_a_json_list(self, monkeypatch: pytest.MonkeyPatch, names: list[str]) -> None:
         monkeypatch.setenv("DOMYN_ALLOWED_BACKENDS", json.dumps(names))
         assert HostSettings().allowed_backends == set(names)
@@ -102,7 +106,7 @@ class TestNoneOfThem:
     def _none(self, allow: Callable[..., None]) -> None:
         allow()
 
-    @pytest.mark.parametrize("name", ["local", "docker", "auto"])
+    @pytest.mark.parametrize("name", ["local", "docker", "auto", "ssh"])
     def test_none_is_built_by_name(self, name: str, workspace: Workspace) -> None:
         with pytest.raises(BackendUnavailableError, match="not available in this process"):
             build_backend(name, workspace)
@@ -193,3 +197,45 @@ class TestLocalAlone:
     def test_an_explicit_docker_is_refused(self, workspace: Workspace) -> None:
         with pytest.raises(BackendUnavailableError, match="'docker'"):
             build_backend("docker", workspace)
+
+
+class TestSshAlone:
+    """The tools on a server: nothing of this machine is needed but the browser, which
+    runs here unless the bundle asks for the server's."""
+
+    @pytest.fixture(autouse=True)
+    def _ssh(self, allow: Callable[..., None]) -> None:
+        allow("ssh")
+
+    def _ssh_backend(self, workspace: Workspace, **options: Any) -> SshBackend:
+        built = build_backend(
+            "ssh", workspace, ssh=SshBackendOptions(host="box", workspace="/srv/w", **options)
+        )
+        assert isinstance(built, SshBackend)
+        return built
+
+    def test_it_is_built(self, workspace: Workspace) -> None:
+        self._ssh_backend(workspace)
+
+    def test_the_browser_here_is_refused(self, workspace: Workspace) -> None:
+        backend = self._ssh_backend(workspace)
+        with pytest.raises(BackendUnavailableError, match="'local'"):
+            backend.browser_backend  # noqa: B018
+
+    def test_the_browser_on_the_server_is_not(self, workspace: Workspace) -> None:
+        backend = self._ssh_backend(workspace, browser="remote")
+        assert backend.browser_backend is backend
+
+    def test_local_is_refused(self, workspace: Workspace) -> None:
+        with pytest.raises(BackendUnavailableError, match="'local'"):
+            build_backend("local", workspace)
+
+
+class TestSshOff:
+    @pytest.fixture(autouse=True)
+    def _both(self, allow: Callable[..., None]) -> None:
+        allow("local", "docker")
+
+    def test_it_is_refused(self, workspace: Workspace) -> None:
+        with pytest.raises(BackendUnavailableError, match="'ssh'"):
+            build_backend("ssh", workspace, ssh=SshBackendOptions(host="box", workspace="/w"))

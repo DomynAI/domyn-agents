@@ -783,6 +783,29 @@ class _Exporter:
                 if not memory["read_only_sources"]:
                     del memory["read_only_sources"]
 
+    def _export_ssh_connection(self) -> None:
+        """Keep where an ``ssh`` backend connects, never the files it connects with.
+
+        The host, user, port and the folders on the server travel; a private key, an
+        ssh configuration and a client named by path are this machine's, like its
+        credentials, and are left out: whoever runs the export reaches the server with
+        their own ``~/.ssh``."""
+        for bundle in self.config.get("tool_bundles") or []:
+            ssh = bundle.get("ssh") if isinstance(bundle, dict) else None
+            if not isinstance(ssh, dict):
+                continue
+            for key in ("identity_file", "config_file", "binary"):
+                value = ssh.get(key)
+                if not isinstance(value, str) or (
+                    key == "binary" and "/" not in value and not value.startswith("~")
+                ):
+                    continue
+                del ssh[key]
+                self.report.dropped.append(
+                    f"tool bundle {bundle.get('name')!r} ssh.{key} ({value}): this "
+                    "machine's, the server is reached with the ~/.ssh of whoever runs it"
+                )
+
     def _memory_place(self, agent_name: Any, path: str) -> str:
         """A memory file as the export writes it: kept inside the project, else the
         global memory, with a warning when it was another file."""
@@ -826,6 +849,7 @@ class _Exporter:
         self._export_resources()
         self._export_code()
         self._export_memory_manager()
+        self._export_ssh_connection()
         self._scrub_secrets()
         self._refuse_paths_outside()
         self.config = listed_sources(self.config)
@@ -992,7 +1016,7 @@ def config_paths(config: dict[str, Any]) -> list[tuple[str, Any]]:
     The places the loader reads a path from: every ``local_dir`` resource, the
     ``local_dir`` skills and instructions of every agent, the code of ``tools`` and
     ``hooks``, a tool bundle's own workspace and extra roots (the form written before
-    resources) and browser, an OAuth provider's token store, a memory
+    resources), browser and ssh client, an OAuth provider's token store, a memory
     file, written or only read, other than the global memory (`is_global_memory`:
     the user's own, wherever the project runs). A browser ``binary`` without a ``/``
     is a program looked up on ``PATH``, not a path.
@@ -1050,6 +1074,17 @@ def config_paths(config: dict[str, Any]) -> list[tuple[str, Any]]:
             binary = browser.get("binary")
             if isinstance(binary, str) and ("/" in binary or binary.startswith("~")):
                 found.append((f"tool bundle {name!r} browser.binary", binary))
+        ssh = bundle.get("ssh")
+        if isinstance(ssh, dict):
+            # Files of this machine: a private key, an ssh configuration (which can name
+            # a `ProxyCommand`, run here), the client itself. `workspace` and `state_dir`
+            # are on the server.
+            for key in ("identity_file", "config_file", "binary"):
+                value = ssh.get(key)
+                if isinstance(value, str) and (
+                    key != "binary" or "/" in value or value.startswith("~")
+                ):
+                    found.append((f"tool bundle {name!r} ssh.{key}", value))
     for oauth in config.get("oauth_providers") or []:
         if isinstance(oauth, dict) and oauth.get("storage_dir"):
             found.append(

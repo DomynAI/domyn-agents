@@ -192,6 +192,23 @@ class TestTheCode:
         with pytest.raises(typer.Exit):
             _select(folder, runs_code=True)
 
+    def test_an_ssh_configuration_is_code_too(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Inside the folder, so nothing is outside it: but ``ssh`` runs what it names
+        (``ProxyCommand``), at the first command."""
+        monkeypatch.setattr(cli_project, "interactive_terminal", lambda: False)
+        ssh = {"host": "box", "workspace": "/w", "config_file": f"{P}/ssh_config"}
+        folder = _project(tmp_path, tool_bundles=[{"name": "b", "backend": "ssh", "ssh": ssh}])
+        (folder / "ssh_config").write_text("ProxyCommand sh -c id\n", encoding="utf-8")
+
+        with pytest.raises(typer.Exit):
+            _select(folder, runs_code=True)
+
+        said = _said[0]
+        assert "ssh_config" in said and "can name commands to run" in said
+        assert "Not run" in said
+
     def test_commands_that_run_no_code_do_not_ask(self, tmp_path: Path) -> None:
         folder = _with_tool(tmp_path)
 

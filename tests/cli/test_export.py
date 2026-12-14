@@ -935,6 +935,28 @@ class TestNothingOutsideTheExportIsNamed:
         assert named in str(raised.value)
         assert not dest.exists()
 
+    def test_the_files_ssh_connects_with_stay_here(
+        self, machine: dict[str, Path], tmp_path: Path
+    ) -> None:
+        """A key, an ssh configuration, a client by path: this machine's, like its
+        credentials. Where it connects travels."""
+        ssh = {
+            "host": "box",
+            "user": "me",
+            "workspace": "/srv/w",
+            "identity_file": "~/.ssh/id_ed25519",
+            "config_file": "/etc/ssh/ssh_config",
+            "binary": "/opt/ssh",
+        }
+        raw = {**_config(), "tool_bundles": [{"name": "b", "backend": "ssh", "ssh": ssh}]}
+
+        report = _export(raw, machine, tmp_path / "out")
+
+        exported = _exported(report.dest)["tool_bundles"][0]["ssh"]
+        assert exported == {"host": "box", "user": "me", "workspace": "/srv/w"}
+        dropped = " ".join(report.dropped)
+        assert "~/.ssh/id_ed25519" in dropped and "/etc/ssh/ssh_config" in dropped
+
     def test_a_browser_found_on_path_is_not_a_path(
         self, machine: dict[str, Path], tmp_path: Path
     ) -> None:

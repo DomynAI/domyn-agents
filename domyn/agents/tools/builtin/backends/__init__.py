@@ -4,7 +4,7 @@
 and imports them all. The names below are what code outside the package uses.
 
 The backends themselves (``LocalBackend``, ``GitBashBackend``, ``AutoBackend``,
-``DockerBackend``) are imported on first use, not with the package: where the host
+``DockerBackend``, ``SshBackend``) are imported on first use, not with the package: where the host
 disables one (``DOMYN_ALLOWED_BACKENDS``, ``domyn/agents/settings.py``), its module
 cannot be imported, and ``from ...backends import CommandBackend`` must still work.
 """
@@ -15,6 +15,7 @@ from domyn.agents.tools.builtin.backends.backends import (
     BACKEND_NAMES,
     build_backend,
     is_docker_backend,
+    is_ssh_backend,
 )
 from domyn.agents.tools.builtin.backends.base import (
     BackendUnavailableError,
@@ -22,12 +23,13 @@ from domyn.agents.tools.builtin.backends.base import (
     CommandResult,
     ToolHost,
 )
-from domyn.agents.tools.builtin.backends.options import DockerBackendOptions
+from domyn.agents.tools.builtin.backends.options import DockerBackendOptions, SshBackendOptions
 
 if TYPE_CHECKING:
     from domyn.agents.tools.builtin.backends.auto import AutoBackend
     from domyn.agents.tools.builtin.backends.docker import DockerBackend
     from domyn.agents.tools.builtin.backends.local import GitBashBackend, LocalBackend
+    from domyn.agents.tools.builtin.backends.ssh import SshBackend
 
 
 def __getattr__(name: str) -> Any:
@@ -45,6 +47,10 @@ def __getattr__(name: str) -> Any:
         from domyn.agents.tools.builtin.backends.docker import DockerBackend
 
         return DockerBackend
+    if name == "SshBackend":
+        from domyn.agents.tools.builtin.backends.ssh import SshBackend
+
+        return SshBackend
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -58,7 +64,10 @@ __all__ = [
     "DockerBackendOptions",
     "GitBashBackend",
     "LocalBackend",
+    "SshBackend",
+    "SshBackendOptions",
     "ToolHost",
     "build_backend",
     "is_docker_backend",
+    "is_ssh_backend",
 ]

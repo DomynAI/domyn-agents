@@ -60,6 +60,7 @@ from domyn.agents.tools.builtin.backends import (
     BackendUnavailableError,
     CommandBackend,
     is_docker_backend,
+    is_ssh_backend,
 )
 
 if TYPE_CHECKING:
@@ -429,6 +430,14 @@ async def _unusable_backend(agent: Any) -> BackendUnavailableError | None:
             await backend.check()
         except BackendUnavailableError as exc:
             return exc
+    # A server is connected to now, so a wrong host or a refused key is said before
+    # the first request rather than at the first command.
+    for server in _command_backends(agent):
+        if is_ssh_backend(server):
+            try:
+                await server.start()
+            except BackendUnavailableError as exc:
+                return exc
     return None
 
 
@@ -439,6 +448,20 @@ def _where(config_file: Path | None) -> str:
 def _refusal_text(problem: BackendUnavailableError, config_file: Path | None) -> str:
     """What to tell someone whose Docker backend cannot start: both ways out are named, start
     Docker or run commands locally, and `domyn run` is run again."""
+    # Looked up, not imported: where the module was never imported, no ssh backend ran.
+    ssh = sys.modules.get("domyn.agents.tools.builtin.backends.ssh.connection")
+    if ssh is not None and isinstance(problem, ssh.SshUnavailableError):
+        lines = [
+            f"\n  {problem.problem}",
+            "  The tools in this configuration run on a server over ssh, so it cannot start.",
+        ]
+        if problem.fix:
+            lines.append(f"\n  {problem.fix} Then run `domyn run` again.")
+        lines.append(
+            "\n  To run them on this machine instead, set `backend: local` in the cli tools "
+            f"bundle{_where(config_file)}.\n"
+        )
+        return "\n".join(lines)
     lines = [
         f"\n  {problem.problem}",
         "  Shell commands in this configuration run in a Docker container, so it cannot start.",
@@ -460,6 +483,9 @@ def _tools_status(agent: Any) -> str | None:
     backends = _command_backends(agent)
     if not backends:
         return None
+    servers = [b.host for b in backends if is_ssh_backend(b)]
+    if servers:
+        return f"tools: ssh {', '.join(dict.fromkeys(servers))}"
     return "tools: docker" if any(b.is_isolated for b in backends) else "tools: this machine"
 
 
