@@ -394,7 +394,7 @@ class ContextCompaction:
         those over the size limit become the pruner's placeholders, recorded. How many
         were pruned and about how many tokens that saved; ``(0, 0)``, with nothing
         recorded, when there was nothing to prune."""
-        pruned, _, event_ids = compactor.ledger.pruner.prune_reporting(
+        pruned, _, event_ids = compactor.pruner.prune_reporting(
             [view[position] for position in positions],
             over_chars=compactor.policy.prune_tool_results_over_chars,
         )
@@ -430,7 +430,7 @@ class ContextCompaction:
         # what has been compacted is put back, as the request counted them; the stretch
         # is taken from the conversation as the model was shown it.
         rendered = await manager.get_context(context=context, agent=agent)
-        view = compactor.ledger.replay(rendered, state, key)
+        view = compactor.ledger.replay(rendered, state, key, compactor.pruner)
         record = compactor.ledger.record(state, key)
         responses = numbered_responses(rendered)
         own = next((r.number for r in responses if self._call_id in r.call_ids), None)

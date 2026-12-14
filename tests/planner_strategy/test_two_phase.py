@@ -21,6 +21,7 @@ from domyn.agents.planner_strategy.context_management.compaction.ledger import L
 from domyn.agents.planner_strategy.context_management.compaction.messages import SUMMARY_MARKER
 from domyn.agents.planner_strategy.context_management.compaction.plan import Budget
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
+from domyn.agents.planner_strategy.context_management.compaction.state import SummarySpan
 from domyn.agents.planner_strategy.context_management.compaction.strategies.summarizer import (
     ConversationSummarizer,
 )
@@ -1047,3 +1048,34 @@ class TestASummaryOfTheFirstMessage:
         out, _ = await compactor.run(history, plan, state, AGENT)
 
         assert any(SUMMARY in str(m.content) for m in out)
+
+
+class TestTheReasoningOfAnAbsorbedSummary:
+    @pytest.mark.asyncio
+    async def test_reaches_the_summarizer_when_its_reply_is_not_summarized(self) -> None:
+        """A summary's reasoning summary is put on the first reply after it, here none:
+        absorbed, it would be lost unless read from the record (``with_detached_reasoning``),
+        which the compactor hands the strategy."""
+        state: dict[str, Any] = {}
+        Ledger().add_summary(
+            state,
+            AGENT,
+            SummarySpan(
+                text="The user picked B.", reasoning="EARLIER_THOUGHT", event_ids=["x1", "x2"]
+            ),
+        )
+        history = [
+            *_prose_heavy(20),
+            LLMMessage(role="user", content="pick one", source_event_id="x1"),
+            LLMMessage(role="assistant", content="B", source_event_id="x2"),
+            # Longer than the tail kept verbatim, so the summary before it is summarized.
+            LLMMessage(role="user", content="and now? " * 700, source_event_id="last"),
+        ]
+        provider = _Provider()
+        compactor = _compactor()
+        view = compactor.replay(history, state, AGENT)
+        plan = compactor.assess(view, _agent(provider))
+        await compactor.run(view, plan, state, AGENT)
+
+        assert len(provider.seen) == 1, "the fixture must summarize"
+        assert "EARLIER_THOUGHT" in str(provider.seen[0])

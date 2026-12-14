@@ -57,15 +57,12 @@ class Ledger:
     summaries and the messages left out, kept in ``context.state``
     (``CompactionRecord``), and put back on every render (``replay``).
 
-    Replays with a pruner of its own, never the strategy's: a decision already taken
-    stands whichever strategy is mounted now, ``noop`` included, and un-pruning on a
-    configuration change would restore text the agent has already been told is gone.
-    Its placeholders are the ones every strategy writes, as ``ToolResultPruner`` has
-    nothing to configure.
+    Replays with the pruner it is given (``Compactor.pruner``), never the strategy's: a
+    decision already taken stands whichever strategy is mounted now, ``noop`` included,
+    and un-pruning on a configuration change would restore text the agent has already
+    been told is gone. Its placeholders are the ones every strategy writes, as
+    ``ToolResultPruner`` has nothing to configure.
     """
-
-    def __init__(self) -> None:
-        self.pruner = ToolResultPruner()
 
     def record(self, state: dict[str, Any] | None, key: str) -> CompactionRecord:
         """``key``'s record. Never raises and never returns ``None``: an absent record is
@@ -154,9 +151,14 @@ class Ledger:
         return record
 
     def replay(
-        self, messages: list[LLMMessage], state: dict[str, Any] | None, key: str
+        self,
+        messages: list[LLMMessage],
+        state: dict[str, Any] | None,
+        key: str,
+        pruner: ToolResultPruner,
     ) -> list[LLMMessage]:
-        """Re-apply what has already been decided for ``key``.
+        """Re-apply what has already been decided for ``key``, the pruned tool results
+        with ``pruner``'s placeholders.
 
         Called on every render, before the threshold is even considered, because
         the message list is rebuilt from events each turn and would otherwise
@@ -178,7 +180,7 @@ class Ledger:
             out = with_exclusion_notes(out, record.excluded)
 
         if record.pruned_event_ids:
-            out, pruned, _ = self.pruner.prune_recorded(out, set(record.pruned_event_ids))
+            out, pruned, _ = pruner.prune_recorded(out, set(record.pruned_event_ids))
             if pruned:
                 get_logger().debug(f"replayed {pruned} previously dropped tool outputs for {key}")
         return out

@@ -40,6 +40,7 @@ from domyn.agents.planner_strategy.context_management.compaction.plan import (
     CompactionPlan,
 )
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
+from domyn.agents.planner_strategy.context_management.compaction.pruning import ToolResultPruner
 from domyn.agents.planner_strategy.context_management.compaction.state import SummarySpan
 from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     AgenticCompaction,
@@ -112,6 +113,11 @@ class Compactor(BaseModel):
     def ledger(self) -> Ledger:
         """What has been decided for each agent's view of the conversation."""
         return Ledger()
+
+    @property
+    def pruner(self) -> ToolResultPruner:
+        """Writes the placeholders of the tool results pruned, the strategy's or not."""
+        return ToolResultPruner()
 
     @property
     def guard(self) -> OversizeGuard:
@@ -339,6 +345,7 @@ class Compactor(BaseModel):
                 state=state if state is not None else {},
                 llm_provider=plan.llm_provider,
                 record_key=key,
+                record=self.ledger.record(state, key or ""),
             )
         except Exception as exc:
             get_logger().warning(f"compaction failed, sending uncompacted: {type(exc).__name__}")
@@ -356,7 +363,7 @@ class Compactor(BaseModel):
         self, messages: list[LLMMessage], state: dict[str, Any] | None, agent_name: str
     ) -> list[LLMMessage]:
         """``Ledger.replay``."""
-        return self.ledger.replay(messages, state, agent_name)
+        return self.ledger.replay(messages, state, agent_name, self.pruner)
 
     def request_from_history(
         self,
@@ -412,8 +419,9 @@ class Compactor(BaseModel):
         else:
             # The next request before and after: what replay makes of it once the
             # outputs chosen are recorded is the same pruning on what it makes of it now.
-            view = ledger.replay(rendered, state, agent_name)
-            after, _, _ = ledger.pruner.prune_recorded(view, set(chosen))
+            pruner = self.pruner
+            view = ledger.replay(rendered, state, agent_name, pruner)
+            after, _, _ = pruner.prune_recorded(view, set(chosen))
             dropped = self.meter.tokens(view) - self.meter.tokens(after)
             metadata["tokens_saved"] = dropped + self.persist(
                 state, agent_name, dropped, pruned=chosen
