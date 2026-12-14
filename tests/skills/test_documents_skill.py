@@ -596,6 +596,33 @@ class TestInteractiveChartsInADocument:
         assert f"getElementById('{plot_id.group(1)}')" in chart
         assert "new ResizeObserver" in chart and "Plotly.Plots.resize" in chart
 
+    def test_the_title_is_written_above_the_chart_not_in_it(self, style: Any) -> None:
+        # Drawn by Plotly, the title sat in the band a legend grows into when it wraps: eight
+        # series in a chart half a page wide put three rows of legend through it.
+        import plotly.graph_objects as go
+
+        fig = go.Figure(go.Bar(x=["a"], y=[1]))
+        fig.update_layout(title="Revenue by region", title_subtitle_text="2025, in EUR")
+        chart = style.div(fig)
+        plot = chart.index('class="plotly-graph-div"')
+        assert chart.index("Revenue by region") < plot and chart.index("2025, in EUR") < plot
+        assert chart.count("Revenue by region") == chart.count("2025, in EUR") == 1
+        # The top margin only has the legend left to hold.
+        assert re.search(r'"margin":\s*\{"t":\s*32\}', chart)
+        # The figure handed in keeps its title.
+        assert fig.layout.title.text == "Revenue by region"
+
+    def test_a_figure_that_sets_its_top_margin_keeps_it(self, style: Any) -> None:
+        import plotly.graph_objects as go
+
+        fig = go.Figure(go.Bar(x=["a"], y=[1]), layout={"title": "A", "margin": {"t": 90}})
+        assert re.search(r'"margin":\s*\{"t":\s*90\}', style.div(fig))
+
+    def test_without_a_title_nothing_is_written_above(self, style: Any) -> None:
+        import plotly.graph_objects as go
+
+        assert 'role="heading"' not in style.div(go.Figure(go.Bar(x=["a"], y=[1])))
+
 
 class TestTheRouting:
     """An infographic or a report starts from documents-style; interactive-charts claims a

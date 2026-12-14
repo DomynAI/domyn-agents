@@ -434,6 +434,17 @@ class TestThePlotlyStyle:
         # Redrawn when its box changes size, not only when the window does.
         assert "new ResizeObserver" in page
 
+    def test_the_page_carries_the_title_above_the_chart(self, style, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+        import plotly.graph_objects as go
+
+        fig = go.Figure(go.Bar(x=["a"], y=[1]), layout={"title": "Revenue <b>by</b><br>region"})
+        page = (tmp_path / style.save(fig, tmp_path, "revenue")).read_text(encoding="utf-8")
+        assert '<meta charset="utf-8">' in page
+        assert "<title>Revenue by region</title>" in page
+        # Once in the page's title, once above the chart, never in the figure's layout.
+        assert page.count("Revenue <b>by</b><br>region") == 1
+        assert page.index("Revenue <b>by</b><br>region") < page.index('class="plotly-graph-div"')
+
     def test_without_the_palette_it_says_what_is_missing(self, tmp_path: Path) -> None:
         pytest.importorskip("plotly")
         (tmp_path / "plotly_style.py").write_bytes(PLOTLY_STYLE.read_bytes())
