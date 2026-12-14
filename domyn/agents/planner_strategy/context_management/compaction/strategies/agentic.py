@@ -57,11 +57,6 @@ pruning leaving the request just under the threshold does not have the next requ
 compact again, one after the other, over a long task."""
 
 
-def default_fallback() -> "TwoPhaseCompaction":
-    """`AgenticCompaction`'s fallback when none is given, or `two_phase` is named."""
-    return TwoPhaseCompaction(prune_target=DEFAULT_FALLBACK_PRUNE_TARGET)
-
-
 class AgenticCompaction(CompactionStrategy):
     """The model chooses what to summarize, with ``compact_context``; at the threshold,
     ``fallback`` compacts as it would on its own.
@@ -83,7 +78,7 @@ class AgenticCompaction(CompactionStrategy):
     type: ClassVar[str] = "agentic"
     caps_threshold: ClassVar[bool] = False
 
-    fallback: CompactionStrategy = Field(default_factory=lambda: default_fallback())
+    fallback: CompactionStrategy = Field(default_factory=lambda: AgenticCompaction._fallback_from())
     """What happens at the threshold, when the model did not compact in time."""
     target_tokens: int | None = Field(
         default=DEFAULT_TARGET_TOKENS,
@@ -123,14 +118,21 @@ class AgenticCompaction(CompactionStrategy):
         return strategy
 
     @classmethod
-    def _fallback_from(cls, config: "CompactionConfig") -> CompactionStrategy:
+    def _fallback_from(cls, config: "CompactionConfig | None" = None) -> CompactionStrategy:
         """The strategy ``config`` names as the fallback, built from the same block, its
         own keys aside: ``two_phase`` when it names none, or an unknown one, or this one,
-        with a warning for those two, as for the strategy itself."""
-        # The registry names every strategy, this one included.
+        with a warning for those two, as for the strategy itself. No ``config``: a block
+        setting nothing, which is the default fallback."""
+        # The configuration and the registry name every strategy, this one included.
+        from domyn.agents.planner_strategy.context_management.compaction.config import (
+            CompactionConfig,
+        )
         from domyn.agents.planner_strategy.context_management.compaction.strategies.registry import (
             strategy_class,
         )
+
+        if config is None:
+            config = CompactionConfig()
 
         fallback: type[CompactionStrategy] = TwoPhaseCompaction
         if config.fallback == cls.type:

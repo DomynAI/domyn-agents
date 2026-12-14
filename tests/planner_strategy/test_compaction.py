@@ -63,8 +63,8 @@ from domyn.agents.planner_strategy.context_management.compaction.strategies.prun
     PruneOnlyCompaction,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.registry import (
-    build_strategy,
     compaction_strategy,
+    strategy_class,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.splitter import (
     TokenBudgetSplitter,
@@ -468,7 +468,7 @@ class TestReplacingTheStrategy:
                 )
 
         compactor = Compactor(
-            strategy=build_strategy("test_only"), policy=CompactionPolicy(reserve_tokens=1)
+            strategy=strategy_class("test_only")(), policy=CompactionPolicy(reserve_tokens=1)
         )
         plan = compactor.assess(_conversation(3), _Agent(10))
         outcome = await compactor.apply(_conversation(3), plan)
@@ -481,11 +481,11 @@ class TestReplacingTheStrategy:
         """Falling back to `noop` would give someone who mistyped a line of
         configuration the illusion of an active compaction."""
         with pytest.raises(ValueError, match="unknown compaction strategy"):
-            build_strategy("does_not_exist")
+            strategy_class("does_not_exist")
 
     def test_the_shipped_strategies_are_registered(self) -> None:
-        assert isinstance(build_strategy("noop"), NoOpCompaction)
-        assert isinstance(build_strategy("prune_only"), PruneOnlyCompaction)
+        assert isinstance(strategy_class("noop")(), NoOpCompaction)
+        assert isinstance(strategy_class("prune_only")(), PruneOnlyCompaction)
 
 
 class TestTheThreshold:

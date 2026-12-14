@@ -798,10 +798,10 @@ class TestTheSummarizerItself:
 class TestItIsSelectableByName:
     def test_the_registry_knows_it(self) -> None:
         from domyn.agents.planner_strategy.context_management.compaction.strategies.registry import (
-            build_strategy,
+            strategy_class,
         )
 
-        assert isinstance(build_strategy("two_phase"), TwoPhaseCompaction)
+        assert isinstance(strategy_class("two_phase")(), TwoPhaseCompaction)
 
     def test_it_acts(self) -> None:
         assert TwoPhaseCompaction.acts is True

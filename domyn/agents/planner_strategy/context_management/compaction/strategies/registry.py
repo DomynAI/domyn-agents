@@ -54,8 +54,3 @@ def strategy_class(name: str) -> type[CompactionStrategy]:
     except KeyError:
         known = ", ".join(sorted(STRATEGIES))
         raise ValueError(f"unknown compaction strategy {name!r}; known: {known}") from None
-
-
-def build_strategy(name: str, **kwargs: Any) -> CompactionStrategy:
-    """Instantiate a strategy by name (``strategy_class``)."""
-    return strategy_class(name)(**kwargs)

@@ -59,6 +59,8 @@ from domyn.agents.planner_strategy.context_management.compaction.strategies.base
 from domyn.agents.planner_strategy.context_management.compaction.strategies.compact_context import (
     COMPACT_CONTEXT,
     CompactionRefusedError,
+    ContextCompaction,
+    SummarizingStrategy,
     call_numbers,
     choose_calls,
     compact_context,
@@ -949,6 +951,15 @@ class TestWhenTheToolIsOffered:
     async def test_without_its_object_it_refuses(self) -> None:
         with pytest.raises(CompactionRefusedError):
             await compact_context(1, 2)
+
+    @pytest.mark.asyncio
+    async def test_a_strategy_with_a_summarizer_that_does_not_offer_it_refuses(self) -> None:
+        agent = _agent(_Script(), {"strategy": "two_phase"})
+        assert isinstance(agent.planner.compactor.strategy, SummarizingStrategy)
+
+        compaction = ContextCompaction(agent, object(), "k1")  # type: ignore[arg-type]
+        with pytest.raises(CompactionRefusedError, match="cannot compact"):
+            await compaction.compact(1, 1)
 
 
 # --- the usage line -----------------------------------------------------------
