@@ -58,7 +58,7 @@ The [interactive CLI](../cli/sessions.md) stores every session in `~/.domyn/conv
 
 Each conversation has a `state`: a dictionary that is saved with the conversation and given back on every later turn. Use it for data a tool needs again later in the same conversation.
 
-A tool receives the state by declaring a parameter named `state`. The parameter is not shown to the model. The tool gets a copy: to change the state, return a `ToolResult` with the new state, which **replaces** the old one, so return all of it:
+A tool receives the state by declaring a parameter named `state`, or as `ctx.state` with a [`ToolContext`](tools.md#what-the-runner-gives-a-tool). The parameter is not shown to the model. The tool gets a copy: to change the state, return a `ToolResult` with the new state, which **replaces** the old one, so return all of it:
 
 ```python
 from domyn.agents.tools import ToolResult
@@ -84,7 +84,7 @@ tool = FunctionTool(func=add_to_cart)
 
 `data` is the result the model reads. With a `SqliteConversationManager`, a turn that adds `apples` and a later turn, in another process, that adds `pears` return `Cart: apples, pears`.
 
-The runner keeps its own entries in the state too, for context compaction, which is why the example copies the existing state rather than starting from an empty one.
+The runner keeps its own entries in the state too: the approvals given for the conversation, what context compaction recorded, the calls waiting for an answer. A tool does not see them, and they stay as they are whatever state it returns, so a tool cannot grant itself an approval or undo a compaction by mistake. The example still copies the state it was given rather than starting from an empty one, as other tools' entries are in it.
 
 A tool can also declare `conversation_id`, to keep its own data per conversation outside the state.
 
