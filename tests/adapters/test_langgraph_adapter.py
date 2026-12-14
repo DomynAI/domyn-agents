@@ -460,3 +460,90 @@ async def test_platform_tool_start_carries_invocation_correlation_ids() -> None:
     assert tool_starts[0].author == "platform"
     assert tool_starts[0].interaction_id == "interaction-1"
     await adapter.close()
+
+
+def _graph_calling(tool: Any) -> Any:
+    """A real compiled graph whose model asks for *tool* once, then ends."""
+    from langgraph.prebuilt import ToolNode
+
+    def model(state: MessagesState) -> dict[str, Any]:
+        return {
+            "messages": [
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": tool.name, "args": {"query": "q"}, "id": "call-1"}],
+                )
+            ]
+        }
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("model", model)
+    builder.add_node("tools", ToolNode([tool]))
+    builder.add_edge(START, "model")
+    builder.add_edge("model", "tools")
+    builder.add_edge("tools", END)
+    return builder.compile()
+
+
+@pytest.mark.asyncio
+async def test_two_adapters_on_one_relay_each_take_their_own_graphs_calls() -> None:
+    """One process serving two relay targets: two adapters bound to the one relay the
+    platform tools were built on. Each call goes to the adapter running the graph that
+    made it, not to the adapter bound last."""
+    from pydantic import create_model
+
+    from domyn.agents.integrations.langgraph import PlatformTool
+
+    relay = PlatformRelay()
+    tool = PlatformTool(
+        relay=relay,
+        name="search",
+        description="d",
+        args_schema=create_model("search_args", query=(str, ...)),
+    )
+    first = LangGraphAdapter(_graph_calling(tool), platform_relay=relay)
+    second = LangGraphAdapter(_graph_calling(tool), platform_relay=relay)
+    sent = {first: _make_emitters(), second: _make_emitters()}
+
+    for adapter, (_emitted, _priority, emit, emit_priority) in sent.items():
+        await adapter.invoke(
+            BaseEvent(
+                event_type=ExecutionEventType.AGENT_START,
+                author="platform",
+                event_id=str(uuid.uuid4()),
+                conversation_id=f"conv-{id(adapter)}",
+                content=[],
+            ),
+            emit,
+            emit_priority,
+        )
+
+    for adapter, (_emitted, priority, _emit, _emit_priority) in sent.items():
+        for _ in range(40):
+            starts = [e for e in priority if e.event_type == ExecutionEventType.TOOL_START]
+            if starts:
+                break
+            await asyncio.sleep(0.05)
+        assert len(starts) == 1, "each adapter sends the TOOL_START of its own graph"
+        assert starts[0].conversation_id == f"conv-{id(adapter)}"
+        adapter.on_tool_response(
+            BaseEvent(
+                event_type=ExecutionEventType.TOOL_END,
+                author="platform",
+                action=ToolAction(
+                    name="search",
+                    parameters={},
+                    call_id=starts[0].action.call_id,  # type: ignore[union-attr]
+                    observation="ok",
+                ),
+            )
+        )
+
+    for adapter, (_emitted, priority, _emit, _emit_priority) in sent.items():
+        for _ in range(40):
+            ends = [e for e in priority if e.event_type == ExecutionEventType.AGENT_END]
+            if ends:
+                break
+            await asyncio.sleep(0.05)
+        assert ends and ends[0].error_code is None
+        await adapter.close()

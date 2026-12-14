@@ -216,11 +216,14 @@ What the variable holds decides how it is run:
 
 With several `--target`s, each channel gets an agent of its own, loaded for it: a YAML file is read again, a Python file or module is executed again, a function is called again. Whatever the module does at import, it therefore does once per channel; the modules it imports run only once. While it loads, `DOMYN_CHANNEL_ID`, `DOMYN_SPACE_ID`, `DOMYN_BASE_URL` and `DOMYN_CONFIGURATION_ID` hold the target's values, so a `domyn` model provider that names no space, and a `${DOMYN_SPACE_ID}` in the YAML, take the target's space. Each agent gets the platform tools of its own channel and keeps its own conversations, so stopping or cancelling on one channel does not touch the others. One `DOMYN_API_KEY` serves every target: it must be valid for each of their spaces.
 
-Three things are refused, before anything is served:
+A [LangGraph graph](#langgraph-graphs) is loaded once per channel in the same way, so the platform tools it fetches with `get_platform_tools()` while it is built are its channel's, and each graph's tool calls go back through its own channel. Tools fetched while the graph runs, inside a node, read the process's variables instead: fetch them when the graph is built.
+
+These are refused, before anything is served:
 
 - an agent that is the same object for two targets. A module that the entrypoint imports runs once, so an agent built there would be shared by every space. Build it in the entrypoint's own file, or name a function that builds and returns it;
 - a `domyn` model that names no `space_id` and is the same object for two targets, for the same reason: it would answer every space from the space of the first. The same two fixes apply;
-- a LangGraph graph: its platform tools are bound into the graph when it is built, so it serves one channel per process.
+- a LangGraph graph that is the same object for two targets, for the same reason. The same two fixes apply;
+- a LangGraph graph whose platform tools were fetched for the first channel only, in a module the entrypoint imports, or for a channel its code names. Fetch them in the entrypoint's own file or in the function that builds the graph, and leave `channel_id` out of `get_platform_tools()`, so that it reads `DOMYN_CHANNEL_ID`.
 
 With `domyn serve --channel multi`, each `relay` entry gets an agent of its own in the same way, and the other channels share the first relay entry's.
 

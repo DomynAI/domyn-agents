@@ -26,7 +26,7 @@ Channel values
            options (or their env vars) — the original single-target behavior.
            The adapter is auto-detected:
              * Agent instance          → DomynAgentAdapter
-             * object with .ainvoke    → LangGraphAdapter (a single target only)
+             * object with .ainvoke    → LangGraphAdapter
              * zero-arg callable, sync or async → called once per target, and its
                                          result detected as above
   multi  — Run several InputChannel implementations concurrently. Each ``relay``

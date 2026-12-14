@@ -304,15 +304,6 @@ class TestAPythonEntrypoint:
         assert first.llm_provider is second.llm_provider
 
     @pytest.mark.asyncio
-    async def test_a_graph_is_refused_with_several_targets(self, tmp_path: Path) -> None:
-        (tmp_path / "graph.py").write_text(
-            "class Graph:\n    async def ainvoke(self, state):\n        return state\n\ngraph = Graph()\n"
-        )
-
-        with pytest.raises(TargetSetupError, match="LangGraph"):
-            await load_for_targets(f"{tmp_path / 'graph.py'}:graph", [SPACE_1, SPACE_2])
-
-    @pytest.mark.asyncio
     async def test_something_neither_agent_nor_graph_is_named_as_such(self, tmp_path: Path) -> None:
         (tmp_path / "thing.py").write_text("thing = {'not': 'an agent'}\n")
 
@@ -334,6 +325,123 @@ class TestAPythonEntrypoint:
         [graph] = await load_for_targets(f"{tmp_path / 'graph.py'}:graph", [SPACE_1])
 
         assert hasattr(graph, "ainvoke")
+
+
+GRAPH_CLASS = """
+class Graph:
+    def __init__(self, tools=()):
+        self.tools = list(tools)
+
+    async def ainvoke(self, state, config=None):
+        return state
+"""
+
+
+class TestALangGraphGraph:
+    """A graph is loaded per target like an agent; what loading cannot separate is refused."""
+
+    @pytest.fixture(autouse=True)
+    def _langgraph(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        pytest.importorskip("langchain_core")
+        monkeypatch.setenv("DOMYN_API_KEY", "k")
+
+    @pytest.mark.asyncio
+    async def test_is_built_per_target_with_its_spaces_tools(
+        self, tmp_path: Path, tools_by_space: dict[str, Any]
+    ) -> None:
+        (tmp_path / "graph.py").write_text(
+            "from domyn.agents.integrations.langgraph import get_platform_tools\n"
+            + GRAPH_CLASS
+            + "graph = Graph(get_platform_tools().list_tools())\n"
+        )
+
+        first, second = await load_for_targets(f"{tmp_path / 'graph.py'}:graph", [SPACE_1, SPACE_2])
+
+        assert (first.tools, second.tools) == (["crm_lookup"], ["ticket_search"])
+        assert [s.channel_id for s in tools_by_space["asked"]] == ["chan-1", "chan-2"]
+
+    @pytest.mark.asyncio
+    async def test_a_factory_is_called_per_target_with_its_spaces_tools(
+        self, tmp_path: Path, tools_by_space: dict[str, Any]
+    ) -> None:
+        (tmp_path / "graph.py").write_text(
+            "from domyn.agents.integrations.langgraph.domyn_platform import aget_platform_tools\n"
+            + GRAPH_CLASS
+            + "async def build():\n"
+            "    return Graph((await aget_platform_tools()).list_tools())\n"
+        )
+
+        first, second = await load_for_targets(f"{tmp_path / 'graph.py'}:build", [SPACE_1, SPACE_2])
+
+        assert (first.tools, second.tools) == (["crm_lookup"], ["ticket_search"])
+
+    @pytest.mark.asyncio
+    async def test_one_without_platform_tools_serves_several_targets(self, tmp_path: Path) -> None:
+        (tmp_path / "graph.py").write_text(GRAPH_CLASS + "graph = Graph()\n")
+
+        first, second = await load_for_targets(f"{tmp_path / 'graph.py'}:graph", [SPACE_1, SPACE_2])
+
+        assert first is not second
+
+    @pytest.mark.asyncio
+    async def test_one_built_in_an_imported_module_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "serve_targets_graph.py").write_text(GRAPH_CLASS + "graph = Graph()\n")
+        (tmp_path / "entry.py").write_text("from serve_targets_graph import graph\n")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        monkeypatch.delitem(sys.modules, "serve_targets_graph", raising=False)
+
+        with pytest.raises(TargetSetupError, match="graph is the same object for two targets"):
+            await load_for_targets(f"{tmp_path / 'entry.py'}:graph", [SPACE_1, SPACE_2])
+
+    @pytest.mark.asyncio
+    async def test_tools_fetched_in_an_imported_module_are_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tools_by_space: dict[str, Any]
+    ) -> None:
+        (tmp_path / "serve_targets_tools.py").write_text(
+            "from domyn.agents.integrations.langgraph import get_platform_tools\n"
+            "tools = get_platform_tools().list_tools()\n"
+        )
+        (tmp_path / "entry.py").write_text(
+            "from serve_targets_tools import tools\n" + GRAPH_CLASS + "graph = Graph(tools)\n"
+        )
+        monkeypatch.syspath_prepend(str(tmp_path))
+        monkeypatch.delitem(sys.modules, "serve_targets_tools", raising=False)
+
+        with pytest.raises(TargetSetupError, match="fetched once, for channel chan-1"):
+            await load_for_targets(f"{tmp_path / 'entry.py'}:graph", [SPACE_1, SPACE_2])
+
+    @pytest.mark.asyncio
+    async def test_tools_fetched_for_a_channel_named_in_the_code_are_refused(
+        self, tmp_path: Path, tools_by_space: dict[str, Any]
+    ) -> None:
+        (tmp_path / "graph.py").write_text(
+            "from domyn.agents.integrations.langgraph import get_platform_tools\n"
+            + GRAPH_CLASS
+            + "graph = Graph(get_platform_tools(channel_id='chan-1').list_tools())\n"
+        )
+
+        with pytest.raises(TargetSetupError, match="channel chan-2 fetched the platform tools of"):
+            await load_for_targets(f"{tmp_path / 'graph.py'}:graph", [SPACE_1, SPACE_2])
+
+    @pytest.mark.asyncio
+    async def test_each_target_gets_a_langgraph_adapter_of_its_own(self, tmp_path: Path) -> None:
+        from domyn.agents.adapters import LangGraphAdapter
+
+        (tmp_path / "graph.py").write_text(GRAPH_CLASS + "graph = Graph()\n")
+
+        served = await build_targets(
+            f"{tmp_path / 'graph.py'}:graph",
+            [SPACE_1, SPACE_2],
+            api_key="k",
+            max_concurrency=2,
+            attach_new_tools=False,
+        )
+
+        first, second = (s.adapter for s in served)
+        assert isinstance(first, LangGraphAdapter) and isinstance(second, LangGraphAdapter)
+        assert first._runnable is not second._runnable
 
 
 class TestPlatformTools:

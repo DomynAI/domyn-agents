@@ -12,10 +12,12 @@ from langchain_core.callbacks import AsyncCallbackManagerForToolRun
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field, PrivateAttr, create_model
 
+from domyn.agents.adapters._invocation import invocation_ctx
 from domyn.agents.integrations.domyn_platform_sdk import (
     PlatformSettings,
     ToolCatalog,
     default_catalog,
+    record_tool_fetch,
     run_sync,
 )
 from domyn.agents.logger import get_logger
@@ -60,8 +62,10 @@ class PlatformRelay:
 
     A user's module typically calls :func:`get_platform_tools` at import time
     (before the adapter exists), which binds tools to a shared default relay.
-    The adapter (e.g. ``LangGraphAdapter``) later binds itself to that relay
-    on startup via ``bind()``/``unbind()``; calls before binding raise.
+    A call is sent to the adapter running the invocation that made it, named by the
+    invocation's context (``InvocationCtx.platform_runtime``), so one relay serves
+    several adapters in one process, one per relay target. Outside an invocation it
+    goes to the adapter bound with ``bind()``/``unbind()``; with neither, it raises.
 
     Any object exposing an async ``call_platform_tool(name, kwargs, thought=...)``
     method can be bound here, duck-typed on purpose so this relay works with both
@@ -89,15 +93,21 @@ class PlatformRelay:
         thought: str | None = None,
         parent_event_id: str | None = None,
     ) -> Any:
-        if self._runtime is None:
+        runtime = self._runtime_of_call()
+        if runtime is None:
             raise RuntimeError(f"PlatformRelay is not bound to a Runtime; cannot invoke {name!r}")
         extra = (
             {"parent_event_id": parent_event_id}
-            if parent_event_id
-            and accepts_keyword(self._runtime.call_platform_tool, "parent_event_id")
+            if parent_event_id and accepts_keyword(runtime.call_platform_tool, "parent_event_id")
             else {}
         )
-        return await self._runtime.call_platform_tool(name, kwargs, thought=thought, **extra)
+        return await runtime.call_platform_tool(name, kwargs, thought=thought, **extra)
+
+    def _runtime_of_call(self) -> Any | None:
+        """The adapter running the invocation this call is made in, else the bound one."""
+        ctx = invocation_ctx.get()
+        runtime = getattr(ctx, "platform_runtime", None)
+        return runtime if runtime is not None else self._runtime
 
 
 _default_relay = PlatformRelay()
@@ -254,6 +264,7 @@ def get_platform_tools(
         configuration_id=configuration_id,
     )
     defs = run_sync((catalog or default_catalog(settings)).list_tools())
+    record_tool_fetch(settings.channel_id)
     registry = PlatformToolRegistry(defs, relay=relay)
     logger.info(
         f"loaded {len(registry.list_tools())} platform tools",
@@ -285,6 +296,7 @@ async def aget_platform_tools(
         configuration_id=configuration_id,
     )
     defs = await (catalog or default_catalog(settings)).list_tools()
+    record_tool_fetch(settings.channel_id)
     registry = PlatformToolRegistry(defs, relay=relay)
     logger.info(
         f"loaded {len(registry.list_tools())} platform tools",

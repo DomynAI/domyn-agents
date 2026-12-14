@@ -25,9 +25,13 @@ entrypoint imports, which is executed once) is refused with a message saying how
 fix it, and a ``DelegateTool`` shared that way is copied, since each adapter wires the
 tools of its own tree to itself.
 
-A LangGraph graph is refused with several targets: its platform tools are bound into
-the compiled graph from the process environment, and its tool calls go through one
-global relay that keeps a single adapter.
+A LangGraph graph is loaded per target the same way, so the platform tools it fetches
+while it is built (``get_platform_tools`` reads the ``DOMYN_*`` variables) are the
+target's. Its tool calls all go through one relay, which sends each to the adapter
+running the graph that made it (``InvocationCtx.platform_runtime``). What the loading
+cannot make separate is refused: the same graph object for two targets, and platform
+tools fetched for the first target only (in a module the entrypoint imports) or for
+another channel than the target's.
 """
 
 import asyncio
@@ -249,12 +253,17 @@ async def _call_factory(obj: Any) -> Any:
 
 async def load_for_targets(entrypoint: str, targets: list[RelayTarget]) -> list[Any]:
     """Load *entrypoint* once per target, each with the target's variables set."""
+    from domyn.agents.integrations.domyn_platform_sdk import recording_tool_fetches
+
     objects = []
+    fetches: list[list[str]] = []
     for index, target in enumerate(targets):
-        with target_environment(target):
+        with target_environment(target), recording_tool_fetches() as fetched:
             objects.append(await load_entrypoint(entrypoint, fresh=index > 0))
+        fetches.append(fetched)
     if len(objects) > 1:
         ensure_separate(objects)
+        ensure_own_platform_tools(objects, targets, fetches)
     return objects
 
 
@@ -288,10 +297,47 @@ _FIX = (
 )
 
 
+_GRAPH_FIX = (
+    "build the graph and fetch its platform tools in the entrypoint's own file, or point "
+    "the entrypoint at a function that builds and returns the graph."
+)
+
+
+def ensure_own_platform_tools(
+    objects: list[Any], targets: list[RelayTarget], fetches: list[list[str]]
+) -> None:
+    """Refuse a graph whose platform tools are not its target's.
+
+    *fetches* holds, per target, the channels whose platform tools were fetched while
+    it loaded. A graph's tools are bound into it when it is built, so they are its
+    target's only when they were fetched then, for that target's channel. A graph that
+    fetches none while it is built is not checked.
+    """
+    if not any(hasattr(obj, "ainvoke") for obj in objects):
+        return
+    first = targets[0]
+    for target, fetched in zip(targets, fetches, strict=True):
+        other = next((channel for channel in fetched if channel != target.channel_id), None)
+        if other is not None:
+            raise TargetSetupError(
+                f"the graph loaded for channel {target.channel_id} fetched the platform "
+                f"tools of channel {other or '(none)'}: leave channel_id out of "
+                "get_platform_tools, so that it reads DOMYN_CHANNEL_ID, which names each "
+                "target while it is loaded."
+            )
+        if fetches[0] and not fetched:
+            raise TargetSetupError(
+                f"the graph's platform tools were fetched once, for channel "
+                f"{first.channel_id}, and not again for channel {target.channel_id}: "
+                f"they are probably fetched in a module the entrypoint imports, which runs "
+                f"once. {_GRAPH_FIX[0].upper()}{_GRAPH_FIX[1:]}"
+            )
+
+
 def ensure_separate(objects: list[Any]) -> None:
     """Refuse what would be shared between targets, and copy their delegate tools.
 
-    A LangGraph graph is refused outright with several targets. An agent object in two
+    A graph that is the same object for two targets is refused. An agent object in two
     targets' trees is refused: its tools, instruction and conversation state would be
     one for every space. So is a ``domyn`` model that names no space: it took the space
     of the target that built it. Every ``DelegateTool`` is copied into the tree that holds it,
@@ -301,13 +347,13 @@ def ensure_separate(objects: list[Any]) -> None:
     from domyn.agents.llm.domyn import DomynProvider
     from domyn.agents.tools import DelegateTool
 
-    # The test build_adapter uses for a graph. Anything else that is not an Agent goes on
-    # to build_adapter, which refuses it as it does for a single target.
-    if any(hasattr(obj, "ainvoke") for obj in objects):
+    # The test build_adapter uses for a graph.
+    graphs = [obj for obj in objects if hasattr(obj, "ainvoke")]
+    if len({id(graph) for graph in graphs}) < len(graphs):
         raise TargetSetupError(
-            "a LangGraph graph serves a single target: its platform tools are bound into "
-            "the compiled graph and its tool calls share one relay. Run one process per "
-            "target, or serve a domyn Agent."
+            "the LangGraph graph is the same object for two targets, so every space would "
+            "share it and its platform tools. It is probably built in a module the "
+            f"entrypoint imports, which runs once: {_GRAPH_FIX}"
         )
 
     owner: dict[int, int] = {}
