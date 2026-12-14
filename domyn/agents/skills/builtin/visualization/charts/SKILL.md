@@ -5,8 +5,7 @@ description: >-
   palette, DM Sans, the slides' type sizes): bar, line, scatter, histogram, box, heatmap,
   small multiples. The default for any chart: use it whenever a chart, graph or plot is to
   be created (for a report, a document, a slide or the conversation, from data in a file, a
-  table or numbers in the conversation) unless the user explicitly asks for an interactive
-  or HTML one, which is `interactive-charts`.
+  table or numbers in the conversation).
 external_files:
   - ../../resources/seaborn_style.py
   - ../../resources/palette.json
@@ -22,10 +21,7 @@ sizes, axes, legend, layout. Import it, and every figure made after that is styl
 restyle a chart by hand to match. It writes PNGs and needs no browser.
 
 **This is the skill for every chart by default.** A request for "a chart", "a plot", "a
-graph" or "a visualization" of something is a static PNG drawn here, however simple. Use
-`interactive-charts` only when the user explicitly asks for an interactive, zoomable,
-hoverable or HTML chart; never pick it on your own because a chart might benefit from
-hovering.
+graph" or "a visualization" of something is a static PNG drawn here, however simple. 
 
 Paths in this file are relative to this SKILL.md, whose location is the `[file: …]` line above this text: resolve
 them from its directory, never from the working directory.
@@ -157,6 +153,10 @@ squeezing it (a horizontal bar chart: `height=max(320, 30 * bars + 160)`).
 - **Every chart has a title that states what it shows, and axis labels with units.** A
   legend only with two or more series; label a few series directly instead when that reads
   better.
+- **Numbers are computed, never typed.** A number in a title, an annotation or the text around
+  the chart comes from a variable the script computed, and the script prints every such
+  figure, with what it is and its unit. What you tell the user about the chart quotes only
+  figures from that output; for one it does not show, add it to the script and run it again.
 - **Text stays in the text colours** the theme sets; the colour of a mark carries
   identity, not the labels next to it.
 - **Never `plt.show()`**, and never write a chart anywhere but through `seaborn_style.save`.
@@ -168,6 +168,7 @@ squeezing it (a horizontal bar chart: `height=max(320, 30 * bars + 160)`).
 - [ ] every figure from `seaborn_style.figure()`, its title from `seaborn_style.title()`
 - [ ] colours only from `seaborn_style.PALETTE` (by key) or `colormap()`; `saturation=1` on bars and boxes; each series the same colour in every chart
 - [ ] title, axis labels with units, legend only when there are several series
+- [ ] every number in a title, an annotation or your reply computed and printed by the script
 - [ ] no dual axis, no rainbow, bars from zero, no unasked-for error bars
 - [ ] saved with `seaborn_style.save`, and the PNG opened and looked at before it is used:
       overlapping labels, clipped text or an unreadable legend mean it isn't done

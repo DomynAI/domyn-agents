@@ -74,6 +74,12 @@ alike. It sets the colour order, fonts, a left-aligned title, horizontal gridlin
 horizontal legend above the plot, thin axis lines, margins, hover labels, and the
 default colour scales.
 
+Give the figure its title as usual (`title=` or `fig.update_layout(title=...)`, a subtitle
+with `title_subtitle_text=`): `save()` and `div()` write it above the chart as HTML, where it
+wraps, and take it out of the figure, so a legend that wraps onto several rows never runs into
+it. Never place a title by hand (`title_y`, an annotation in the top margin) to get it back
+into the chart.
+
 For what a template can't decide, take the colour from `plotly_style.PALETTE` (the loaded
 `palette.json`) **by its key, never as hex** (and never edit it in the copy: a colour
 changes in `../../resources/palette.json`, for every skill at once):
@@ -111,9 +117,9 @@ head = plotly_style.script()  # once, in the page's <head>
 ```
 
 `div(fig, height=450)` takes the width of where it is placed; a figure that sets its own
-`height` keeps it, and it is redrawn whenever its box changes size. A Plotly title does not
-wrap: for a chart half a page wide, keep it to a few words (about 40 characters) and put the
-takeaway in the page, above the chart. Never `save()` a chart and point the page at it (an
+`height` keeps it, and it is redrawn whenever its box changes size. The title is written
+above the chart and wraps, but a chart half a page wide still reads best with a title of a
+few words (about 40 characters) and the takeaway in the page, above the chart. Never `save()` a chart and point the page at it (an
 `<iframe>`, a link to the chart's page): the page would no longer be one file.
 
 ## Choosing the chart
@@ -146,6 +152,10 @@ takeaway in the page, above the chart. Never `save()` a chart and point the page
   legend only with two or more series.
 - **Hover text says what a point is**, in words and units (`hovertemplate`), not the raw
   column names.
+- **Numbers are computed, never typed.** A number in a title, an annotation or the text around
+  the chart comes from a variable the script computed, and the script prints every such
+  figure, with what it is and its unit. What you tell the user about the chart quotes only
+  figures from that output; for one it does not show, add it to the script and run it again.
 - **Never `fig.show()`**, never `fig.write_image` (it needs kaleido and Chrome), and never write a page anywhere but through `plotly_style.save`, or
   as `plotly_style.div` in a page that carries `plotly_style.script()` once.
 - **One file**: plotly.js inline, never from a CDN or a file beside the page.
@@ -156,6 +166,7 @@ takeaway in the page, above the chart. Never `save()` a chart and point the page
       `palette.json` beside it
 - [ ] colours only from `plotly_style.PALETTE` (by key) or `colorscale()`; each series the same colour as in the PNGs
 - [ ] title, axis titles with units, hover text in words, legend only when there are several series
+- [ ] every number in a title, an annotation or your reply computed and printed by the script
 - [ ] no dual axis, no rainbow, bars from zero
 - [ ] saved with `plotly_style.save`, or placed with `plotly_style.div` in a page that carries
       plotly.js once, through `plotly_style.script()`; tell the user the

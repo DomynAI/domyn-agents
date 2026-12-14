@@ -1,6 +1,6 @@
 ---
 name: documents-style
-description: Write documents (reports, briefs, one-pagers, infographics, memos, write-ups) in the house style of the slides, as PDF, HTML (one file) or Word, static or interactive. Use first whenever a document, report or infographic is asked for, a dynamic or interactive one included.
+description: Infographics, reports, one-pagers, briefs, memos and write-ups in the house style of the slides, as one HTML file, a PDF or Word. Use it first whenever an infographic, a report or another document is asked for, an interactive or dynamic one included. It builds the whole page, with every chart on it, interactive or static.
 external_files:
   - scripts/
   - ../../resources/seaborn_style.py
@@ -46,6 +46,22 @@ the slides and charts use:
 - **Charts**: PNGs drawn with `seaborn_style.py`, never with colours of their own. In an HTML
   document, and only when the user asked for interactive charts, they are interactive (see
   HTML); PDF and Word always take PNGs.
+
+## Numbers come from the build script (every document)
+
+When the figures come from data (a file, a table), every number the document states is
+computed by the build script, and only there: tiles, titles, intro lines, callouts, table
+cells, chart titles and captions. A figure typed into a string before the script has run
+is a guess, even when it looks close.
+
+- **Compute first, then write.** The script computes each figure into a variable and puts it
+  in the text with an f-string; no number is typed into a sentence or a tile.
+- **The script prints every figure it puts in the document**, one per line, with what it is,
+  its unit and its period, before building the file.
+- **That output is the only source of numbers afterwards.** Your reply to the user quotes
+  figures from it, rounded as the document rounds them, or quotes none. A number the output
+  does not show, add it to the script and run it again; never estimate one from rows read
+  with `read_file`.
 
 ## Infographic
 
@@ -103,23 +119,43 @@ You write it as a short Python script with **`html_page.py`**, this skill's modu
 import sys
 from pathlib import Path
 
+import pandas as pd
+
 sys.path.insert(0, "<dir of this SKILL.md>/scripts")
 import html_page as h
+
+# One row per analyst: team, day the pilot started, days to first answer before and after.
+pilot = pd.read_csv("pilot.csv", parse_dates=["start"])
+before = pilot["days_before"].median()
+after = pilot["days_after"].median()
+saving = (before - after) / before
+analysts = len(pilot)
+period = pilot["start"].max().strftime("%B %Y")
+
+print(f"time saved: {saving:.0%} of the median days to first answer ({period})")
+print(f"median days to first answer: {after:.0f} after, {before:.0f} before ({period})")
+print(f"analysts in the pilot: {analysts} ({period})")
 
 body = "".join(
     [
         h.section(
-            "<h1>Onboarding takes 40% less time</h1>"
-            "<p class='intro'>New analysts reached their first answer in five days.</p>"
+            f"<h1>Onboarding takes {saving:.0%} less time</h1>"
+            f"<p class='intro'>New analysts reached their first answer in {after:.0f} days"
+            f" instead of {before:.0f}.</p>"
         ),
-        h.tiles([("5 days", "to first answer, was 9"), ("42", "analysts in the pilot")]),
+        h.tiles(
+            [
+                (f"{after:.0f} days", f"median to first answer, was {before:.0f}"),
+                (f"{analysts}", "analysts in the pilot"),
+            ]
+        ),
         h.image(
             Path("onboarding.png"),
             alt="Days to first answer, by team",
             caption="Days to first answer, by team",
         ),
         h.callout("<b>Next.</b> Extend the pilot to the legal team in Q4."),
-        "<p class='source'>Source: pilot logs, October 2026</p>",
+        f"<p class='source'>Source: pilot logs, {period}</p>",
     ]
 )
 h.write(Path("Pilot results.html"), body, title="Pilot results")
@@ -206,7 +242,9 @@ import pdf_layout as d
 ### Step 1: Settle the content
 
 - Work from what the person gave you (notes, data, a draft, an analysis). Don't invent figures,
-  client names or claims. If something essential is missing (audience, purpose), ask once.
+  client names or claims; figures from data are computed and printed by the build script (see
+  "Numbers come from the build script"). If something essential is missing (audience,
+  purpose), ask once.
 - **Internal or external?** External documents end with the closing page (`closing=True`).
 
 ### Step 2: Plan the document
