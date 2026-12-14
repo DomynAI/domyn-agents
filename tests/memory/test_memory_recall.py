@@ -302,6 +302,24 @@ class TestRecallAndForgetTools:
         assert "No memory has the id" in await md.forget(_A(), "nope", RUN)
         assert (await md.recall_page("u")).total == 1
 
+    @pytest.mark.asyncio
+    async def test_another_users_memory_is_not_forgotten(self, md):
+        await md.write_single_memory("alice", _A(), "alice's IBAN")
+        target = (await md.recall_page("alice")).items[0]
+
+        answer = await md.forget(_A(), target.id, {"user_id": "bob"})
+
+        # Answered as a memory that does not exist: nothing about alice's is told.
+        assert answer == f"No memory has the id {target.id!r}."
+        assert (await md.recall_page("alice")).total == 1
+
+    @pytest.mark.asyncio
+    async def test_an_entry_nobody_wrote_can_be_forgotten_by_whoever_sees_it(self, md, tmp_path):
+        (tmp_path / "m.md").write_text("- added by hand\n")
+        target = (await md.recall_page("bob")).items[0]
+
+        assert await md.forget(_A(), target.id, {"user_id": "bob"}) == "Forgotten."
+
 
 class _LLM(BaseLLMProvider):
     type: str = "mock"
