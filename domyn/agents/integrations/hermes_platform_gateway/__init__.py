@@ -3,6 +3,10 @@
 Registers a Domyn platform adapter via ``ctx.register_platform``. The
 adapter opens one WebSocket per worker to the Domyn relay and routes
 each ``conversation_id`` to its own hermes session.
+
+One space per gateway. The plugin reads its space, channel and key from the process
+environment (``DOMYN_*``) when it registers, and serves that one channel. Serving several
+spaces from one gateway is not supported for now: run one gateway per space.
 """
 
 import asyncio

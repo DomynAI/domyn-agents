@@ -227,6 +227,8 @@ These are refused, before anything is served:
 
 With `domyn serve --channel multi`, each `relay` entry gets an agent of its own in the same way, and the other channels share the first relay entry's.
 
+The Hermes gateway plugin is not served by `domyn serve` or `domyn connect`, and takes no `--target`: it reads `DOMYN_SPACE_ID`, `DOMYN_CHANNEL_ID` and `DOMYN_API_KEY` from the gateway's environment and serves that one channel. Serving several spaces from one gateway is not supported for now: run one gateway per space.
+
 ### LangGraph graphs
 
 Install the `langgraph` extra:
