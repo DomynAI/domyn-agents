@@ -3,7 +3,7 @@
 import inspect
 import re
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields
 from functools import reduce
 from operator import or_
@@ -29,6 +29,7 @@ from pydantic.dataclasses import dataclass as pydantic_dataclass
 
 from domyn.agents.core import Part
 from domyn.agents.core.utils import dict_to_part
+from domyn.agents.tools.context import TOOL_CONTEXT_ARG, is_tool_context_annotation
 
 _TOOL_NAME_SANITIZE_RE: re.Pattern[str] = re.compile(r"[^a-zA-Z0-9_-]")
 
@@ -194,6 +195,91 @@ FUNCTION_RESERVED_PARAMS = {
     # call (`ContextCompaction`).
     "context_compaction",
 }
+
+
+# What a model may give a tool: the arguments its schema declares, and nothing the
+# runner supplies. A tool call is the model's JSON; the runner adds values of its own
+# beside it (`FUNCTION_RESERVED_PARAMS`, and the live objects only a tool gets), and
+# those must be the runner's whatever the model wrote: a model that sends `state` or
+# `run_config` of its own, because a page or a file it read told it to, would
+# otherwise replace them — grant itself approvals, act as another user, reach another
+# conversation's environment. `model_arguments` is applied wherever a call's arguments
+# are read: by the approval gate (`build_request`) and by the runner before it calls
+# the tool, which also adds its own values after the model's, so a name missed here
+# still cannot win.
+
+# Values only a tool gets, merged by the runner after the model's arguments and after
+# the pre-hooks (`tool_only_args` in `Runner._execute_tool`). Not hidden from a schema
+# like `FUNCTION_RESERVED_PARAMS` (a tool may name one in its docstring), but never
+# taken from the model either.
+RUNTIME_ONLY_ARGS: frozenset[str] = frozenset(
+    {
+        "loaded_skills",
+        "tool_results",
+        "tool_action",
+        "tool_parent_event_id",
+        "context_compaction",
+        TOOL_CONTEXT_ARG,
+    }
+)
+
+# Every name the model can never supply.
+NOT_FROM_MODEL: frozenset[str] = frozenset(FUNCTION_RESERVED_PARAMS) | RUNTIME_ONLY_ARGS
+
+# Parameters the planner adds to every tool's schema for its own purposes
+# (`approvals.subject.INJECTED_PARAMS`): not in the tool's own schema, but part of the
+# call as the model made it. Kept, so what the gate and the hooks see is unchanged.
+_PLANNER_PARAMS: frozenset[str] = frozenset({"reasoning"})
+
+
+def declared_parameters(tool: Any) -> tuple[frozenset[str], bool] | None:
+    """The names ``tool``'s schema declares, and whether it takes others too
+    (``additionalProperties``). ``None`` when the schema cannot be read."""
+    try:
+        definition = tool.tool_definition
+        schema = definition["function"]["parameters"] or {}
+    except Exception:
+        return None
+    if not isinstance(schema, Mapping):
+        return None
+    properties = schema.get("properties") or {}
+    extra = schema.get("additionalProperties")
+    if not properties and extra is not False:
+        # Nothing declared: a schema not known yet (an MCP tool before discovery)
+        # rather than a tool that takes nothing. Only the runner's names are dropped;
+        # the tool's own filter (its signature, its server's schema) does the rest.
+        return None
+    return frozenset(properties), bool(extra)
+
+
+def model_arguments(
+    tool: Any, parameters: Mapping[str, Any] | None
+) -> tuple[dict[str, Any], list[str]]:
+    """The arguments of a call the model may set, and the names it sent that were dropped.
+
+    Dropped: every name the runner supplies (``NOT_FROM_MODEL``), even when a schema
+    declares it, and every name the tool's schema does not declare, unless the schema
+    takes additional properties. A tool whose schema cannot be read keeps everything
+    but the runner's names.
+    """
+    parameters = dict(parameters or {})
+    declared = declared_parameters(tool)
+    kept: dict[str, Any] = {}
+    dropped: list[str] = []
+    for name, value in parameters.items():
+        if name in NOT_FROM_MODEL:
+            dropped.append(name)
+        elif declared is None or declared[1] or name in declared[0] or name in _PLANNER_PARAMS:
+            kept[name] = value
+        else:
+            dropped.append(name)
+    return kept, dropped
+
+
+def reserved_names_sent(dropped: list[str]) -> list[str]:
+    """Of the dropped names, those the runner supplies: a model sending one is almost
+    always following an instruction it read, which is worth a warning."""
+    return [name for name in dropped if name in NOT_FROM_MODEL]
 
 
 # sentinel to express missing default in Param
@@ -437,8 +523,17 @@ class FunctionDeclaration:
                 param.name: param.type for param in _create_params_from_signature(sig)
             }
 
+            # A docstring may describe an injected parameter: it stays out of the schema
+            # all the same.
+            injected = {
+                p.name
+                for p in sig.parameters.values()
+                if p.name in FUNCTION_RESERVED_PARAMS or is_tool_context_annotation(p.annotation)
+            }
             list_parameters = []
             for arg in parse_napoleon["args"]:
+                if arg.get("name") in injected:
+                    continue
                 param = Param(**arg)
                 if param.type in (None, "", "any"):
                     param.type = signature_types.get(param.name, param.type)
@@ -550,7 +645,9 @@ def __get_param_type(param_type):
 def _create_params_from_signature(sig: inspect.Signature) -> list[Param]:
     params = []
     for param_name, param in sig.parameters.items():
-        if param_name in FUNCTION_RESERVED_PARAMS:
+        # Injected by the runner, by name or (a `ToolContext`) by type: never part of
+        # the schema, so never something the model is asked for.
+        if param_name in FUNCTION_RESERVED_PARAMS or is_tool_context_annotation(param.annotation):
             continue
 
         param_type = param.annotation if param.annotation != inspect.Parameter.empty else None

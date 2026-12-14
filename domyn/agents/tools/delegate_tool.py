@@ -11,6 +11,7 @@ from pydantic import ConfigDict, Field
 
 from domyn.agents.core import ApprovalType
 from domyn.agents.tools.base import BaseTool, ToolResult
+from domyn.agents.tools.context import bind_tool_context
 
 
 def accepts_keyword(function: Callable[..., Any], name: str) -> bool:
@@ -167,7 +168,9 @@ class DelegateTool(BaseTool):
             # filter kwargs to only those accepted by the wrapped callable
             sig = inspect.signature(self.wrapped)
             accepted = set(sig.parameters.keys())
-            filtered = {k: v for k, v in kwargs.items() if k in accepted}
+            filtered = bind_tool_context(
+                self.wrapped, kwargs, {k: v for k, v in kwargs.items() if k in accepted}
+            )
 
             if inspect.iscoroutinefunction(self.wrapped):
                 result = await self.wrapped(**filtered)

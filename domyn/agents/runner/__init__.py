@@ -3,7 +3,7 @@ import contextlib
 import copy
 import inspect
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from importlib import import_module
@@ -104,7 +104,18 @@ from domyn.agents.skills.runtime import (
     raise_if_required_unavailable,
 )
 from domyn.agents.skills.turn import skill_query_for
-from domyn.agents.tools.base import ToolResult, UpdateToolResult
+from domyn.agents.tools.base import (
+    ToolResult,
+    UpdateToolResult,
+    model_arguments,
+    reserved_names_sent,
+)
+from domyn.agents.tools.context import (
+    TOOL_CONTEXT_ARG,
+    ToolContext,
+    apply_returned_state,
+    tool_state_view,
+)
 from domyn.agents.tools.delegate_tool import DelegateTool
 from domyn.agents.tools.function_tool import FunctionTool
 from domyn.agents.tools.mcp.mcp_tool import MCPCredentialsCheckResult, MCPTool
@@ -4434,7 +4445,8 @@ class Runner:
                 hook,
                 f"Approval hook {hook.name} did not return a result.",
                 tool=tool,
-                tool_args=parameters,
+                # What will run: the model's arguments its schema declares, as approved.
+                tool_args=dict(request.parameters),
             ):
                 if result.success and result.approval is not None:
                     hook_verdicts.append(result.approval)
@@ -4615,7 +4627,7 @@ class Runner:
                             type=type(v).__name__,
                             is_required=k in tool.required_param_names(),
                         )
-                        for k, v in visible_parameters(event.action.parameters).items()
+                        for k, v in visible_parameters(request.parameters).items()
                     ],
                 ),
             ),
@@ -4757,6 +4769,40 @@ class Runner:
             return float(own)
         return 0.0 if isinstance(tool, DelegateTool) else self._tool_timeout_s
 
+    @staticmethod
+    def _tool_context(
+        tool_args: dict[str, Any],
+        state: RunnerState,
+        context: InteractionContext,
+        event: BaseEvent,
+    ) -> ToolContext:
+        """The call's runtime values as one ``ToolContext``, from the arguments the
+        runner built and the pre-hooks returned: never from the model's."""
+        run_config = tool_args.get("run_config")
+        call_metadata = tool_args.get("call_metadata")
+        return ToolContext(
+            conversation_id=str(tool_args.get("conversation_id") or ""),
+            user_id=state.user_id,
+            agent_name=state.current_agent.name,
+            agent_call_id=str(tool_args.get("agent_call_id") or ""),
+            call_id=getattr(event.action, "call_id", None),
+            run_config=dict(run_config) if isinstance(run_config, Mapping) else {},
+            state=tool_state_view(tool_args.get("state")),
+            call_metadata=dict(call_metadata) if isinstance(call_metadata, Mapping) else {},
+        )
+
+    @staticmethod
+    def _apply_returned_state(
+        context: InteractionContext, returned: dict[str, Any] | None, source: str
+    ) -> None:
+        """Make the conversation's state the one a tool or a tool hook returned, except
+        for the runner's keys (``RUNNER_STATE_KEYS``), which it can neither set nor remove."""
+        refused = apply_returned_state(context.state, returned)
+        if refused:
+            get_logger().warning(
+                f"{source} returned the runner's state key(s) {', '.join(refused)}: ignored"
+            )
+
     async def _execute_tool(
         self,
         tool: FunctionTool | DelegateTool,
@@ -4765,9 +4811,28 @@ class Runner:
         event: BaseEvent,
     ) -> AsyncGenerator[BaseEvent, None]:
         manager = getattr(getattr(state.current_agent, "planner", None), "context_manager", None)
+        # The model's arguments first, and only those its schema declares: a name the
+        # runner supplies (`state`, `run_config`, `conversation_id`…) is dropped, and the
+        # runner's values follow, so that one missed here still cannot win. A model
+        # sending one was told to by something it read: worth a warning.
+        call_name = getattr(event.action, "name", "tool")
+        model_args, dropped = model_arguments(tool, getattr(event.action, "parameters", None))
+        reserved = reserved_names_sent(dropped)
+        if reserved:
+            get_logger().warning(
+                f"tool '{call_name}': the model sent the runtime argument(s) "
+                f"{', '.join(reserved)}, ignored (a prompt injection asks for this)"
+            )
+        if dropped:
+            get_logger().debug(
+                f"tool '{call_name}': arguments not in its schema dropped: {', '.join(dropped)}"
+            )
         tool_args = {
+            **model_args,
             "run_config": context.run_config,
-            "state": context.state,
+            # Without the runner's own keys (standing approvals, compaction records…):
+            # a tool neither reads them nor, by returning a state, replaces them.
+            "state": tool_state_view(context.state),
             # Reserved, so it never reaches the model. A tool that needs to keep
             # something per conversation — a working directory, an environment —
             # has no other way to know which one it is in.
@@ -4786,7 +4851,6 @@ class Runner:
             # always forwarded to REST headers / MCP meta — unlike run_config it is
             # never gated by VisibilityScope. Seeded empty; hooks populate it.
             "call_metadata": {},
-            **event.action.parameters,
         }
         # What only the tool gets, merged in after its pre-hooks. Both are live
         # objects: a REST hook puts its `tool_args` in its request body, where they
@@ -4837,7 +4901,13 @@ class Runner:
             ):
                 tool_args = updated_tool_args
                 yield hook_result
-            tool_args = {**tool_args, **tool_only_args}
+            tool_args = {
+                **tool_args,
+                **tool_only_args,
+                # The same values, typed, for a tool that declares a `ToolContext`
+                # parameter: built after the pre-hooks, which may set `call_metadata`.
+                TOOL_CONTEXT_ARG: self._tool_context(tool_args, state, context, event),
+            }
             # Execute the tool
 
             ceiling = self._tool_ceiling(tool)
@@ -4880,11 +4950,12 @@ class Runner:
             if tool_result is None:
                 raise RuntimeError("Streamable tool did not yield a result.")
             if tool_result.state is not None:
-                # Inplace update of context state
-                context.state.clear()
-                context.state.update(tool_result.state)
-            # update tool_result.state with context.state for post hooks --> so the post hooks receive the updated state
-            tool_result.state = context.state
+                # In place, keeping the runner's keys whatever the tool returned.
+                self._apply_returned_state(
+                    context, tool_result.state, f"tool '{event.action.name}'"
+                )
+            # The post hooks see the state as updated, as tools see it.
+            tool_result.state = tool_state_view(context.state)
             # Execute post hooks before yielding the tool end if the execution is successful
             async for hook_execution, tool_result in self.run_tool_post_hooks(  # noqa: B007, B020
                 context=context, tool_result=tool_result, state=state, tool=tool
@@ -5948,8 +6019,9 @@ class Runner:
                     )
                     yield hook_event, tool_args
                     if result.new_tool_args is not None and "state" in result.new_tool_args:
-                        context.state.clear()
-                        context.state.update(result.new_tool_args.get("state", {}))
+                        self._apply_returned_state(
+                            context, result.new_tool_args.get("state", {}), f"hook '{hook.name}'"
+                        )
         # RUN LISTENER HOOKS CONCURRENTLY ON THE NEW KWARGS
         listener_hooks: list[FunctionHook] = [
             hook for hook in tool.pre_hooks if hook.type == HookType.LISTENER
@@ -6041,8 +6113,9 @@ class Runner:
                     )
                     yield hook_event, tool_result
                     if result.new_result is not None and result.new_result.state is not None:
-                        context.state.clear()
-                        context.state.update(result.new_result.state)
+                        self._apply_returned_state(
+                            context, result.new_result.state, f"hook '{hook.name}'"
+                        )
 
         # RUN LISTENER HOOKS CONCURRENTLY ON THE NEW RESULT
         listener_hooks: list[FunctionHook] = [
