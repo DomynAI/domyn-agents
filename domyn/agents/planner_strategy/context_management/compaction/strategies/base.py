@@ -70,6 +70,8 @@ class CompactionStrategy(ABC, BaseModel):
     def from_config(cls, config: "CompactionConfig") -> Self:
         """This strategy, as the configuration's ``compactor`` block describes it. The
         default reads nothing of it, and warns about the keys only ``agentic`` reads."""
+        # The block is one for every strategy, so the warning is here; a strategy that
+        # reads these keys too overrides this without calling it.
         if config.fallback is not None or config.usage_notice_share is not None:
             get_logger().warning(
                 f"`fallback` and `usage_notice_share` apply to the `agentic` strategy only, "

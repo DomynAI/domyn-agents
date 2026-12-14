@@ -477,9 +477,9 @@ class Compactor(BaseModel):
 
         The order is the point at every step:
 
-        1. The calls are numbered, when the strategy offers the model a tool that names
-           them, before the record is replayed: a call keeps its number once pruned or
-           summarized.
+        1. The conversation is kept as rendered, before the record is replayed: a
+           strategy numbering calls (``prepare_request``) counts on it, so a call keeps
+           its number once pruned or summarized.
         2. The record is replayed before anything is measured, or the threshold is
            checked on text that is already gone.
         3. A message over twice the window is left out before compacting: a summary
