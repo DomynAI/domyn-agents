@@ -51,6 +51,7 @@ from domyn.agents.planner_strategy.context_management.compaction.state import (
     SummarySpan,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
+    DEFAULT_FALLBACK_PRUNE_TARGET,
     AgenticCompaction,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.base import (
@@ -1213,6 +1214,23 @@ class TestConfiguration:
 
             assert isinstance(strategy, AgenticCompaction)
             assert isinstance(strategy.fallback, TwoPhaseCompaction)
+
+    @pytest.mark.parametrize(
+        ("strategy", "fallback"), [("my_agentic", "agentic"), ("agentic", "my_agentic")]
+    )
+    def test_an_agentic_subclass_as_fallback_is_two_phase(
+        self, monkeypatch: pytest.MonkeyPatch, strategy: str, fallback: str
+    ) -> None:
+        class MyAgentic(AgenticCompaction):
+            type: ClassVar[str] = "my_agentic"
+
+        monkeypatch.setitem(STRATEGIES, "my_agentic", MyAgentic)
+
+        built = build_compactor(CompactionConfig(strategy=strategy, fallback=fallback)).strategy
+
+        assert isinstance(built, AgenticCompaction)
+        assert type(built.fallback) is TwoPhaseCompaction
+        assert built.fallback.prune_target == DEFAULT_FALLBACK_PRUNE_TARGET
 
     def test_reasoning_applies_to_both_summarizers(self) -> None:
         strategy = build_compactor(

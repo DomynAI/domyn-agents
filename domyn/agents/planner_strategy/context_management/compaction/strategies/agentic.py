@@ -120,9 +120,9 @@ class AgenticCompaction(CompactionStrategy):
     @classmethod
     def _fallback_from(cls, config: "CompactionConfig | None" = None) -> CompactionStrategy:
         """The strategy ``config`` names as the fallback, built from the same block, its
-        own keys aside: ``two_phase`` when it names none, or an unknown one, or this one,
-        with a warning for those two, as for the strategy itself. No ``config``: a block
-        setting nothing, which is the default fallback."""
+        own keys aside: ``two_phase`` when it names none, or an unknown one, or an
+        ``agentic`` one (a subclass included), with a warning for those two, as for the
+        strategy itself. No ``config``: a block setting nothing, the default fallback."""
         # The configuration and the registry name every strategy, this one included.
         from domyn.agents.planner_strategy.context_management.compaction.config import (
             CompactionConfig,
@@ -135,14 +135,16 @@ class AgenticCompaction(CompactionStrategy):
             config = CompactionConfig()
 
         fallback: type[CompactionStrategy] = TwoPhaseCompaction
-        if config.fallback == cls.type:
-            get_logger().warning("the fallback of `agentic` cannot be `agentic`; using `two_phase`")
-        elif config.fallback is not None:
+        if config.fallback is not None:
             try:
                 fallback = strategy_class(config.fallback)
             except ValueError as exc:
                 # The error names the configured strategy and the known ones: no content.
                 get_logger().warning(f"{exc}; using `two_phase` as the fallback instead")
+        # By class, as the validator checks: a subclass registered under another name too.
+        if issubclass(fallback, AgenticCompaction):
+            get_logger().warning("the fallback of `agentic` cannot be `agentic`; using `two_phase`")
+            fallback = TwoPhaseCompaction
         update: dict[str, Any] = {"fallback": None, "usage_notice_share": None}
         # Named or left out, `two_phase` is the same fallback: with the fallback's prune target.
         if fallback is TwoPhaseCompaction and config.prune_target is None:
