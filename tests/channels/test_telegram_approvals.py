@@ -197,7 +197,7 @@ async def test_a_new_message_closes_the_waiting_request() -> None:
     )
 
     assert event.event_type == ExecutionEventType.AGENT_START
-    assert channel._pending == {}
+    assert len(channel._pending) == 0
 
 
 # --- With AgentServer and the runner: asked in the chat, approved with a button ----------
@@ -417,6 +417,19 @@ async def test_progress_says_where_it_stopped() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_end_of_a_turn_without_an_answer_closes_the_status() -> None:
+    channel = TelegramChannel(token="TOKEN", progress=LABELS)
+    chat = str(CHAT)
+    await channel.send_event(chat, _tool("get_client"))
+
+    end = BaseEvent(
+        event_type=ExecutionEventType.AGENT_END, author="A", metadata={"request_id": "r1"}
+    )
+    await channel.send_event(chat, end)
+    assert FakeBot.edited[-1]["text"] == "Done.\n✅ Client record"
+
+
+@pytest.mark.asyncio
 async def test_no_progress_without_labels() -> None:
     channel = TelegramChannel(token="TOKEN")
     await channel.send_event(str(CHAT), _tool("get_client"))
@@ -450,3 +463,27 @@ async def test_the_buttons_come_after_the_long_argument() -> None:
 
     assert [("reply_markup" in m) for m in FakeBot.sent] == [False, True]
     assert FakeBot.sent[0]["text"] == "memo:\nLine 1\nLine 2"
+
+
+def _with_pattern(request: BaseEvent) -> BaseEvent:
+    """The request as the runner sends it for a tool that proposes a pattern."""
+    request.metadata.update(
+        {"approval_scopes": ["once", "conversation"], "approval_pattern": "$ git *"}
+    )
+    return request
+
+
+@pytest.mark.asyncio
+async def test_allow_similar_is_a_third_button_when_a_pattern_is_proposed() -> None:
+    channel = TelegramChannel(token="TOKEN")
+    await channel.send_event_priority(str(CHAT), _with_pattern(_request()))
+
+    row = FakeBot.sent[-1]["reply_markup"].inline_keyboard[0]
+    assert [b.text for b in row] == ["Approve", "Allow similar", "Deny"]
+    token = row[1].callback_data.partition(":")[2]
+
+    _, feedback = await _next(channel, [_press(f"similar:{token}")])
+    assert feedback.action.remember_scope == "conversation"
+    assert feedback.action.remember_pattern == "$ git *"
+    assert FakeBot.edited[-1]["text"].endswith("Approved, and allowed in this chat: $ git *")
+    await channel.close()

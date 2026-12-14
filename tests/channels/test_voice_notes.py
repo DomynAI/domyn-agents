@@ -289,7 +289,11 @@ class TestWhatsApp:
         download = respx.get(media_url).mock(return_value=httpx.Response(200, content=b"OggS"))
         transcriber = FakeTranscriber()
         channel = WhatsAppChannel(
-            token="wa-tok", phone_number_id="p", verify_token="v", transcriber=transcriber
+            token="wa-tok",
+            phone_number_id="p",
+            verify_token="v",
+            app_secret="s",
+            transcriber=transcriber,
         )
 
         parts = await channel._message_to_parts({"type": "audio", "audio": {"id": "media-9"}})
@@ -303,7 +307,7 @@ class TestWhatsApp:
     async def test_text_is_untouched(self):
         from domyn.agents.channels import WhatsAppChannel
 
-        channel = WhatsAppChannel(token="t", phone_number_id="p", verify_token="v")
+        channel = WhatsAppChannel(token="t", phone_number_id="p", verify_token="v", app_secret="s")
         parts = await channel._message_to_parts({"type": "text", "text": {"body": "ciao"}})
         assert parts == [Part(text="ciao")]
 
