@@ -96,6 +96,35 @@ class TestDownloading:
         assert "resume" in str(raised.value)
 
     @respx.mock
+    @pytest.mark.parametrize("status", [401, 403, 404, 410])
+    def test_a_file_that_is_gone_is_not_told_to_be_retried(
+        self, tmp_path: Path, status: int
+    ) -> None:
+        """A model removed or made private answers 4xx for everyone: running the command
+        again cannot help, and saying so would send people round in circles."""
+        respx.get(URL).mock(return_value=httpx.Response(status, text="repository not found"))
+
+        with pytest.raises(TransferError) as raised:
+            download(URL, tmp_path / "asset.bin", size=len(PAYLOAD), sha256=SHA)
+
+        message = str(raised.value)
+        assert f"asset.bin is not available at github.com (HTTP {status})" in message
+        assert "removed, renamed or made private" in message
+        assert "will not help" in message and "update domyn" in message
+        assert "resume" not in message
+        assert "repository not found" not in message
+
+    @respx.mock
+    @pytest.mark.parametrize("status", [429, 500, 502, 503])
+    def test_a_server_that_is_busy_or_broken_is_worth_retrying(
+        self, tmp_path: Path, status: int
+    ) -> None:
+        respx.get(URL).mock(return_value=httpx.Response(status))
+
+        with pytest.raises(TransferError, match=rf"HTTP {status}.*resume"):
+            download(URL, tmp_path / "asset.bin", size=len(PAYLOAD), sha256=SHA)
+
+    @respx.mock
     def test_only_the_hosts_the_engine_downloads_from_are_asked(self, tmp_path: Path) -> None:
         with pytest.raises(TransferError, match="refusing"):
             download("https://evil.example.com/a.bin", tmp_path / "a", size=1, sha256=SHA)

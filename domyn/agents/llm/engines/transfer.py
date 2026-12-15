@@ -46,6 +46,26 @@ def _check_host(url: str) -> None:
         raise TransferError(f"refusing to download from {host}")
 
 
+_GONE = frozenset({401, 403, 404, 410})
+"""Statuses that say the file is not there for anyone, or not for us: asking again changes
+nothing. What a removed, renamed, private or gated file answers."""
+
+
+def _refusal(name: str, url: str, status: int) -> str:
+    """What to tell the person for a server that answered ``status`` instead of the file.
+
+    Only the status, never the body: a server's error text can carry details of its
+    deployment. A file that is gone is not a reason to run the command again."""
+    host = httpx.URL(url).host
+    if status in _GONE:
+        return (
+            f"{name} is not available at {host} (HTTP {status}): it may have been removed, "
+            "renamed or made private. Running the command again will not help: update domyn, "
+            "whose release pins the file it downloads."
+        )
+    return f"{host} did not give {name} (HTTP {status}); run the command again to resume it"
+
+
 def download(
     url: str,
     destination: Path,
@@ -98,6 +118,9 @@ def download(
                         done += len(chunk)
                         if on_progress is not None:
                             on_progress(done, size)
+        except httpx.HTTPStatusError as exc:
+            get_logger().debug(f"engine: download detail: {exc}")
+            raise TransferError(_refusal(destination.name, url, exc.response.status_code)) from exc
         except httpx.HTTPError as exc:
             get_logger().debug(f"engine: download detail: {exc}")
             raise TransferError(
