@@ -6,7 +6,6 @@ It used to send the same request again at once on every iteration, up to
 on ``Reached maximum iterations`` rather than on an error a channel reports.
 """
 
-import json
 import logging
 from collections.abc import Callable
 
