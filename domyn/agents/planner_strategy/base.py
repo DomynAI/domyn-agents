@@ -8,7 +8,7 @@ referenced via forward annotations and imported under TYPE_CHECKING.
 
 from abc import abstractmethod
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import BaseModel
 
@@ -30,6 +30,9 @@ class BasePlannerStrategy(BaseModel):
     max_iterations: int = 25
     verbose: bool = False
     forward_verbatim_enabled: bool = True
+    transient_retry_delays: ClassVar[tuple[float, ...]] = (2.0, 8.0, 30.0)
+    """Seconds waited before each new try of a model call that failed transiently
+    (`is_transient`): one try per entry."""
     parallel_handoffs: bool = True
     """Whether the sub-agents asked for in one response run at the same time.
 

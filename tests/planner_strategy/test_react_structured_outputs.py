@@ -90,7 +90,8 @@ async def _turn(runner: Runner, agent: Agent, conversation_id: str = "c") -> lis
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_a_server_error_keeps_the_grammar() -> None:
+async def test_a_server_error_keeps_the_grammar(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ReactPlannerStrategy, "transient_retry_delays", (0.0, 0.0, 0.0))
     grammar: list[bool] = []
     respx.post(_URL).mock(side_effect=_server([httpx.Response(500, text="hiccup")], grammar))
     agent, runner = _agent(), Runner()

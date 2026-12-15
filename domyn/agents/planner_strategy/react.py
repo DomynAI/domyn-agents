@@ -5,6 +5,7 @@ imports (Agent -> planner_strategy -> react -> Agent). The ``Agent`` symbol is
 only needed for type checking, so it's imported under ``TYPE_CHECKING``.
 """
 
+import asyncio
 import traceback
 import uuid
 from collections.abc import AsyncGenerator
@@ -30,7 +31,7 @@ from domyn.agents.core import (
 )
 from domyn.agents.core.utils import extract_parts
 from domyn.agents.llm import BaseLLMProvider, LLMMessage, StructuredOutput
-from domyn.agents.llm.base import filter_run_config, is_context_overflow
+from domyn.agents.llm.base import filter_run_config, is_context_overflow, is_transient
 from domyn.agents.llm.context_window import deployment_key
 from domyn.agents.logger import get_logger, url_origin
 from domyn.agents.planner_strategy import ContextManagementType
@@ -90,6 +91,22 @@ def create_event(event_type: ExecutionEventType, content: list[Part], author: st
         author=author,
         content=content,
         is_partial=False,
+    )
+
+
+def _provider_error(author: str | None, error: HTTPError) -> BaseEvent:
+    """The `LLM_PROVIDER_ERROR` a failed model call is reported as."""
+    if isinstance(error, HTTPStatusError):
+        code, message = str(error.response.status_code), str(error)
+    elif isinstance(error, TimeoutException):
+        code, message = None, "Request timed out"
+    else:
+        code, message = None, str(error)
+    return BaseEvent(
+        event_type=ExecutionEventType.LLM_PROVIDER_ERROR,
+        author=author,
+        error_code=code,
+        error_message=message,
     )
 
 
@@ -349,55 +366,54 @@ class ReactPlannerStrategy(BasePlannerStrategy):
         # TODO: add_generation_prompt is vLLM-only (and its default there) but reaches every
         # provider's payload; drop it or move it into VLLMProvider.
         # Collect LLM chunks, yielding each one as a partial event
-        try:
-            async for chunk in self.invoke_llm(
-                agent.llm_provider,
-                messages,
-                structured_outputs=structured_outputs,
-                stream=agent.stream,
-                agent_name=agent.name,
-                add_generation_prompt=True,
-                run_config=context.run_config,
-            ):
-                if agent.stream:
-                    if isinstance(chunk, str):
-                        if not self.use_stop:
-                            yield BaseEvent(
-                                event_type=ExecutionEventType.RESPONSE_TOKEN,
-                                content=[Part(text=chunk)],
-                                author=agent.name,
-                                is_partial=True,
-                            )
-                    elif isinstance(chunk, dict):
-                        streamed_response = chunk.get("streamed_response", None)
-                        response = chunk.get("full_response", None)
-                else:
-                    streamed_response = None
-                    response = chunk
-        except HTTPStatusError as exc:
-            yield BaseEvent(
-                event_type=ExecutionEventType.LLM_PROVIDER_ERROR,
-                author=agent.llm_provider.name,
-                error_code=str(exc.response.status_code),
-                error_message=str(exc),
-            )
-            return
-        except TimeoutException:
-            yield BaseEvent(
-                event_type=ExecutionEventType.LLM_PROVIDER_ERROR,
-                author=agent.llm_provider.name,
-                error_code=None,
-                error_message="Request timed out",
-            )
-            return
-        except HTTPError as exc:
-            yield BaseEvent(
-                event_type=ExecutionEventType.LLM_PROVIDER_ERROR,
-                author=agent.llm_provider.name,
-                error_code=None,
-                error_message=str(exc),
-            )
-            return
+        transient_retries = 0
+        while True:
+            try:
+                async for chunk in self.invoke_llm(
+                    agent.llm_provider,
+                    messages,
+                    structured_outputs=structured_outputs,
+                    stream=agent.stream,
+                    agent_name=agent.name,
+                    add_generation_prompt=True,
+                    run_config=context.run_config,
+                ):
+                    if agent.stream:
+                        if isinstance(chunk, str):
+                            if not self.use_stop:
+                                yield BaseEvent(
+                                    event_type=ExecutionEventType.RESPONSE_TOKEN,
+                                    content=[Part(text=chunk)],
+                                    author=agent.name,
+                                    is_partial=True,
+                                )
+                        elif isinstance(chunk, dict):
+                            streamed_response = chunk.get("streamed_response", None)
+                            response = chunk.get("full_response", None)
+                    else:
+                        streamed_response = None
+                        response = chunk
+                break
+            except HTTPError as error:
+                # A stream broken off, a timeout, a 429 or a 5xx may go through if sent
+                # again after a wait; anything else, or one failing every time, ends the turn.
+                delays = self.transient_retry_delays
+                if not is_transient(error) or transient_retries >= len(delays):
+                    failure = _provider_error(agent.llm_provider.name, error)
+                    yield failure
+                    yield create_error_event(
+                        f"LLM error: {failure.error_message}",
+                        agent.name,
+                        error_code=failure.error_code,
+                    )
+                    return
+                delay = delays[transient_retries]
+                transient_retries += 1
+                get_logger().warning(
+                    f"LLM call failed ({type(error).__name__}), retrying in {delay:g}s "
+                    f"({transient_retries}/{len(delays)})"
+                )
+                await asyncio.sleep(delay)
 
         if not response:
             yield BaseEvent(

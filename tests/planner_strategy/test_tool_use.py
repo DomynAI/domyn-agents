@@ -2406,7 +2406,9 @@ class TestToolUseWithThoughtPlannerStrategy:
 
         from domyn.agents.planner_strategy import tool_use
 
-        monkeypatch.setattr(tool_use, "TRANSIENT_RETRY_DELAYS", (0.0,))
+        monkeypatch.setattr(
+            tool_use.ToolUsePlannerStrategy, "transient_retry_delays", (0.0, 0.0, 0.0)
+        )
         strategy = self._make_strategy()
         agent = self._make_agent()
         agent.stream = True
@@ -2441,7 +2443,9 @@ class TestToolUseWithThoughtPlannerStrategy:
 
         from domyn.agents.planner_strategy import tool_use
 
-        monkeypatch.setattr(tool_use, "TRANSIENT_RETRY_DELAYS", (0.0,))
+        monkeypatch.setattr(
+            tool_use.ToolUsePlannerStrategy, "transient_retry_delays", (0.0, 0.0, 0.0)
+        )
         strategy = self._make_strategy()
         agent = self._make_agent()
         agent.stream = False
@@ -2457,7 +2461,7 @@ class TestToolUseWithThoughtPlannerStrategy:
 
         events = [event async for event in strategy.execute(agent, context)]
 
-        assert agent.llm_provider.generate.await_count == 1 + tool_use.MAX_TRANSIENT_RETRIES
+        assert agent.llm_provider.generate.await_count == 1 + len(strategy.transient_retry_delays)
         assert any(e.event_type == ExecutionEventType.ERROR_OCCURRED for e in events)
 
     @pytest.mark.asyncio
@@ -2466,7 +2470,9 @@ class TestToolUseWithThoughtPlannerStrategy:
 
         from domyn.agents.planner_strategy import tool_use
 
-        monkeypatch.setattr(tool_use, "TRANSIENT_RETRY_DELAYS", (0.0,))
+        monkeypatch.setattr(
+            tool_use.ToolUsePlannerStrategy, "transient_retry_delays", (0.0, 0.0, 0.0)
+        )
         strategy = self._make_strategy()
         agent = self._make_agent()
         agent.stream = False

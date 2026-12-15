@@ -104,10 +104,6 @@ MAX_FV_SOFT_MISS_RETRIES = 2
 # Number of times to re-invoke the LLM verbatim (same messages) when a tool
 # call's arguments fail to parse as JSON, before giving up.
 MAX_TOOL_CALL_ARGS_RETRIES = 3
-MAX_TRANSIENT_RETRIES = 3
-"""Times a model call is made again after a transient failure (`is_transient`)."""
-TRANSIENT_RETRY_DELAYS: tuple[float, ...] = (2.0, 8.0, 30.0)
-"""Seconds waited before each of those calls."""
 
 
 def _parse_tool_call_args(
@@ -962,15 +958,14 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                             # already have shown part of it) and the call is made
                             # again, a few times, waiting longer each time. Anything
                             # else goes to the handler below, as before.
-                            if not is_transient(e) or transient_retries >= MAX_TRANSIENT_RETRIES:
+                            delays = self.transient_retry_delays
+                            if not is_transient(e) or transient_retries >= len(delays):
                                 raise
-                            delay = TRANSIENT_RETRY_DELAYS[
-                                min(transient_retries, len(TRANSIENT_RETRY_DELAYS) - 1)
-                            ]
+                            delay = delays[transient_retries]
                             transient_retries += 1
                             logger.warning(
                                 f"LLM call failed ({type(e).__name__}), retrying in {delay:g}s "
-                                f"({transient_retries}/{MAX_TRANSIENT_RETRIES})"
+                                f"({transient_retries}/{len(delays)})"
                             )
                             await asyncio.sleep(delay)
                             continue

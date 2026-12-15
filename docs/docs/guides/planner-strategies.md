@@ -126,6 +126,8 @@ planner_strategies:
 
 When the provider supports it (vLLM, OpenAI), `react` sends a grammar or a JSON schema that holds the model to its text format. If the provider rejects the request with a 400 that does not say the prompt is too long, `react` sends it again without the grammar, and if that goes through, stops sending that agent's grammar to that model, with a warning in the log. Other agents keep theirs, on the same model too: a grammar holds the agent's tools, so a server can refuse one and take another.
 
+When a model call fails, `react` sends it again only after a failure that may pass (a timeout, a 429, a 5xx), up to three times, as the other strategies do (see [LLM providers](llm-providers.md#provider-specific-options)). Any other failure, or one that lasts, ends the turn with an error.
+
 In YAML, a context manager for `react` is declared under `context_managers` like the ones above, and needs more keys than its Python default suggests:
 
 - `prompting`, the text format: `{type: structural_tags}` or `{type: json_schema}`. Required.
