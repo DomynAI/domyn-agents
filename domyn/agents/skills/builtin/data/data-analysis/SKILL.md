@@ -74,7 +74,7 @@ Do this before anything else. The scripts need these Python packages:
 - **First pick the Python that runs the scripts**, and use it for every script in the run. Run `which python` (or `python3`) to see which one that is. If the packages are missing there but installed in a project environment (a `.venv/bin/python` in the working directory, or the one `uv run` uses), run the scripts with that interpreter instead of installing them again. `files/run.sh` records the interpreter as `PY` and reruns with it. `PY=/path/to/python sh files/run.sh` reruns with another one.
 - Check them with that interpreter: `python -c "import pandas, numpy, seaborn"`, adding `pyarrow` or `openpyxl` when the data is in that format.
 - **`seaborn` is installed without asking** when it's missing, because every analysis includes charts. Install it into the environment that runs the scripts (`python -m pip install seaborn`, or `uv pip install seaborn` in a `uv` project). Then tell the user in one line that you installed it.
-- **Charts are PNGs**, drawn with `seaborn` (no browser needed). If the user asks for an interactive chart, draw it afterwards with the `interactive-charts` skill (Plotly, one self-contained HTML page per chart, about 4.8 MB each) from the files this run wrote, and save it in `files/`; the scripts never write pages.
+- **Charts are PNGs**, drawn with `seaborn` (no browser needed). If the user asks for an interactive chart, draw it afterwards from the files this run wrote, and save it in `files/`; the scripts never write pages.
 - **Ask before installing anything else** that's missing, and name the packages. Install into the user's environment only if they agree (`pip install pandas numpy`). With `uv`, `uv run --with pandas --with numpy --with seaborn python <script> ...` leaves their environment untouched. It still downloads, though, so ask first.
 - If the user declines, or an install fails (no network, no permission):
   - without `pandas` or `numpy`, the scripts can't run. Fall back to the standard library (`csv`, `json`, `statistics`, `collections.Counter`), and say so in the report.
@@ -113,7 +113,7 @@ These are **also** time series, once aggregated per period:
 It is **not** a time series when the date is just an attribute of each row: a customer's signup date, a product's launch date, a patient's birth date. There is one row per thing, never the same thing measured again. Treat those dates as ordinary columns (parsed in Step 3).
 
 When it **is** a time series:
-1. Clean the data as usual (Step 3), then prepare the series **once** from the prepared table with `prepare_series.py` (see **Time Series**). The time-series-forecasting skill reads the same `series.csv`, so a forecast later keeps the same frequency, aggregation and gap filling. Prepare without `--features`: which columns a forecast may use (and whether each is known in advance) is that skill's decision, and it adds them to these series with `--from-series`.
+1. Clean the data as usual (Step 3), then prepare the series **once** from the prepared table with `prepare_series.py` (see **Time Series**). Prepare without `--features`: a forecast made later reuses these series, with the same frequency, aggregation and gap filling, and adds its features to them with `--from-series`.
 2. Run `timeseries_analysis.py` as part of Step 4, alongside the usual analysis of the other columns.
 
 If it's unclear (a date column, but it's not obvious whether rows repeat per entity), check it with code: count rows per entity and per date. Ask only if the data can't answer.
@@ -122,7 +122,7 @@ If it's unclear (a date column, but it's not obvious whether rows repeat per ent
 
 ## Step 3 — Clean: the Prepared Table
 
-Cleaning is decided once, written down in `cleaning.json`, and applied by `prepare_table.py`, which writes the **prepared table** that every later step uses. The same table is what the tabular-classification-regression and time-series-forecasting skills read, so an analysis followed by a model or a forecast works on the same data.
+Cleaning is decided once, written down in `cleaning.json`, and applied by `prepare_table.py`, which writes the **prepared table** that every later step uses, so a model or a forecast made later works on the same data.
 
 1. **Start from the draft.** `profile_data.py` wrote `cleaning_suggested.json`:
    - what its checks found goes under the spec's keys (`numbers`, `dates`, `missing`, `categories`, `trim`, `types`);
@@ -210,7 +210,7 @@ Report only what is notable. Each notable result becomes a finding (Step 5). Unr
   - don't chart noise
   - `default_analysis.py` draws its default set, and `default_analysis.md` says what each shows
 - **Custom charts** go in `analysis.py`:
-  - use `seaborn`, and `import seaborn_style` after `import common`: importing it sets the house theme (colours from `../../resources/palette.json`, the same palette the slides use; DM Sans and the slides' type sizes; axes), so every figure matches the default charts. Make each figure with `fig, ax = seaborn_style.figure()` and title it with `seaborn_style.title(fig, "...")`; never `plt.show()`; save with `seaborn_style.save(fig, out, "<name>")`, which writes `<name>.png` for the report and returns its name. The `charts` skill has the rest of the style (legends, seaborn defaults to override)
+  - use `seaborn`, and `import seaborn_style` after `import common`: importing it sets the house theme (colours from `../../resources/palette.json`, the same palette the slides use; DM Sans and the slides' type sizes; axes), so every figure matches the default charts. Make each figure with `fig, ax = seaborn_style.figure()` and title it with `seaborn_style.title(fig, "...")`; never `plt.show()`; save with `seaborn_style.save(fig, out, "<name>")`, which writes `<name>.png` for the report and returns its name
   - colours by role, from `seaborn_style.PALETTE` (the loaded `palette.json`) by key, never as hex: `PALETTE["charts"]["categorical"]` in order for series, `seaborn_style.colormap("sequential")` for magnitude, `colormap("diverging")` (`PALETTE["charts"]["negative"]` / `["positive"]`) around a meaningful zero, `PALETTE["text"]["light_background"]["muted"]` for reference lines
   - give each chart a title, axis labels with units, and a legend when there are several series
   - keep styling consistent across the report
@@ -231,7 +231,7 @@ Report only what is notable. Each notable result becomes a finding (Step 5). Unr
 There are two places. Paths in this file are relative to this SKILL.md, whose location is the `[file: …]` line above this text: resolve them from its directory, never from the working directory.
 
 - **This skill's scripts**, in `scripts/`: `profile_data.py`, `default_analysis.py`, `timeseries_analysis.py`, and `common.py`, which they share.
-- **The scripts shared by all the data skills**, one level above this skill's folder, in `..` (`builtin/data/`):
+- **The shared scripts**, one level above this skill's folder, in `..` (`builtin/data/`):
   - `prepare_table.py`, the cleaning of Step 3;
   - `prepare_series.py` and `series_format.py`, for time series;
   - `data_utils.py`, the helpers every script uses.
@@ -278,9 +278,9 @@ Outputs: `profile.md` / `.json` and `cleaning_suggested.json`; `table.csv` / `ta
 
 ## Time Series
 
-For data that Step 2 decided is a time series. `timeseries_analysis.py` is in `scripts/`; `prepare_series.py` is one of the shared scripts in `..`, and the time-series-forecasting skill uses the same one.
+For data that Step 2 decided is a time series. `timeseries_analysis.py` is in `scripts/`; `prepare_series.py` is one of the shared scripts in `..`.
 
-**1. Prepare once**: `prepare_series.py --table $OUT/files/table.csv …` reshapes the prepared table into `series.csv` and `series.json` in the run's `files/`. This is the one format both skills' time-series scripts accept. It is **long**: one row per series per period (`id,period,y`), on a regular calendar, with no gaps and no repeated periods.
+**1. Prepare once**: `prepare_series.py --table $OUT/files/table.csv …` reshapes the prepared table into `series.csv` and `series.json` in the run's `files/`. This is the one format every time-series script accepts. It is **long**: one row per series per period (`id,period,y`), on a regular calendar, with no gaps and no repeated periods.
 
 | The source has… | Pass |
 |---|---|
@@ -327,7 +327,7 @@ python $S/timeseries_analysis.py --series $OUT/files/series.csv --out $OUT
 
 Correlating two trending series finds a relationship even when there is none (both just grow). Compare their changes (period-on-period differences) instead, and say so.
 
-If the user also wants a forecast, hand over to the **time-series-forecasting** skill with the same `series.csv`, and for a classification or regression model to the **tabular-classification-regression** skill with the same `table.csv`. Don't prepare either again from scratch. If `prepare_series.py` printed a `NOTE` listing numeric columns not carried as features (recorded as `unused_columns` in `series.json`), mention them in the handover: the forecasting skill decides whether to add them.
+If the user also wants a forecast, it starts from the same `series.csv`, and a classification or regression model from the same `table.csv`. Don't prepare either again from scratch. If `prepare_series.py` printed a `NOTE` listing numeric columns not carried as features (recorded as `unused_columns` in `series.json`), mention them: a forecast may add them.
 
 ---
 

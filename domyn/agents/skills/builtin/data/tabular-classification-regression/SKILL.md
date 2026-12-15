@@ -24,7 +24,7 @@ Answers: **can this outcome be predicted from the available data, how well, and 
 
 A date column alone does not make data a time series. Independent cases that each carry a date (customers with a sign-up date, orders with an order date, loans with an issue date), predicted from their own attributes, belong here, and the time split in Step 2 handles the date.
 
-**Use the ready-made scripts** (see **Scripts**) for the split, the baseline, CatBoost and the comparison. Write code only for what they don't cover. If the data hasn't been explored yet, profile it and check its quality first (**data-analysis** skill, Steps 1–3).
+**Use the ready-made scripts** (see **Scripts**) for the split, the baseline, CatBoost and the comparison. Write code only for what they don't cover. If the data hasn't been explored yet, profile it and check its quality first.
 
 ---
 
@@ -54,7 +54,7 @@ A date column alone does not make data a time series. Independent cases that eac
   Pass the run folder as `--out` (not `files/`); every script writes into its `files/` by itself.
 - `files/run.sh` holds the exact commands, with absolute paths, so `sh <run folder>/files/run.sh` rebuilds everything without the skill.
 - Code you write yourself (a custom model, an extra chart) goes in `files/` too, and its command goes at the end of `files/run.sh` as `"$PY" <script>.py ...`, so it runs with the same interpreter as the scripts.
-- An extra chart is drawn with `seaborn`: `import seaborn_style` (copied into `files/` by every script, with the `palette.json`, `typography.json` and `fonts/` it reads; all live in `../../resources/`) sets the house theme when imported. Make the figure with `fig, ax = seaborn_style.figure()`, title it with `seaborn_style.title(fig, ...)`, and save with `seaborn_style.save(fig, Path(__file__).resolve().parent, "<name>")`, which writes `<name>.png`. Colours by role from `seaborn_style.PALETTE` by key (`["charts"]["categorical"]` for series, `["text"]["light_background"]["muted"]` for reference lines) and `seaborn_style.colormap("sequential" | "diverging")` for scales, never as hex; pass `saturation=1` to seaborn's bar and box plots. The `charts` skill has the rest of the style.
+- An extra chart is drawn with `seaborn`: `import seaborn_style` (copied into `files/` by every script, with the `palette.json`, `typography.json` and `fonts/` it reads; all live in `../../resources/`) sets the house theme when imported. Make the figure with `fig, ax = seaborn_style.figure()`, title it with `seaborn_style.title(fig, ...)`, and save with `seaborn_style.save(fig, Path(__file__).resolve().parent, "<name>")`, which writes `<name>.png`. Colours by role from `seaborn_style.PALETTE` by key (`["charts"]["categorical"]` for series, `["text"]["light_background"]["muted"]` for reference lines) and `seaborn_style.colormap("sequential" | "diverging")` for scales, never as hex; pass `saturation=1` to seaborn's bar and box plots.
 - CatBoost writes `catboost_info/` into the current directory by default. The scripts turn this off. In any CatBoost code you write, pass `allow_writing_files=False`.
 - Never modify the source data, and never write next to it.
 - When done, give the user the folder path and the path of `report.md`.
@@ -79,7 +79,7 @@ Do this before anything else. The scripts need these Python packages:
 - Check them with that interpreter: `python -c "import pandas, numpy, sklearn, catboost, seaborn, joblib"`, adding `pyarrow` or `openpyxl` when the data is in that format.
 - **`catboost` is installed without asking** when it's missing, because it's the main model of every run. Install it into the environment that runs the scripts (`python -m pip install catboost`, or `uv pip install catboost` in a `uv` project). Then tell the user in one line that you installed it.
 - **Ask before installing anything else** that's missing, and name the packages. Install into the user's environment only if they agree (`pip install pandas numpy scikit-learn seaborn`). With `uv`, `uv run --with pandas --with numpy --with scikit-learn --with catboost --with seaborn python <script> ...` leaves their environment untouched. It still downloads, though, so ask first.
-- **Charts are PNGs**, drawn with `seaborn` (no browser needed). If the user asks for an interactive chart, draw it afterwards with the `interactive-charts` skill (Plotly, one self-contained HTML page per chart, about 4.8 MB each) from the files this run wrote, and save it in `files/`; the scripts never write pages.
+- **Charts are PNGs**, drawn with `seaborn` (no browser needed). If the user asks for an interactive chart, draw it afterwards from the files this run wrote, and save it in `files/`; the scripts never write pages.
 - If an install fails (no network, no permission), or the user declines one of the others:
   - without `pandas`, `numpy` or `scikit-learn`, the scripts can't run. Say so, and don't train models by hand.
   - without `catboost`, use the fallback in **Choosing the Model**.
@@ -155,8 +155,8 @@ The report names the main model and says in one sentence what kind of model it i
 There are two places. Paths in this file are relative to this SKILL.md, whose location is the `[file: …]` line above this text: resolve them from its directory, never from the working directory.
 
 - **This skill's scripts**, in `scripts/`, sharing `common.py`: `make_split.py`, and a separate set per task (`classification_*`, `regression_*`).
-- **The scripts shared by all the data skills**, one level above this skill's folder, in `..` (`builtin/data/`):
-  - `prepare_table.py`, the cleaning (the data-analysis skill's Step 3);
+- **The shared scripts**, one level above this skill's folder, in `..` (`builtin/data/`):
+  - `prepare_table.py`, the cleaning;
   - `data_utils.py`, the helpers every script uses.
 
   This skill's scripts find them there by themselves. Run everything in place, and don't move or copy scripts out of the skills.
@@ -173,7 +173,7 @@ There are two places. Paths in this file are relative to this SKILL.md, whose lo
 - Step 1: the requirements are installed.
 - Steps 2 and 3: the problem is framed and the exclusions decided.
 
-**Start from the prepared table when there is one.** If a data-analysis run on this data wrote a prepared table (`table.csv`), pass it with `--table`: the model is then trained on the data the analysis described, with the same cleaning. If the raw file needs cleaning (numbers or dates stored as text, placeholders like `-1`, duplicate rows), clean it first with the shared `prepare_table.py`, following the data-analysis skill's Step 3. A clean raw file can go to `--data` directly.
+**Start from the prepared table when there is one.** If an earlier analysis of this data wrote a prepared table (`table.csv`), pass it with `--table`: the model is then trained on the data the analysis described, with the same cleaning. If the raw file needs cleaning (numbers or dates stored as text, placeholders like `-1`, duplicate rows), clean it first with the shared `prepare_table.py`. A clean raw file can go to `--data` directly.
 
 **Run in this order**. `make_split.py` is the only script that takes the data, the features and the split. The others take `--out`, and read everything else from its `split.json` (`regression_*` works the same way):
 
@@ -272,7 +272,7 @@ Read the outputs above and explain them:
 
 Write `report.md` at the top of the run folder, next to `files/`. Lead with the prediction problem and its answer: whether the outcome can be predicted, how well, and what drives it. Which model won comes second.
 
-Every finding follows the **data-analysis** pattern:
+Every finding follows this pattern:
 1. **What we found**
 2. the chart, placed inside the finding (there is no separate charts section)
 3. **How to read this chart**

@@ -1,10 +1,10 @@
 ---
 name: interactive-charts
 description: >-
-  Draw an interactive chart (zoom, hover, toggle series) as a self-contained HTML page
-  with Plotly, in the house style (the shared palette and fonts). Use only when the user
-  explicitly asks for an interactive, zoomable or hoverable chart, or an HTML chart or page.
-  Any other chart, simple or not, is the `charts` skill (a PNG), the default.
+  Draw an interactive chart (zoom, hover, toggle series) with Plotly, in the house style
+  (the shared palette and fonts). Use only when the user explicitly asks for an
+  interactive, zoomable or hoverable chart, or a chart as an HTML file. Any other chart,
+  simple or not, is a static PNG, the default.
 external_files:
   - ../../resources/plotly_style.py
   - ../../resources/palette.json
@@ -17,11 +17,13 @@ style that `plotly_style.py` sets. That module is the single source of the look:
 fonts, axes, legend, margins, hover labels. Import it, and every figure made after that is
 styled; never restyle a chart by hand to match.
 
-This skill is for pages only, and only when the user asked for one: every other chart,
-including any simple chart asked for without saying how, is the `charts` skill. A static chart (for a report, a PDF, a slide) is drawn with
-the `charts` skill (seaborn, PNG): Plotly writes no image here, so neither kaleido nor
-Chrome is ever needed. When the user wants both, draw the PNG with `charts` and the page
-with this skill, from the same data and with the same colours by key.
+This skill draws interactive charts only, and only when the user asked for them: every other
+chart, including any simple chart asked for without saying how, is a static PNG. A chart
+is either a page of its own (`save()`, below) or one chart among others in a page (see
+"Several charts in one page"); either way the result is one HTML file. A static chart (for a
+report, a PDF, a slide) is never drawn here: Plotly writes no image here, so neither kaleido
+nor Chrome is ever needed. When the user wants both, draw the interactive chart from the same
+data and with the same colours by key as the PNG.
 
 Paths in this file are relative to this SKILL.md, whose location is the `[file: …]` line above this text: resolve
 them from its directory, never from the working directory.
@@ -72,6 +74,12 @@ alike. It sets the colour order, fonts, a left-aligned title, horizontal gridlin
 horizontal legend above the plot, thin axis lines, margins, hover labels, and the
 default colour scales.
 
+Give the figure its title as usual (`title=` or `fig.update_layout(title=...)`, a subtitle
+with `title_subtitle_text=`): `save()` and `div()` write it above the chart as HTML, where it
+wraps, and take it out of the figure, so a legend that wraps onto several rows never runs into
+it. Never place a title by hand (`title_y`, an annotation in the top margin) to get it back
+into the chart.
+
 For what a template can't decide, take the colour from `plotly_style.PALETTE` (the loaded
 `palette.json`) **by its key, never as hex** (and never edit it in the copy: a colour
 changes in `../../resources/palette.json`, for every skill at once):
@@ -91,6 +99,28 @@ is self-contained, with plotly.js inline, so it opens on its own and offline; th
 about 4.8 MB, so write one page per chart the user asked for, not one for every chart of
 a report. A page names DM Sans and does not embed it: a viewer without the font sees a
 system sans.
+
+## Several charts in one page
+
+A page with several charts (a report, an infographic) is still one file: each chart is
+`plotly_style.div(fig)`, an HTML fragment placed in the page like any other block, and the page
+carries plotly.js once, `plotly_style.script()` in its `<head>`:
+
+```python
+import plotly.express as px
+import plotly_style  # copied next to the script, as in Setup
+
+by_region = px.bar(df, x="region", y="revenue", title="Revenue by region, 2025")
+by_month = px.line(monthly, x="month", y="revenue", title="Revenue by month, 2025")
+charts = f'<div class="grid">{plotly_style.div(by_region)}{plotly_style.div(by_month)}</div>'
+head = plotly_style.script()  # once, in the page's <head>
+```
+
+`div(fig, height=450)` takes the width of where it is placed; a figure that sets its own
+`height` keeps it, and it is redrawn whenever its box changes size. The title is written
+above the chart and wraps, but a chart half a page wide still reads best with a title of a
+few words (about 40 characters) and the takeaway in the page, above the chart. Never `save()` a chart and point the page at it (an
+`<iframe>`, a link to the chart's page): the page would no longer be one file.
 
 ## Choosing the chart
 
@@ -122,8 +152,13 @@ system sans.
   legend only with two or more series.
 - **Hover text says what a point is**, in words and units (`hovertemplate`), not the raw
   column names.
-- **Never `fig.show()`**, never `fig.write_image` (it needs kaleido and Chrome: a PNG is the
-  `charts` skill's), and never write a page anywhere but through `plotly_style.save`.
+- **Numbers are computed, never typed.** A number in a title, an annotation or the text around
+  the chart comes from a variable the script computed, and the script prints every such
+  figure, with what it is and its unit. What you tell the user about the chart quotes only
+  figures from that output; for one it does not show, add it to the script and run it again.
+- **Never `fig.show()`**, never `fig.write_image` (it needs kaleido and Chrome), and never write a page anywhere but through `plotly_style.save`, or
+  as `plotly_style.div` in a page that carries `plotly_style.script()` once.
+- **One file**: plotly.js inline, never from a CDN or a file beside the page.
 
 ## Checklist
 
@@ -131,5 +166,8 @@ system sans.
       `palette.json` beside it
 - [ ] colours only from `plotly_style.PALETTE` (by key) or `colorscale()`; each series the same colour as in the PNGs
 - [ ] title, axis titles with units, hover text in words, legend only when there are several series
+- [ ] every number in a title, an annotation or your reply computed and printed by the script
 - [ ] no dual axis, no rainbow, bars from zero
-- [ ] saved with `plotly_style.save`; tell the user the page's path and that it opens in any browser
+- [ ] saved with `plotly_style.save`, or placed with `plotly_style.div` in a page that carries
+      plotly.js once, through `plotly_style.script()`; tell the user the
+      file's path and that it opens in any browser, offline too

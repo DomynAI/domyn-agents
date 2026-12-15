@@ -43,7 +43,7 @@ from domyn.agents.tools.builtin.files import (
 
 # Longest edge sent, in pixels. Providers scale a larger image down themselves
 # (or refuse it), so the pixels past this are paid for in upload and read by nobody.
-MAX_IMAGE_EDGE = 2048
+MAX_IMAGE_EDGE = 4096
 
 # Largest image sent as the file is. Base64 adds a third, and the lowest limit
 # among the providers is Anthropic's 5 MB for the encoded image.

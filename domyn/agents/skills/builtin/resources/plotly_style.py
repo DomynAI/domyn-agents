@@ -7,6 +7,12 @@ module is imported, and pages saved as self-contained HTML.
     fig = px.bar(df, x="region", y="revenue", title="Revenue by region")
     plotly_style.save(fig, out, "revenue_by_region")   # revenue_by_region.html
 
+A page holding several charts (a report, an infographic) stays one file too: each chart is
+`div(fig)`, and the page carries plotly.js once, `script()` in its <head>.
+
+Both write the figure's title (and subtitle) as HTML above the chart, not inside it: a Plotly
+title does not wrap, and it sits in the band the legend grows into when it wraps.
+
 The static charts (PNG, for reports, slides and documents) are `seaborn_style.py`'s, beside
 this file, drawn with seaborn: this module writes no image, so it needs no kaleido and no
 Chrome. Both read the same palette, so a page and a PNG of the same data match.
@@ -35,10 +41,12 @@ Needs `plotly` only.
 
 import json
 import re
+from html import escape, unescape
 from pathlib import Path
 
 import plotly.graph_objects as go
 import plotly.io as pio
+from plotly.offline import get_plotlyjs
 
 NAME = "house"
 
@@ -64,6 +72,36 @@ FONT = (
 # row's, so a figure that has both puts it on the right instead:
 #     fig.update_layout(legend=plotly_style.LEGEND_RIGHT)
 LEGEND_RIGHT = {"orientation": "v", "x": 1.02, "xanchor": "left", "y": 1, "yanchor": "top"}
+
+# The title of a chart, written by `div()` and `save()` above it as HTML rather than drawn by
+# Plotly. Drawn in the figure, it sat in the middle of the top margin while the legend, anchored
+# just above the plot, grew upward into that same margin a row at a time: three rows of
+# entries (eight series in a chart half a page wide) ran straight through it, and a long title
+# was cut at the chart's right edge, since a Plotly title never wraps. As HTML it wraps, and the
+# legend has the top margin to itself: Plotly widens a margin for a legend that does not fit
+# in it, but only to keep it inside the figure, never away from a title.
+_TEXT = PALETTE["text"]["light_background"]
+TITLE_STYLE = (
+    f"margin: 0; padding: 16px 16px 0; font-family: {escape(FONT)}; font-size: 17px;"
+    f" font-weight: 400; line-height: 1.3; color: {_TEXT['title']};"
+)
+SUBTITLE_STYLE = (
+    f"margin: 0; padding: 4px 16px 0; font-family: {escape(FONT)}; font-size: 13px;"
+    f" line-height: 1.4; color: {_TEXT['muted']};"
+)
+# What is left of the top margin once the title is out of the figure: room for one row of
+# legend. More rows widen it on their own.
+TOP_MARGIN = 32
+
+# Run after each chart is drawn (Plotly puts the chart's id in place of {plot_id}): redraw it
+# whenever its box changes size. A chart is drawn while the page is still being read, so the
+# first chart of a grid is drawn before its neighbours exist, as wide as the whole row, and its
+# right half (the end of the x axis) was cut off once they arrived. `responsive` redraws on a
+# window resize only, never on a change of the box.
+REDRAW_ON_RESIZE = (
+    "var gd = document.getElementById('{plot_id}');"
+    " new ResizeObserver(function () { Plotly.Plots.resize(gd); }).observe(gd);"
+)
 
 
 def colorscale(kind: str) -> list[list[float | str]]:
@@ -159,12 +197,67 @@ def safe_name(text: str) -> str:
 
 
 def save(fig: go.Figure, out: Path, name: str) -> str:
-    """Write the chart as <out>/<name>.html and return the file name.
+    """Write the chart as <out>/<name>.html, the whole window, and return the file name.
 
     Self-contained, with plotly.js inline (about 4.8 MB): a page served on its own, as a
     frontend preview does, cannot load a script from beside it, and one from a CDN would
-    not work offline.
+    not work offline. The chart is `div(fig)`, its title above it as HTML.
     """
     base = safe_name(name)
-    fig.write_html(Path(out) / f"{base}.html", include_plotlyjs=True, full_html=True)
+    # The tab's title in plain text: Plotly's markup out, a <br> read as a space.
+    title = " ".join(re.sub(r"<[^>]+>", " ", fig.layout.title.text or "").split())
+    page = (
+        '<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n'
+        f"<title>{escape(unescape(title) or base)}</title>\n"
+        "<style>\n"
+        "html, body { height: 100%; margin: 0; }\n"
+        f"body {{ display: flex; flex-direction: column;"
+        f" background: {PALETTE['surfaces']['card_light']}; }}\n"
+        "body > .plotly-chart { flex: 1; min-height: 0; display: flex; flex-direction: column; }\n"
+        "body > .plotly-chart > div:last-child { flex: 1; min-height: 0; }\n"
+        "</style>\n"
+        f"{script()}\n</head>\n<body>\n{div(fig, height='100%')}\n</body>\n</html>\n"
+    )
+    (Path(out) / f"{base}.html").write_text(page, encoding="utf-8")
     return f"{base}.html"
+
+
+def script() -> str:
+    """plotly.js, inline, for a page that holds several charts made with `div()`: put it once,
+    in the page's <head>. Inline for the reason `save()` gives: the page stays one file."""
+    return f'<script type="text/javascript">{get_plotlyjs()}</script>'
+
+
+def div(fig: go.Figure, height: int | str = 450) -> str:
+    """One chart as markup to place inside a page, without plotly.js (the page has it once,
+    from `script()`): the full width of where it is placed, `height` pixels tall (or a CSS
+    length) unless the figure sets its own, redrawn whenever its box changes size (a grid laid
+    out around it, the window resized).
+
+    The figure's title and subtitle are written above the chart as HTML (`TITLE_STYLE`), and
+    taken out of the figure, whose top margin shrinks to `TOP_MARGIN` unless it sets its own:
+    the legend above the plot then never runs into the title. The figure passed in is not
+    changed. The title is Plotly's markup (`<b>`, `<br>`…), put in the page as it is."""
+    title = fig.layout.title.text
+    subtitle = fig.layout.title.subtitle.text
+    fig = go.Figure(fig)
+    fig.update_layout(title_text=None, title_subtitle_text=None)
+    if fig.layout.margin.t is None:
+        fig.update_layout(margin_t=TOP_MARGIN)
+    heading = ""
+    if title:
+        heading += f'<div role="heading" aria-level="3" style="{TITLE_STYLE}">{title}</div>'
+    if subtitle:
+        heading += f'<div style="{SUBTITLE_STYLE}">{subtitle}</div>'
+    chart = fig.to_html(
+        full_html=False,
+        include_plotlyjs=False,
+        default_width="100%",
+        default_height=height if isinstance(height, str) else f"{height}px",
+        config={"responsive": True, "displaylogo": False},
+        post_script=REDRAW_ON_RESIZE,
+    )
+    return (
+        f'<div class="plotly-chart" style="background: {PALETTE["surfaces"]["card_light"]};">'
+        f"{heading}{chart}</div>"
+    )

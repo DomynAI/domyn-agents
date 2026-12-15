@@ -20,7 +20,7 @@ external_files:
 
 Answers: **what will this be over the next periods, how sure can we be, and is a model any better than repeating last season?** A forecast is only as credible as its backtest: every model forecasts periods it was not shown, several times, and is scored on what actually happened.
 
-**Use the ready-made scripts** (see **Scripts**). Write code only for what they don't cover. If the series haven't been explored yet, run the **data-analysis** skill's time-series analysis first: it prepares the series in the format this skill reads, so the calendar decisions (frequency, aggregation, gaps) are made once. It prepares them without features: see Step 2.
+**Use the ready-made scripts** (see **Scripts**). Write code only for what they don't cover. If the series haven't been explored yet, analyse them first, so the calendar decisions (frequency, aggregation, gaps) are made once; series prepared that way have no features: see Step 2.
 
 ---
 
@@ -48,8 +48,8 @@ Answers: **what will this be over the next periods, how sure can we be, and is a
   ```
   Pass the run folder as `--out` (not `files/`); every script writes into its `files/` by itself.
 - `files/run.sh` holds the exact commands, with absolute paths, so `sh <run folder>/files/run.sh` rebuilds everything without the skill.
-- An extra chart is drawn with `seaborn`: `import seaborn_style` (copied into `files/` by every script, with the `palette.json`, `typography.json` and `fonts/` it reads; all live in `../../resources/`) sets the house theme when imported. Make the figure with `fig, ax = seaborn_style.figure()`, title it with `seaborn_style.title(fig, ...)`, and save with `seaborn_style.save(fig, Path(__file__).resolve().parent, "<name>")`, which writes `<name>.png`. Colours by role from `seaborn_style.PALETTE` by key (`["charts"]["categorical"]` for series, `["text"]["light_background"]["muted"]` for reference lines) and `seaborn_style.colormap("sequential" | "diverging")` for scales, never as hex; pass `saturation=1` to seaborn's bar and box plots. The `charts` skill has the rest of the style.
-- The prepared `series.csv` stays where it was prepared: in the analysis run's `files/` when the data-analysis skill prepared it, otherwise in this run's `files/`. Don't copy it, and don't prepare it again.
+- An extra chart is drawn with `seaborn`: `import seaborn_style` (copied into `files/` by every script, with the `palette.json`, `typography.json` and `fonts/` it reads; all live in `../../resources/`) sets the house theme when imported. Make the figure with `fig, ax = seaborn_style.figure()`, title it with `seaborn_style.title(fig, ...)`, and save with `seaborn_style.save(fig, Path(__file__).resolve().parent, "<name>")`, which writes `<name>.png`. Colours by role from `seaborn_style.PALETTE` by key (`["charts"]["categorical"]` for series, `["text"]["light_background"]["muted"]` for reference lines) and `seaborn_style.colormap("sequential" | "diverging")` for scales, never as hex; pass `saturation=1` to seaborn's bar and box plots.
+- The prepared `series.csv` stays where it was prepared: in the analysis run's `files/` when an earlier analysis prepared it, otherwise in this run's `files/`. Don't copy it, and don't prepare it again.
 - Never modify the source data, and never write next to it.
 - When done, give the user the folder path and the path of `report.md`.
 
@@ -69,7 +69,7 @@ Answers: **what will this be over the next periods, how sure can we be, and is a
 - Check them with that interpreter: `python -c "import pandas, numpy, statsforecast, catboost, seaborn"`.
 - **`statsforecast` and `catboost` are installed without asking** when they're missing, because every run compares ARIMA and CatBoost. Install them into the environment that runs the scripts (`python -m pip install statsforecast catboost`, or `uv pip install statsforecast catboost` in a `uv` project). Then tell the user in one line what you installed.
 - **Ask before installing anything else** that's missing, and name the packages. Install only if the user agrees (`pip install pandas numpy seaborn`). With `uv`, `uv run --with ... python <script>` leaves their environment untouched, but still downloads, so ask first.
-- **Charts are PNGs**, drawn with `seaborn` (no browser needed). If the user asks for an interactive chart, draw it afterwards with the `interactive-charts` skill (Plotly, one self-contained HTML page per chart, about 4.8 MB each) from the files this run wrote, and save it in `files/`; the scripts never write pages.
+- **Charts are PNGs**, drawn with `seaborn` (no browser needed). If the user asks for an interactive chart, draw it afterwards from the files this run wrote, and save it in `files/`; the scripts never write pages.
 - If an install fails (no network, no permission), or the user declines one of the others:
   - without `statsforecast`: skip `forecast_baseline.py`'s ARIMA by writing `arima_backtest.csv` / `arima_forecast.csv` with `statsmodels`' `SARIMAX` (see **Adapting**), or compare CatBoost against seasonal naive only, and say so in the report.
   - without `catboost`: run the baselines and compare with `--main arima --baseline seasonal_naive`.
@@ -78,13 +78,13 @@ Answers: **what will this be over the next periods, how sure can we be, and is a
 
 ## Step 2 — Prepare the Series (once)
 
-**First check whether it's already done.** If a data-analysis run on this data wrote `series.csv` and `series.json`, open that `series.json` before reusing it:
+**First check whether it's already done.** If an earlier analysis of this data wrote `series.csv` and `series.json`, open that `series.json` before reusing it:
 - **`features` is empty and `unused_columns` lists columns** (the analysis prepares without features): decide which are worth using (see **Features** below). If any, write the spec and add them with `prepare_series.py --from-series <analysis folder>/files/series.csv --features <run folder>/files/features.json --out <run folder>` (plus `--future` for known ones), then pass this run's `series.csv` to `forecast_split.py`. It reuses the analysis' source and settings and checks the target comes out identical, so the forecast is on the series the analysis described. If none is worth using, say why in the report.
 - **Otherwise** pass that `series.csv` to `forecast_split.py` and skip this step.
 
 `forecast_split.py` warns when the series carry no features but their source had numeric columns: don't leave that warning unanswered. If the analysis wrote a prepared table (`table.csv`) but no series, start from that table: `prepare_series.py --table <that folder>/table.csv`.
 
-The data needs cleaning first (numbers or dates stored as text, placeholders like `-1`, duplicate rows) when the raw file has any of those problems. Clean it with the shared `prepare_table.py`, following the data-analysis skill's Step 3, then prepare the series from its table. A clean raw file can go to `prepare_series.py --data` directly.
+The data needs cleaning first (numbers or dates stored as text, placeholders like `-1`, duplicate rows) when the raw file has any of those problems. Clean it with the shared `prepare_table.py`, then prepare the series from its table. A clean raw file can go to `prepare_series.py --data` directly.
 
 `prepare_series.py` (shared, in `..`) writes the **one format every time-series script reads**, whichever skill runs it:
 
@@ -114,7 +114,7 @@ Decide these, and state each decision in the report:
 - **Frequency** (`--freq D|W|M|Q|Y|h`). It's inferred when the dates are regular. Choose it from the decision the forecast serves: weekly staffing needs `W`, even when the data is per order.
 - **Aggregation** (`--aggregate sum|mean|last`). Use `sum` for amounts and counts, `mean` for rates and prices, and `last` for balances and stock levels.
 - **Gaps** (`--fill-gaps zero|interpolate`). The script lists the gaps first. Use `zero` only when a missing row means nothing happened (no sales that day). Use `interpolate` when a measurement wasn't recorded. If the gaps are many, or the meaning is unclear, ask.
-- **A partial last period.** A current month that is only half over looks like a collapse and drags every forecast down. Exclude it when preparing the table, with a rule and its reason: `"exclude": [{"column": "date", "outside": [null, "2024-11-30"], "reason": "December 2024 is incomplete"}]`. Then say so in the report. The data-analysis time-series analysis flags it.
+- **A partial last period.** A current month that is only half over looks like a collapse and drags every forecast down. Exclude it when preparing the table, with a rule and its reason: `"exclude": [{"column": "date", "outside": [null, "2024-11-30"], "reason": "December 2024 is incomplete"}]`. Then say so in the report.
 
 ### Features
 
@@ -193,9 +193,9 @@ Both models see the same features, at the same periods (Step 2, **Features**), s
 There are two places. Paths in this file are relative to this SKILL.md, whose location is the `[file: …]` line above this text: resolve them from its directory, never from the working directory.
 
 - **This skill's scripts**, in `scripts/`, sharing `common.py`: `forecast_split.py`, `forecast_baseline.py`, `forecast_catboost.py`, `forecast_compare.py`.
-- **The scripts shared by all the data skills**, one level above this skill's folder, in `..` (`builtin/data/`):
-  - `prepare_table.py`, the cleaning (the data-analysis skill's Step 3);
-  - `prepare_series.py` and `series_format.py`, the series format of Step 2 (the data-analysis skill uses the same);
+- **The shared scripts**, one level above this skill's folder, in `..` (`builtin/data/`):
+  - `prepare_table.py`, the cleaning;
+  - `prepare_series.py` and `series_format.py`, the series format of Step 2;
   - `data_utils.py`, the helpers every script uses.
 
   This skill's scripts find them there by themselves. Run everything in place, and don't move or copy scripts out of the skills.
@@ -227,14 +227,14 @@ python $S/forecast_compare.py --out $OUT
 | Where | Option | Use |
 |---|---|---|
 | `prepare_series.py` | `--table` / `--data` | the prepared table, or a clean raw file |
-| | `--sep ';'`, `--decimal ','`, `--encoding latin-1`, `--sheet NAME` | with `--data` only: how the raw file is read. Same symptoms and fixes as in the data-analysis skill's **Reading the file** |
+| | `--sep ';'`, `--decimal ','`, `--encoding latin-1`, `--sheet NAME` | with `--data` only: how the raw file is read |
 | | `--value-cols ...` | wide layouts: only these period / series columns |
 | `forecast_split.py` | `--horizon` (required), `--windows-share` (0.10) or `--windows N`, `--max-fits` (2000), `--season-length` (from `series.json`) | Step 3: size the backtest from the printed point count |
 | `forecast_baseline.py` | `--jobs N` | ARIMA fits run in parallel on all cores by default (`-1`), across series and windows alike. It fits once per series and window, so with thousands of series expect minutes. `--jobs 1` only on a machine that must keep cores free |
 | | `--exact-arima` | search the ARIMA orders by full maximum likelihood instead of the default approximation (conditional sum of squares for the search, maximum likelihood for the chosen model). Several times slower, and rarely changes the forecasts: use it only to check a surprising ARIMA result |
 | `forecast_catboost.py` | `--difference` | trending series (see **The Models**) |
 | | `--lags 1 2 3 7 14` | override the default lags (1, 2, 3, one and two seasons, when the history allows) |
-| | `--loss MAE`, `--depth`, `--learning-rate` | as in the tabular-classification-regression skill |
+| | `--loss MAE`, `--depth`, `--learning-rate` | CatBoost's loss, tree depth and learning rate |
 | `forecast_compare.py` | `--metric MASE\|WAPE_%\|MAE\|RMSE` | the deciding metric (Step 3) |
 | | `--main`, `--main-label`, `--baseline`, `--baseline-label` | compare other models (see **Adapting**) |
 | | `--examples N` | series drawn in the charts (the largest, default 4) |
@@ -285,7 +285,7 @@ The verdict in `comparison.json` is mechanical. Your recommendation also weighs 
 
 Write `report.md` at the top of the run folder, next to `files/`. Lead with the forecast and how far to trust it. Which model produced it comes second.
 
-Every finding follows the **data-analysis** pattern: **What we found**, the chart, **How to read this chart**, **What it means for this dataset**, and **Technical detail**.
+Every finding follows this pattern: **What we found**, the chart, **How to read this chart**, **What it means for this dataset**, and **Technical detail**.
 
 ```markdown
 # Forecasting [target]
