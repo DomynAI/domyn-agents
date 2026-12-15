@@ -1,4 +1,5 @@
-"""react drops its grammar only when the provider refuses it, and only for that model.
+"""react drops its grammar only when the provider refuses it, and only for that agent
+on that model.
 
 A 5xx or a prompt too long is not a refusal of the grammar: retried without it, the
 request fails again, and the grammar used to be lost for the rest of the process.
@@ -128,11 +129,18 @@ async def test_a_refused_grammar_is_no_longer_sent_to_that_model(
     assert "".join(first) == "hello"
     assert grammar == [True, False]
     assert "retrying without it" in caplog.text
-    assert "Grammar off for m" in caplog.text
+    assert "Grammar off for A on m" in caplog.text
 
     grammar.clear()
     await _turn(runner, agent)
     assert grammar == [False]
+
+    # Another model (after `/model`, say) is sent the grammar again.
+    other: list[bool] = []
+    respx.post(_OTHER_URL).mock(side_effect=_server([], other, stream))
+    agent.llm_provider = VLLMProvider(url=_OTHER_URL, model_name="m")
+    await _turn(runner, agent)
+    assert other == [True]
 
 
 @pytest.mark.asyncio
@@ -153,21 +161,20 @@ async def test_a_request_refused_without_grammar_too_keeps_it() -> None:
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_one_model_refusing_leaves_the_others_their_grammar() -> None:
+async def test_one_agent_refused_leaves_the_others_their_grammar() -> None:
+    """A grammar holds the agent's tools: the same server may refuse one agent's and
+    take another's, and the loader gives both agents one planner."""
     config = {
         "version": "1.0",
         "entrypoint": "A",
-        "llm_providers": [
-            {"name": "pa", "type": "vllm", "model_name": "m", "url": _URL},
-            {"name": "pb", "type": "vllm", "model_name": "m", "url": _OTHER_URL},
-        ],
+        "llm_providers": [{"name": "p", "type": "vllm", "model_name": "m", "url": _URL}],
         "planner_strategies": [{"name": "react", "type": "react"}],
         "agents": [
             {
                 "name": "A",
                 "description": "d",
                 "instruction": "i",
-                "llm_provider": "pa",
+                "llm_provider": "p",
                 "planner_strategy": "react",
                 "stream": False,
                 "sub_agents": ["B"],
@@ -176,7 +183,7 @@ async def test_one_model_refusing_leaves_the_others_their_grammar() -> None:
                 "name": "B",
                 "description": "d",
                 "instruction": "i",
-                "llm_provider": "pb",
+                "llm_provider": "p",
                 "planner_strategy": "react",
                 "stream": False,
             },
@@ -185,16 +192,11 @@ async def test_one_model_refusing_leaves_the_others_their_grammar() -> None:
     a = await load_application_from_config_new(config, mcp_init=False)
     b = a.sub_agents[0]
     assert a.planner is b.planner
-    grammar_a: list[bool] = []
-    grammar_b: list[bool] = []
-    respx.post(_URL).mock(
-        side_effect=_server([httpx.Response(400, json=_GRAMMAR_ERROR)], grammar_a)
-    )
-    respx.post(_OTHER_URL).mock(side_effect=_server([], grammar_b))
+    grammar: list[bool] = []
+    respx.post(_URL).mock(side_effect=_server([httpx.Response(400, json=_GRAMMAR_ERROR)], grammar))
     runner = Runner()
 
     await _turn(runner, a, "ca")
+    assert grammar == [True, False]
     await _turn(runner, b, "cb")
-
-    assert grammar_a == [True, False]
-    assert grammar_b == [True]
+    assert grammar == [True, False, True]

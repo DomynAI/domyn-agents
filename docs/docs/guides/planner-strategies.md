@@ -124,7 +124,7 @@ planner_strategies:
 
 `react` does not support `compactor`: a `react` strategy declared with one is rejected when it is loaded.
 
-When the provider supports it (vLLM, OpenAI), `react` sends a grammar or a JSON schema that holds the model to its text format. If the provider rejects the request with a 400 that does not say the prompt is too long, `react` sends it again without the grammar, and if that goes through, stops sending the grammar to that model, with a warning in the log. Other models using the same strategy keep it.
+When the provider supports it (vLLM, OpenAI), `react` sends a grammar or a JSON schema that holds the model to its text format. If the provider rejects the request with a 400 that does not say the prompt is too long, `react` sends it again without the grammar, and if that goes through, stops sending that agent's grammar to that model, with a warning in the log. Other agents keep theirs, on the same model too: a grammar holds the agent's tools, so a server can refuse one and take another.
 
 In YAML, a context manager for `react` is declared under `context_managers` like the ones above, and needs more keys than its Python default suggests:
 

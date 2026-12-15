@@ -122,8 +122,11 @@ class ReactPlannerStrategy(BasePlannerStrategy):
     name: str = "react"
     # One action per step: there is never a batch to run, so off, and refused on.
     parallel_handoffs: bool = False
-    # Models (`deployment_key`) that refused the grammar: it is no longer sent to them.
-    _models_without_grammar: set[tuple[str, str, str]] = PrivateAttr(default_factory=set)
+    # (agent, model) pairs whose grammar the model's server refused: not sent there again.
+    # Per agent, since a grammar holds the agent's tools: one can be refused, another taken.
+    _refused_grammars: set[tuple[str | None, tuple[str, str, str]]] = PrivateAttr(
+        default_factory=set
+    )
 
     @field_validator("parallel_handoffs")
     @classmethod
@@ -352,6 +355,7 @@ class ReactPlannerStrategy(BasePlannerStrategy):
                 messages,
                 structured_outputs=structured_outputs,
                 stream=agent.stream,
+                agent_name=agent.name,
                 add_generation_prompt=True,
                 run_config=context.run_config,
             ):
@@ -609,7 +613,7 @@ class ReactPlannerStrategy(BasePlannerStrategy):
         structured_outputs: StructuredOutput | None = None
         provider = agent.llm_provider
         supported_structured_outputs = provider.supported_structured_outputs
-        refused = deployment_key(provider) in self._models_without_grammar
+        refused = (agent.name, deployment_key(provider)) in self._refused_grammars
         if (not refused) and supported_structured_outputs:
             for structured_output_type in supported_structured_outputs:
                 structured_outputs = self.context_manager.prompting.get_structured_output_rules(
@@ -629,6 +633,7 @@ class ReactPlannerStrategy(BasePlannerStrategy):
         messages: list[LLMMessage],
         structured_outputs: StructuredOutput | None,
         stream: bool = False,
+        agent_name: str | None = None,
         *,
         run_config: dict[str, Any] | None = None,
         **kwargs,
@@ -641,6 +646,7 @@ class ReactPlannerStrategy(BasePlannerStrategy):
 
         ``run_config`` reaches the provider only when the method called names it (its
         ``**kwargs`` may go into the request body), and only what its ``visibility`` grants.
+        ``agent_name`` is the agent whose grammar is turned off if the provider refuses it.
         """
         method = llm_provider.generate_streaming if stream else llm_provider.generate
         kwargs = {**kwargs, **filter_run_config(llm_provider, method, run_config)}
@@ -683,9 +689,9 @@ class ReactPlannerStrategy(BasePlannerStrategy):
                 yield response.content
             # A provider with no model name has no key: the grammar is tried every time.
             if (key := deployment_key(llm_provider)) is not None:
-                self._models_without_grammar.add(key)
+                self._refused_grammars.add((agent_name, key))
                 logger.warning(
-                    f"Grammar off for {llm_provider.model_name} on {origin}: "
+                    f"Grammar off for {agent_name} on {llm_provider.model_name} at {origin}: "
                     "the request went through without it"
                 )
 
