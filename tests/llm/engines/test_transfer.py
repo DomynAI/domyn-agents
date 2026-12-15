@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -147,8 +148,10 @@ class TestUnpacking:
 
         binary = find_binary(tmp_path / "out", "llama-server")
         assert binary == tmp_path / "out" / "llama-b1" / "llama-server"
-        assert binary.stat().st_mode & 0o111
-        assert (tmp_path / "out" / "llama-b1" / "libx.dylib").is_symlink()
+        if sys.platform != "win32":
+            # Windows has no executable bit, and a link needs a privilege there.
+            assert binary.stat().st_mode & 0o111
+            assert (tmp_path / "out" / "llama-b1" / "libx.dylib").is_symlink()
         assert not list(tmp_path.glob(".*partial"))
 
     @pytest.mark.parametrize("name", ["../escape.txt", "a/../../escape.txt"])

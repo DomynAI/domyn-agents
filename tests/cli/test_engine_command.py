@@ -21,6 +21,9 @@ from domyn.agents.llm.engines.manifest import load_model
 
 runner = CliRunner()
 
+# Paths are printed as the platform writes them: `\home\x\...` on Windows.
+FAKE_HOME = Path("/home/x/.domyn")
+
 STATE = srv.ServerState(
     pid=42, port=19003, alias="domyn-edge", build=13304, quant="q8_0", context=262144,
     kv_type="q8_0", variant="metal", model_path="/m", idle_seconds=900, started_at=0.0,
@@ -37,8 +40,8 @@ class FakeEngine:
 
     def __init__(self) -> None:
         self.model = load_model()
-        self.engines_dir = Path("/home/x/.domyn/engines")
-        self.models_dir = Path("/home/x/.domyn/models")
+        self.engines_dir = FAKE_HOME / "engines"
+        self.models_dir = FAKE_HOME / "models"
 
     def _record(self, name: str, **kwargs: Any) -> None:
         type(self).calls.append((name, kwargs))
@@ -105,7 +108,7 @@ class TestInstall:
 
         assert result.exit_code == 0
         assert fake.calls == [("install", {"quant": None})]
-        assert "Domyn Edge (q8_0) is installed in /home/x/.domyn/models" in _out(result)
+        assert f"Domyn Edge (q8_0) is installed in {FAKE_HOME / 'models'}" in _out(result)
 
     def test_a_quant_can_be_named(self, fake: type[FakeEngine]) -> None:
         runner.invoke(engine_app, ["install", "--quant", "bf16"])
@@ -178,7 +181,7 @@ class TestStopAndStatus:
             "domyn engine stop",
             "llama.cpp installed: b13304-macos-arm64-metal",
             "model files: domyn-edge-q8_0",
-            "log: /home/x/.domyn/engines/domyn-edge.log",
+            f"log: {FAKE_HOME / 'engines' / 'domyn-edge.log'}",
         ):
             assert part in text
 
@@ -200,7 +203,7 @@ class TestRemove:
 
         assert result.exit_code == 0
         assert fake.calls == [("remove", {"keep_model": False})]
-        assert "removed /home/x/.domyn/engines/llama.cpp" in _out(result)
+        assert f"removed {FAKE_HOME / 'engines' / 'llama.cpp'}" in _out(result)
 
     def test_the_model_can_be_kept(self, fake: type[FakeEngine]) -> None:
         runner.invoke(engine_app, ["remove", "--yes", "--keep-model"])
