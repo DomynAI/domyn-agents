@@ -656,17 +656,29 @@ class TestServeRelayTargets:
         assert _exit_code(exc_info) == 1
         return mock_console
 
-    def test_missing_sdk_prints_its_message_and_exits_with_1(
+    def test_missing_sdk_says_who_to_ask_and_exits_with_1(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """Worded like domyn setup's: the SDK comes with platform access."""
+        from domyn.agents.integrations.domyn_platform_sdk import PlatformSDKNotInstalledError
+
+        console = self._run_with_failing_channel(monkeypatch, PlatformSDKNotInstalledError())
+
+        printed = console.print.call_args.args[0]
+        assert "Domyn platform SDK not detected" in printed
+        assert "reach out to Domyn" in printed
+        assert 'uv pip install "domyn-platform-sdk>=' in printed
+
+    def test_an_sdk_too_old_prints_its_own_message(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from domyn.agents.integrations.domyn_platform_sdk import PlatformSDKNotInstalledError
 
         console = self._run_with_failing_channel(
-            monkeypatch, PlatformSDKNotInstalledError("install domyn-platform-sdk")
+            monkeypatch, PlatformSDKNotInstalledError("0.36.1")
         )
 
         printed = console.print.call_args.args[0]
-        assert "install domyn-platform-sdk" in printed
+        assert "SDK 0.36.1 is installed, and domyn-platform-sdk>=" in printed
+        assert "reach out" not in printed
 
     def test_other_setup_failure_names_only_the_error_type(
         self, monkeypatch: pytest.MonkeyPatch

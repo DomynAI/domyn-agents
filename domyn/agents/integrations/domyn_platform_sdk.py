@@ -35,11 +35,20 @@ class PlatformSDKNotInstalledError(ImportError):
     """The platform was asked for, but ``domyn-platform-sdk`` is missing or older than needed."""
 
     def __init__(self, installed: str | None = None) -> None:
-        found = f"version {installed} is installed" if installed else "it is not installed"
-        super().__init__(
-            f"Using the Domyn platform needs {SDK_REQUIREMENT}, and {found}. "
-            f'It is distributed with the Domyn platform; install it with: uv pip install "{SDK_REQUIREMENT}"'
-        )
+        install = f'uv pip install "{SDK_REQUIREMENT}"'
+        if installed:
+            message = (
+                f"Domyn platform SDK {installed} is installed, and {SDK_REQUIREMENT} is "
+                f"needed: {install}"
+            )
+        else:
+            # Worded like domyn setup's (`_DOMYN_UNAVAILABLE`): the SDK comes with platform
+            # access, so someone without it is told who to ask, not only what to install.
+            message = (
+                "Domyn platform SDK not detected (needs Domyn platform access, reach out to "
+                f"Domyn). With access, install it with: {install}"
+            )
+        super().__init__(message)
 
 
 # The channels whose platform tools a graph fetched while a relay target was loaded:
