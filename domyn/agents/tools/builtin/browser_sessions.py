@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from domyn.agents.logger import get_logger
 from domyn.agents.tools.builtin import browser_install
 from domyn.agents.tools.builtin.backends import CommandBackend, CommandResult
-from domyn.agents.tools.builtin.session import HOME_DIRNAME, StateFolders
+from domyn.agents.tools.builtin.session import HOME_DIRNAME, StateFolders, safe_id
 
 _REF = re.compile(
     r"^@?(e\d{1,7})$"
@@ -519,6 +519,10 @@ class BrowserSessions:
         with the file tools about where they are. A caller whose commands run
         somewhere else, or whose files must not land in the workspace, passes
         an absolute one.
+
+        Each conversation has a folder of its own below it (`files_dir`), its
+        sessions' below that: a container is given its conversation's folder alone,
+        never the others'.
         """
         self.backend = backend
         self.options = options
@@ -539,6 +543,12 @@ class BrowserSessions:
         if self.backend.name in ("local", "git_bash"):
             return browser_install.resolve_binary(self.options.binary)
         return self.options.binary
+
+    def files_dir(self, session: Session | str) -> str:
+        """Where *session*'s files go: ``<browser_dir>/<conversation>/<session>``. The
+        conversation's folder is what the Docker backend mounts (`build_mounts`)."""
+        session = Session.of(session)
+        return f"{self.browser_dir}/{safe_id(session.conversation_id)}/{session.name}"
 
     def command(self, session: Session | str, verb: str, *args: str, as_json: bool = True) -> str:
         """The shell line for one agent-browser command. Every value is quoted."""
@@ -566,7 +576,7 @@ class BrowserSessions:
         # The empty config is piped, never written: a file in the workspace is
         # one a cloned repo can replace with a symlink, which `>` follows, and
         # one every conversation shares, which `>` empties before refilling.
-        mkdir = f"mkdir -p {shlex.quote(f'{self.browser_dir}/{sid}')} && "
+        mkdir = f"mkdir -p {shlex.quote(self.files_dir(session))} && "
         if self.backend.name != "git_bash":
             return f"{mkdir}printf '{{}}' | AGENT_BROWSER_DEFAULT_TIMEOUT={action_ms} " + " ".join(
                 shlex.quote(a) for a in argv
@@ -670,8 +680,7 @@ class BrowserSessions:
         """Write *text* where the file tools can page through it, through the
         backend so it lands beside the browser. The path, or ``None``."""
         session = Session.of(session)
-        sid = session.name
-        path = f"{self.browser_dir}/{sid}/{label}-{secrets.token_hex(4)}.txt"
+        path = f"{self.files_dir(session)}/{label}-{secrets.token_hex(4)}.txt"
         result = await self.backend.run(
             f"cat > {shlex.quote(path)}",
             timeout=30,

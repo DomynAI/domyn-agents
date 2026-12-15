@@ -224,19 +224,66 @@ class TestWhatIsMounted:
 
     def test_workspace_and_what_the_session_writes_are_writable(self, tmp_path: Path) -> None:
         ws, specs = self._specs(tmp_path)
+        state = ws / ".domyn"
         assert f"type=bind,source={ws},target={ws}" in specs
-        assert f"type=bind,source={ws}/.domyn/processes,target={ws}/.domyn/processes" in specs
-        assert f"type=bind,source={ws}/.domyn/browser,target={ws}/.domyn/browser" in specs
-        # The conversation's own folder is writable, so installs can be recorded.
-        assert any(s.endswith("/conversations/c1") for s in specs)
+        for own in ("processes/c1", "browser/c1", "conversations/c1/output"):
+            assert f"type=bind,source={state}/{own},target={state}/{own}" in specs, own
 
-    def test_git_hooks_and_config_are_read_only(self, tmp_path: Path) -> None:
-        git = tmp_path / "ws" / ".git"
-        (git / "hooks").mkdir(parents=True)
-        (git / "config").write_text("[core]\n", encoding="utf-8")
-        _, specs = self._specs(tmp_path)
-        assert any(s.endswith(f"target={git.resolve()}/hooks,readonly") for s in specs)
-        assert any(s.endswith(f"target={git.resolve()}/config,readonly") for s in specs)
+    def test_the_rest_of_the_state_is_read_only(self, tmp_path: Path) -> None:
+        """A `venv/bin/git` written in the conversation's folder would run on this
+        machine the next time the conversation runs without Docker, and another
+        conversation's folders are not this container's to write."""
+        ws, specs = self._specs(tmp_path)
+        state = ws / ".domyn"
+        home = f"{state}/conversations/c1"
+        assert f"type=bind,source={home},target={home},readonly" in specs
+        for shared in ("conversations", "processes", "browser"):
+            assert f"type=bind,source={state}/{shared},target={state}/{shared},readonly" in specs
+
+    def test_every_git_folder_is_read_only_whole(self, tmp_path: Path) -> None:
+        ws = tmp_path / "ws"
+        (ws / ".git" / "hooks").mkdir(parents=True)
+        (ws / "libs" / "nested" / ".git").mkdir(parents=True)
+        (ws / "node_modules" / "pkg" / ".git").mkdir(parents=True)
+        root, specs = self._specs(tmp_path)
+        assert f"type=bind,source={root}/.git,target={root}/.git,readonly" in specs
+        nested = f"{root}/libs/nested/.git"
+        assert f"type=bind,source={nested},target={nested},readonly" in specs
+        # Not walked: never worth it, and often enormous.
+        assert not any("node_modules" in s for s in specs)
+
+    def test_a_git_file_is_masked_with_the_folder_it_names(self, tmp_path: Path) -> None:
+        ws = tmp_path / "ws"
+        gitdir = ws / "meta" / "wt"
+        gitdir.mkdir(parents=True)
+        (ws / ".git").write_text("gitdir: meta/wt\n", encoding="utf-8")
+        root, specs = self._specs(tmp_path)
+        assert f"type=bind,source={root}/.git,target={root}/.git,readonly" in specs
+        wt = f"{root}/meta/wt"
+        assert f"type=bind,source={wt},target={wt},readonly" in specs
+
+    def test_a_git_file_is_masked_under_every_spelling_the_disk_answers_to(
+        self, tmp_path: Path
+    ) -> None:
+        """A file mount holds under its own name only: on a case-insensitive disk a
+        command writing `.GIT` wrote the host's `.git` past it."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
+        root, specs = self._specs(tmp_path)
+        targets = {
+            s.split("target=")[1] for s in specs if s.startswith(f"type=bind,source={root}/.git,")
+        }
+        insensitive = (ws / ".GIT").exists()
+        assert len(targets) == (8 if insensitive else 1)
+        assert all(t.endswith(",readonly") for t in targets)
+
+    def test_a_git_in_a_skill_folder_is_masked(self, tmp_path: Path) -> None:
+        skills = tmp_path / "skills"
+        (skills / ".git").mkdir(parents=True)
+        _, specs = self._specs(tmp_path, roots=(skills,))
+        git = skills.resolve() / ".git"
+        assert f"type=bind,source={git},target={git},readonly" in specs
 
     def test_instructions_and_skills_are_writable_as_they_are_on_this_machine(
         self, tmp_path: Path
@@ -289,6 +336,16 @@ class TestFingerprint:
         one.mkdir()
         assert backend._fingerprint() != fingerprint
 
+    def test_changes_when_a_repository_appears_at_a_mounted_root(self, tmp_path: Path) -> None:
+        """A `git init` in the container makes a `.git` no mask covers: the next command
+        recreates the container, which masks it."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        backend = DockerBackend(Workspace.at(ws))
+        before = backend._fingerprint()
+        (ws / ".git").mkdir()
+        assert backend._fingerprint() != before
+
     def test_changes_with_the_network_policy(self, tmp_path: Path) -> None:
         ws = Workspace.at(tmp_path)
         a = DockerBackend(ws, options=DockerBackendOptions(allowed_network="none"))._fingerprint()
@@ -324,8 +381,8 @@ class TestReadOnlyFolders:
         ws.mkdir()
         specs = self._specs(tmp_path, read_only=(ws,))
         assert self._spec(ws, True) in specs
-        assert self._spec(ws / ".domyn" / "processes", False) in specs
-        assert self._spec(ws / ".domyn" / "browser", False) in specs
+        assert self._spec(ws / ".domyn" / "processes" / "c1", False) in specs
+        assert self._spec(ws / ".domyn" / "browser" / "c1", False) in specs
 
     def test_a_read_only_folder_inside_a_writable_workspace_is_mounted_over_it(
         self, tmp_path: Path
@@ -339,7 +396,7 @@ class TestReadOnlyFolders:
         # Over the workspace, and before the session's folders, which stay writable.
         assert specs.index(self._spec(ws, False)) < specs.index(self._spec(locked, True))
         assert specs.index(self._spec(locked, True)) < specs.index(
-            self._spec(ws / ".domyn" / "processes", False)
+            self._spec(ws / ".domyn" / "processes" / "c1", False)
         )
 
     def test_a_writable_folder_inside_a_read_only_workspace_is_mounted_over_it(
@@ -431,7 +488,7 @@ class TestRefusals:
         assert hidden in arguments
         assert arguments.index(f"type=bind,source={home},target={home}") < arguments.index(hidden)
         assert arguments.index(hidden) < arguments.index(
-            f"type=bind,source={project}/processes,target={project}/processes"
+            f"type=bind,source={project}/processes/c1,target={project}/processes/c1"
         )
         assert not any("credentials" in a for a in arguments)
 
@@ -870,13 +927,16 @@ class TestAStateFolderOutsideTheWorkspace:
         arguments = build_mounts(workspace, StateFolder.resolve(workspace.root, state), "c1")
         return [a for a in arguments if a != "--mount"]
 
-    def test_only_the_processes_and_the_conversations_folders_are_mounted(
-        self, tmp_path: Path
-    ) -> None:
+    def test_only_the_conversations_own_folders_are_mounted(self, tmp_path: Path) -> None:
         workspace, state = self._folders(tmp_path)
         specs = self._specs(workspace, state)
-        assert f"type=bind,source={state}/processes,target={state}/processes" in specs
-        assert f"type=bind,source={state}/conversations/c1,target={state}/conversations/c1" in specs
+        for own in ("processes/c1", "browser/c1", "conversations/c1/output"):
+            assert f"type=bind,source={state}/{own},target={state}/{own}" in specs, own
+        home = f"{state}/conversations/c1"
+        assert f"type=bind,source={home},target={home},readonly" in specs
+        # Not another conversation's logs, pages or folder.
+        for shared in ("processes", "browser", "conversations"):
+            assert not any(f"source={state}/{shared}," in spec for spec in specs), shared
         assert not any(f"source={state}," in spec for spec in specs), "the whole folder"
         assert not any(f"source={state}/credentials" in spec for spec in specs)
 
@@ -920,8 +980,9 @@ class TestAStateFolderOutsideTheWorkspace:
         assert not (scratch / "credentials").exists()
         assert (scratch / "config.yaml").read_text(encoding="utf-8") == ""
         assert specs.index(f"type=bind,source={scratch},target={state}") < specs.index(
-            f"type=bind,source={state}/processes,target={state}/processes"
+            f"type=bind,source={state}/processes/c1,target={state}/processes/c1"
         ), "the folders over it come after it"
+        assert (scratch / "processes" / "c1").is_dir() and (scratch / "browser" / "c1").is_dir()
 
     def test_the_scratch_folder_is_refused_through_a_link(self, tmp_path: Path) -> None:
         workspace, state = self._folders(tmp_path)
@@ -1457,15 +1518,41 @@ class TestARealContainer:
             await backend.close()
 
     @pytest.mark.asyncio
+    async def test_git_reads_and_writes_nothing(self, make_docker: Any) -> None:
+        """Every `.git` is read-only whole: status, diff and log work, a commit does not."""
+        import subprocess
+
+        ws = make_docker.workspace
+        subprocess.run(["git", "init", "-q", str(ws)], check=True)
+        (ws / "f.txt").write_text("a\n", encoding="utf-8")
+        backend = make_docker()
+        # Docker Desktop shows a bind mount's own folder as root's, which git refuses as
+        # dubious ownership whatever the masks: not what this test is about.
+        git = "git -c safe.directory='*'"
+        status = await _sh(backend, f"{git} status --short")
+        assert status.exit_code == 0, status.stderr
+        assert "f.txt" in status.stdout
+        add = await _sh(backend, f"{git} add f.txt")
+        assert add.exit_code != 0 and "Read-only" in add.stderr, add.stderr
+
+    @pytest.mark.asyncio
     async def test_only_what_runs_code_on_the_host_is_read_only(self, make_docker: Any) -> None:
         git = make_docker.workspace / ".git"
         (git / "hooks").mkdir(parents=True)
         (git / "config").write_text("[core]\n", encoding="utf-8")
         backend = make_docker()
-        for command in ("touch .git/hooks/pre-commit", "echo x >> .git/config"):
+        for command in (
+            "touch .git/hooks/pre-commit",
+            "echo x >> .git/config",
+            "echo ../elsewhere > .git/commondir",
+            # On a case-insensitive disk this is `.git/config` on the host.
+            "echo x >> .git/CONFIG",
+            "echo x >> .GIT/config",
+        ):
             result = await _sh(backend, command)
             assert result.exit_code != 0, command
             assert "Read-only" in result.stderr, command
+        assert (git / "config").read_text(encoding="utf-8") == "[core]\n"
         # What a command may write on this machine it may write here.
         result = await _sh(
             backend, "mkdir -p .domyn/skills .agents && touch .domyn/x .agents/y AGENTS.md SOUL.md"
@@ -1879,11 +1966,18 @@ class TestAStateFolderOutsideTheWorkspaceInAContainer:
         state.mkdir()
         backend = make_docker(state_dir=state)
         ok = await _sh(
-            backend, f"echo a > {state}/processes/x && echo b > {state}/conversations/c1/y"
+            backend,
+            f"echo a > {state}/processes/c1/x && echo b > {state}/conversations/c1/output/y",
         )
         assert ok.exit_code == 0, ok.stderr
-        assert (state / "processes" / "x").read_text(encoding="utf-8").strip() == "a"
-        assert (state / "conversations" / "c1" / "y").read_text(encoding="utf-8").strip() == "b"
+        assert (state / "processes" / "c1" / "x").read_text(encoding="utf-8").strip() == "a"
+        output = state / "conversations" / "c1" / "output"
+        assert (output / "y").read_text(encoding="utf-8").strip() == "b"
+        # The rest of the conversation's folder is the host's: a `venv/bin/git` there
+        # would run on this machine when the conversation runs without Docker.
+        planted = await _sh(backend, f"mkdir -p {state}/conversations/c1/venv/bin")
+        assert planted.exit_code != 0 and "Read-only" in planted.stderr, planted.stderr
+        assert not (state / "conversations" / "c1" / "venv").exists()
         # Beside them is the conversation's own scratch folder, never the real state.
         beside = await _sh(backend, f"echo no > {state}/elsewhere")
         assert beside.exit_code == 0, beside.stderr

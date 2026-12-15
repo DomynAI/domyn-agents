@@ -4,7 +4,8 @@ The background commands' logs, the browser's saved pages and each conversation's
 folder (its recorded installs, its output). In the CLI that is the folder ``DOMYN_PROJECT_DIR`` names,
 ``~/.domyn`` or a project; without one it is ``.domyn`` in the workspace, as it is
 for the local backend. A command in the container sees these paths at the same
-place the host has them.
+place the host has them, and of each only its own conversation's part
+(`processes_of`, `browser_of`, `conversation_home`).
 """
 
 import os
@@ -18,6 +19,7 @@ from domyn.agents.tools.builtin.session import (
     StateFolders,
     ignore_from_version_control,
     linked_below,
+    safe_id,
     state_dir_from_environment,
 )
 
@@ -65,9 +67,33 @@ class StateFolder:
     def browser(self) -> Path:
         return self.root / StateFolders.BROWSER
 
+    def processes_of(self, conversation: str) -> Path:
+        """The background commands of one conversation (``ProcessRecord.home``'s layout):
+        the only part of ``processes`` its container is given."""
+        return self.processes / safe_id(conversation)
+
+    def browser_of(self, conversation: str) -> Path:
+        """The browser's files of one conversation (``BrowserSessions.files_dir``): the
+        only part of ``browser`` its container is given."""
+        return self.browser / safe_id(conversation)
+
     def conversation_home(self, conversation: str) -> Path:
         environment = SessionEnvironment(self._workspace_root, state_dir=self._explicit)
         return environment.paths(conversation).home
+
+    def conversation_output(self, conversation: str) -> Path:
+        """The one folder of the conversation's own that its container may write: the
+        rest of it (the venv a local run uses, the recorded installs, the attachments)
+        is the host's, and the container reads it only."""
+        environment = SessionEnvironment(self._workspace_root, state_dir=self._explicit)
+        return environment.paths(conversation).output
+
+    @property
+    def shared(self) -> tuple[Path, ...]:
+        """The folders that hold every conversation's part, which a container sees only
+        when the state is in the workspace (``.domyn``, no ``DOMYN_PROJECT_DIR``):
+        mounted read-only there, so one conversation cannot write another's."""
+        return (self.root / StateFolders.CONVERSATIONS, self.processes, self.browser)
 
     def scratch_home(self, conversation: str) -> Path | None:
         """A writable, empty folder the container sees as the state folder itself.
@@ -94,7 +120,14 @@ class StateFolder:
         the dotfiles), what is below it may not.
         """
         start = self._explicit or self._workspace_root
-        targets = [self.processes, self.browser, self.conversation_home(conversation)]
+        own = [
+            self.processes_of(conversation),
+            self.browser_of(conversation),
+            self.conversation_home(conversation),
+        ]
+        targets = [*own, self.conversation_output(conversation)]
+        if self._explicit is None:
+            targets += list(self.shared)
         if (scratch := self.scratch_home(conversation)) is not None:
             targets.append(scratch)
         for target in targets:
@@ -107,7 +140,7 @@ class StateFolder:
             # The mounts over the scratch folder need their mount points to exist:
             # Docker Desktop (virtiofs) fails creating one inside a bind mount
             # ("is outside of rootfs"), a file's above all.
-            for place in (self.processes, self.browser, self.conversation_home(conversation)):
+            for place in own:
                 (scratch / place.relative_to(self._explicit)).mkdir(parents=True, exist_ok=True)
             if self.config is not None:
                 (scratch / "config.yaml").touch()
