@@ -28,6 +28,7 @@ import asyncio
 import contextvars
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 
 from domyn.agents.interfaces import EmitPriorityFn
 
@@ -54,6 +55,11 @@ class InvocationCtx:
     # it emits, which names it as `parent_event_id` unless something closer exists.
     # Snapshotted for the reason the ids above are.
     agent_event_id: str | None = None
+    # The adapter running this invocation, for an adapter whose platform tools call back
+    # through a ``PlatformRelay``: the relay sends each call to the adapter running the
+    # graph that made it, so two adapters in one process (one per relay target) never
+    # take each other's calls. ``None`` leaves the relay to the adapter bound to it.
+    platform_runtime: Any = None
 
 
 # Shared by every FrameworkAdapter implementation. Safe across adapter types:

@@ -163,9 +163,9 @@ async def populate_delegate_tool_schemas(
     Every DelegateTool in the agent tree must be confirmed on the platform or it is
     removed from its owning agent's tool list.  Tools are dropped regardless of whether
     they already carry a local schema.  For tools that are found, the schema is
-    populated only when the tool does not already have one.  Called once by
-    ``_build_adapter()`` (``cli/commands/serve/command.py``) before a worker's
-    event loop starts, and again on each tick of its optional periodic refresh
+    populated only when the tool does not already have one.  Called by
+    ``build_adapter()`` (``cli/commands/serve/targets.py``) once per relay target, before
+    the target is served, and again on each tick of its optional periodic refresh
     (``DomynAgentAdapter.refresh_delegate_tools``).
 
     When ``attach_new_tools`` is true (the default), every platform tool not already

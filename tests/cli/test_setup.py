@@ -460,7 +460,7 @@ class TestDiscoveringTheSpacesModels:
         assert result is not None
         assert result["llm_providers"][0]["model_name"] == "typed-model"
         printed = _printed(console)
-        assert "version 0.36.3 is installed" in printed
+        assert "SDK 0.36.3 is installed" in printed
         assert "uv pip install" in printed
 
     def test_an_empty_space_asks_for_the_name(

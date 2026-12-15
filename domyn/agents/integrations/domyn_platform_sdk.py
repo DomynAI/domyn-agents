@@ -10,12 +10,14 @@ Callers depend on :class:`ToolCatalog`, not on the SDK, so a test or a third par
 """
 
 import asyncio
+import contextlib
+import contextvars
 import importlib.metadata
 import importlib.util
 import os
 import re
 import threading
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Coroutine, Iterator
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -33,11 +35,50 @@ class PlatformSDKNotInstalledError(ImportError):
     """The platform was asked for, but ``domyn-platform-sdk`` is missing or older than needed."""
 
     def __init__(self, installed: str | None = None) -> None:
-        found = f"version {installed} is installed" if installed else "it is not installed"
-        super().__init__(
-            f"Using the Domyn platform needs {SDK_REQUIREMENT}, and {found}. "
-            f'It is distributed with the Domyn platform; install it with: uv pip install "{SDK_REQUIREMENT}"'
-        )
+        install = f'uv pip install "{SDK_REQUIREMENT}"'
+        if installed:
+            message = (
+                f"Domyn platform SDK {installed} is installed, and {SDK_REQUIREMENT} is "
+                f"needed: {install}"
+            )
+        else:
+            # Worded like domyn setup's (`_DOMYN_UNAVAILABLE`): the SDK comes with platform
+            # access, so someone without it is told who to ask, not only what to install.
+            message = (
+                "Domyn platform SDK not detected (needs Domyn platform access, reach out to "
+                f"Domyn). With access, install it with: {install}"
+            )
+        super().__init__(message)
+
+
+# The channels whose platform tools a graph fetched while a relay target was loaded:
+# ``domyn serve`` sets a list here for each target it loads and checks afterwards that
+# each target fetched its own (cli/commands/serve/targets.py). ``None`` everywhere else.
+_tool_fetches: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "domyn_platform_tool_fetches", default=None
+)
+
+
+@contextlib.contextmanager
+def recording_tool_fetches() -> Iterator[list[str]]:
+    """Collect the channel of every platform tool fetch made inside the block.
+
+    A worker thread started inside it (``asyncio.to_thread``) copies the context, so
+    a fetch made at import, in that thread, is collected too.
+    """
+    fetches: list[str] = []
+    token = _tool_fetches.set(fetches)
+    try:
+        yield fetches
+    finally:
+        _tool_fetches.reset(token)
+
+
+def record_tool_fetch(channel_id: str | None) -> None:
+    """Note that the platform tools of *channel_id* were fetched, when collecting."""
+    fetches = _tool_fetches.get()
+    if fetches is not None:
+        fetches.append(channel_id or "")
 
 
 def sdk_installed() -> bool:

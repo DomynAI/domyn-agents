@@ -7,9 +7,11 @@ WebSocket-specific code lives in the channel, not here.  The adapter:
     into the graph's input shape.
   - Runs ``graph.ainvoke()`` with a ``PlatformCallbackHandler`` that translates
     LangChain callbacks into ``BaseEvent`` objects delivered via *emit*.
-  - Supports platform tool round-trips via ``PlatformRelay``: the relay is bound
-    when the adapter is constructed and ``call_platform_tool`` uses a ``ContextVar`` so
-    concurrent invocations each carry their own *emit_priority*.
+  - Supports platform tool round-trips via ``PlatformRelay``: each invocation names
+    this adapter in its ``ContextVar`` (``InvocationCtx.platform_runtime``), so the
+    relay sends a tool call to the adapter running the graph that made it, with that
+    invocation's own *emit_priority*. The relay is also bound when the adapter is
+    constructed, for a call made outside an invocation.
 """
 
 import asyncio
@@ -169,6 +171,7 @@ class LangGraphAdapter:
                 turn_id=event.turn_id,
                 interaction_id=event.interaction_id,
                 agent_event_id=request_id,
+                platform_runtime=self,
             ),
             semaphore=self._semaphore,
             conversation_tasks=self._conversation_tasks,

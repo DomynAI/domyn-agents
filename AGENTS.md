@@ -555,6 +555,8 @@ domyn-agents runs standalone, and **no platform logic, route or endpoint lives i
 
 Tests use the `platform` fixture (`tests/fake_platform.py`), which replaces the catalog, so none needs the SDK installed. When the platform changes, the change is in the SDK, not here.
 
+**The Hermes gateway plugin serves one space per gateway** (`integrations/hermes_platform_gateway/`): it reads `DOMYN_SPACE_ID`, `DOMYN_CHANNEL_ID`, the key and its timeouts from `os.environ` when it registers, and serves that one channel. Serving several spaces from one gateway is not supported for now.
+
 ### Decorator-Based Registration
 
 Components can be registered using decorators:
