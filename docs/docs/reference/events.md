@@ -89,7 +89,7 @@ A parent usually arrives before its children, but not always: an `on_agent_event
 | `response` | The reply, when it is not streamed; text a streaming tool shows right away (`is_partial`); a reply forwarded unchanged with `FORWARD_VERBATIM` (`metadata["forward_verbatim"]`); the message of a hook that stops the turn; a question to the user (`need_feedback`). | `content`: the text. |
 | `response_token` | A piece of a streamed reply, for an agent with `stream=True`. | `content`: the next piece; `is_partial` is `True`. |
 | `external_part` | Content pushed into a running turn with `Runner.push_parts`, from outside the agent. | `content`; the model sees it only when its `metadata` marks it visible. |
-| `llm_provider_error` | The model's API failed, with the `react` planner only. | `error_message`. |
+| `llm_provider_error` | The model answered nothing, with the `react` planner only; it goes on to its next step. A model call that fails ends the turn with `error_occurred`, with every planner. | `error_message`. |
 
 ### Tools
 
@@ -116,7 +116,7 @@ A parent usually arrives before its children, but not always: an `on_agent_event
 |---|---|---|
 | `context_compaction_start` | The conversation is about to be shortened: the request reached the threshold, the provider rejected it as too long, or a compaction was requested. | `metadata`: `tokens_before`, `threshold_tokens` and `rejected` (the provider rejected the request), or `requested: True`. |
 | `context_compacted` | The compaction finished, or an earlier message that does not fit the window was left out of the conversation; the latter comes without a `context_compaction_start`. | `metadata`: `changed` (something was removed or summarized). At the threshold, also `tokens_before`, `tokens_after`, `threshold_tokens`, `sufficient` (the result fits under the threshold), `request_tokens` (the latest request with what every request carries: over the threshold, no compaction gets under it) and `rejected` (compacted after the provider rejected the request); on request, `requested: True`, `events_dropped` and `tokens_saved`; for a message left out, `excluded`: its event id and estimated tokens. |
-| `error_occurred` | The agent could not continue. The last event of the turn. | `error_message`; `content`: a description, from a planner; `error_code`, from the runner, such as `RequiredSkillUnavailable`, or from a planner when the request does not fit the window: `RequestTooLong` (the message was left out of the conversation) or `ConversationTooLong`. See [Context compaction](../guides/context-compaction.md#a-message-larger-than-the-window). |
+| `error_occurred` | The agent could not continue. The last event of the turn. | `error_message`; `content`: a description, from a planner; `error_code`, from the runner, such as `RequiredSkillUnavailable`, or from a planner when the request does not fit the window: `RequestTooLong` (the message was left out of the conversation) or `ConversationTooLong`, or from `react` the HTTP status of a model call that failed. See [Context compaction](../guides/context-compaction.md#a-message-larger-than-the-window). |
 
 ## Accepted as input
 

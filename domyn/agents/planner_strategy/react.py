@@ -94,20 +94,15 @@ def create_event(event_type: ExecutionEventType, content: list[Part], author: st
     )
 
 
-def _provider_error(author: str | None, error: HTTPError) -> BaseEvent:
-    """The `LLM_PROVIDER_ERROR` a failed model call is reported as."""
+def _call_failed(agent_name: str, error: HTTPError) -> BaseEvent:
+    """The `ERROR_OCCURRED` that ends the turn when a model call failed, as under tool_use."""
     if isinstance(error, HTTPStatusError):
         code, message = str(error.response.status_code), str(error)
     elif isinstance(error, TimeoutException):
         code, message = None, "Request timed out"
     else:
         code, message = None, str(error)
-    return BaseEvent(
-        event_type=ExecutionEventType.LLM_PROVIDER_ERROR,
-        author=author,
-        error_code=code,
-        error_message=message,
-    )
+    return create_error_event(f"LLM error: {message}", agent_name, error_code=code)
 
 
 def _default_context_manager() -> FullMessageContext:
@@ -399,13 +394,7 @@ class ReactPlannerStrategy(BasePlannerStrategy):
                 # again after a wait; anything else, or one failing every time, ends the turn.
                 delays = self.transient_retry_delays
                 if not is_transient(error) or transient_retries >= len(delays):
-                    failure = _provider_error(agent.llm_provider.name, error)
-                    yield failure
-                    yield create_error_event(
-                        f"LLM error: {failure.error_message}",
-                        agent.name,
-                        error_code=failure.error_code,
-                    )
+                    yield _call_failed(agent.name, error)
                     return
                 delay = delays[transient_retries]
                 transient_retries += 1

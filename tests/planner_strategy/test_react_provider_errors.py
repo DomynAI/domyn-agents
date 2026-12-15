@@ -1,4 +1,5 @@
-"""react ends the turn on a provider error, after a few waits for a transient one.
+"""react ends the turn on a provider error, after a few waits for a transient one, with
+one ``error_occurred`` as under tool_use.
 
 It used to send the same request again at once on every iteration, up to
 ``max_iterations``: a prompt too long cost 25 rejected requests, and the turn ended
@@ -104,7 +105,7 @@ async def test_a_prompt_too_long_ends_the_turn_after_one_request() -> None:
     events = await _turn()
 
     assert len(sent) == 1
-    assert [e.error_code for e in _of(events, ExecutionEventType.LLM_PROVIDER_ERROR)] == ["400"]
+    assert not _of(events, ExecutionEventType.LLM_PROVIDER_ERROR)
     (error,) = _of(events, ExecutionEventType.ERROR_OCCURRED)
     assert error.error_code == "400"
     assert is_failure(error)
@@ -144,8 +145,8 @@ async def test_a_transient_error_that_lasts_ends_the_turn() -> None:
     events = await _turn()
 
     assert len(sent) == 1 + len(ReactPlannerStrategy.transient_retry_delays)
-    assert [e.error_code for e in _of(events, ExecutionEventType.LLM_PROVIDER_ERROR)] == ["503"]
-    assert len(_of(events, ExecutionEventType.ERROR_OCCURRED)) == 1
+    assert not _of(events, ExecutionEventType.LLM_PROVIDER_ERROR)
+    assert [e.error_code for e in _of(events, ExecutionEventType.ERROR_OCCURRED)] == ["503"]
     assert not _texts(events)
 
 
@@ -159,7 +160,6 @@ async def test_a_request_that_times_out_every_time_is_reported_as_such() -> None
     events = await _turn()
 
     assert len(sent) == 1 + len(ReactPlannerStrategy.transient_retry_delays)
-    (failure,) = _of(events, ExecutionEventType.LLM_PROVIDER_ERROR)
-    assert failure.error_message == "Request timed out"
+    assert not _of(events, ExecutionEventType.LLM_PROVIDER_ERROR)
     (error,) = _of(events, ExecutionEventType.ERROR_OCCURRED)
     assert error.error_message == "LLM error: Request timed out"
