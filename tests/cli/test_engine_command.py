@@ -1,0 +1,218 @@
+"""``domyn engine``: the local Domyn Edge server, without an agent."""
+
+from pathlib import Path
+from typing import Any, ClassVar
+
+import pytest
+from typer.testing import CliRunner
+
+from domyn.agents.cli.commands.engine import command as engine_command
+from domyn.agents.cli.commands.engine.command import engine_app
+from domyn.agents.interfaces.cli import local_engine as ui
+from domyn.agents.llm.engines import (
+    DoesNotFitError,
+    Download,
+    DownloadNotAllowedError,
+    EngineStatus,
+    RunningServer,
+)
+from domyn.agents.llm.engines import server as srv
+from domyn.agents.llm.engines.manifest import load_model
+
+runner = CliRunner()
+
+STATE = srv.ServerState(
+    pid=42, port=19003, alias="domyn-edge", build=13304, quant="q8_0", context=262144,
+    kv_type="q8_0", variant="metal", model_path="/m", idle_seconds=900, started_at=0.0,
+)  # fmt: skip
+
+
+class FakeEngine:
+    """Records what the commands ask of the real one."""
+
+    calls: list[tuple[str, dict[str, Any]]]
+    running: bool = False
+    pending_items: ClassVar[list[Download]] = []
+    fail: Exception | None = None
+
+    def __init__(self) -> None:
+        self.model = load_model()
+        self.engines_dir = Path("/home/x/.domyn/engines")
+        self.models_dir = Path("/home/x/.domyn/models")
+
+    def _record(self, name: str, **kwargs: Any) -> None:
+        type(self).calls.append((name, kwargs))
+        if type(self).fail is not None:
+            raise type(self).fail
+
+    def current(self) -> srv.ServerState | None:
+        return STATE if type(self).running else None
+
+    def pending(self) -> list[Download]:
+        return type(self).pending_items
+
+    def install(self, **kwargs: Any) -> Any:
+        self._record("install", quant=kwargs.get("quant"))
+        return self.model.files[0]
+
+    def ensure_running(self, **kwargs: Any) -> RunningServer:
+        self._record("start", allow=kwargs["allow_download"], quant=kwargs.get("quant"))
+        return RunningServer(
+            url="u", port=19003, alias="domyn-edge", context=262144, quant="q8_0",
+            started_here=not type(self).running, pid=42,
+        )  # fmt: skip
+
+    def stop(self) -> bool:
+        self._record("stop")
+        return type(self).running
+
+    def status(self) -> EngineStatus:
+        return EngineStatus(
+            running=type(self).running,
+            state=STATE if type(self).running else None,
+            sleeping=False,
+            engines=["b13304-macos-arm64-metal"],
+            models=["domyn-edge-q8_0"],
+            engines_dir=self.engines_dir,
+            models_dir=self.models_dir,
+            log=self.engines_dir / "domyn-edge.log",
+        )
+
+    def remove(self, *, keep_model: bool = False) -> list[Path]:
+        self._record("remove", keep_model=keep_model)
+        return [self.engines_dir / "llama.cpp"]
+
+
+@pytest.fixture(autouse=True)
+def fake(monkeypatch: pytest.MonkeyPatch) -> type[FakeEngine]:
+    FakeEngine.calls = []
+    FakeEngine.running = False
+    FakeEngine.pending_items = []
+    FakeEngine.fail = None
+    monkeypatch.setattr(engine_command, "LocalEngine", FakeEngine)
+    monkeypatch.setattr(ui, "LocalEngine", FakeEngine, raising=False)
+    monkeypatch.setattr(engine_command, "interactive_terminal", lambda: False)
+    return FakeEngine
+
+
+def _out(result: Any) -> str:
+    return " ".join(result.output.split())
+
+
+class TestInstall:
+    def test_it_installs_and_says_where_and_what_next(self, fake: type[FakeEngine]) -> None:
+        result = runner.invoke(engine_app, ["install"])
+
+        assert result.exit_code == 0
+        assert fake.calls == [("install", {"quant": None})]
+        assert "Domyn Edge (q8_0) is installed in /home/x/.domyn/models" in _out(result)
+
+    def test_a_quant_can_be_named(self, fake: type[FakeEngine]) -> None:
+        runner.invoke(engine_app, ["install", "--quant", "bf16"])
+        assert fake.calls == [("install", {"quant": "bf16"})]
+
+    def test_a_machine_too_small_exits_one_with_the_reason(self, fake: type[FakeEngine]) -> None:
+        fake.fail = DoesNotFitError("Domyn Edge needs about 8.0 GiB of memory")
+
+        result = runner.invoke(engine_app, ["install"])
+
+        assert result.exit_code == 1 and "needs about 8.0 GiB" in result.output
+
+
+class TestStart:
+    def test_it_starts_and_reports_the_port(self, fake: type[FakeEngine]) -> None:
+        result = runner.invoke(engine_app, ["start", "--allow-local-download"])
+
+        assert result.exit_code == 0
+        assert fake.calls == [("start", {"allow": True, "quant": None})]
+        assert "started on port 19003 (q8_0, 256k context)" in _out(result)
+
+    def test_a_running_server_is_said_to_be_found(self, fake: type[FakeEngine]) -> None:
+        fake.running = True
+        assert "was already running on port 19003" in _out(runner.invoke(engine_app, ["start"]))
+
+    def test_nothing_is_downloaded_without_permission_when_nobody_can_be_asked(
+        self, fake: type[FakeEngine]
+    ) -> None:
+        fake.fail = DownloadNotAllowedError(
+            "Domyn Edge is not installed. Run `domyn engine install`, or pass --allow-local-download."
+        )
+
+        result = runner.invoke(engine_app, ["start"])
+
+        assert result.exit_code == 1
+        assert "domyn engine install" in _out(result) and "--allow-local-download" in _out(result)
+
+    def test_the_environment_variable_stands_for_the_flag(self, fake: type[FakeEngine]) -> None:
+        runner.invoke(engine_app, ["start"], env={ui.ALLOW_DOWNLOAD_ENV: "1"})
+        assert fake.calls[0][1]["allow"] is True
+
+    def test_a_person_is_asked_first_and_no_downloads_nothing(
+        self, fake: type[FakeEngine], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake.pending_items = [Download("llama.cpp b13304", 17_000_000)]
+        monkeypatch.setattr(engine_command, "interactive_terminal", lambda: True)
+        monkeypatch.setattr(engine_command, "read_line", lambda *a, **k: "n")
+
+        result = runner.invoke(engine_app, ["start"])
+
+        assert result.exit_code == 1 and fake.calls == []
+        assert "was not downloaded" in result.output
+
+
+class TestStopAndStatus:
+    def test_stop_says_whether_anything_was_running(self, fake: type[FakeEngine]) -> None:
+        assert "was not running" in _out(runner.invoke(engine_app, ["stop"]))
+        fake.running = True
+        assert "Domyn Edge stopped." in _out(runner.invoke(engine_app, ["stop"]))
+
+    def test_status_of_a_running_server_names_what_the_user_needs(
+        self, fake: type[FakeEngine]
+    ) -> None:
+        fake.running = True
+
+        text = _out(runner.invoke(engine_app, ["status"]))
+
+        for part in (
+            "running: yes, port 19003, pid 42, q8_0, 256k context, llama.cpp b13304 (metal)",
+            "domyn engine stop",
+            "llama.cpp installed: b13304-macos-arm64-metal",
+            "model files: domyn-edge-q8_0",
+            "log: /home/x/.domyn/engines/domyn-edge.log",
+        ):
+            assert part in text
+
+    def test_status_of_a_stopped_one(self, fake: type[FakeEngine]) -> None:
+        assert "running: no" in _out(runner.invoke(engine_app, ["status"]))
+
+
+class TestRemove:
+    def test_it_will_not_delete_without_being_told_when_nobody_can_be_asked(
+        self, fake: type[FakeEngine]
+    ) -> None:
+        result = runner.invoke(engine_app, ["remove"])
+
+        assert result.exit_code == 1 and fake.calls == []
+        assert "pass --yes" in _out(result)
+
+    def test_yes_removes_and_lists_what_went(self, fake: type[FakeEngine]) -> None:
+        result = runner.invoke(engine_app, ["remove", "--yes"])
+
+        assert result.exit_code == 0
+        assert fake.calls == [("remove", {"keep_model": False})]
+        assert "removed /home/x/.domyn/engines/llama.cpp" in _out(result)
+
+    def test_the_model_can_be_kept(self, fake: type[FakeEngine]) -> None:
+        runner.invoke(engine_app, ["remove", "--yes", "--keep-model"])
+        assert fake.calls == [("remove", {"keep_model": True})]
+
+    @pytest.mark.parametrize(("answer", "removed"), [("y", True), ("n", False), ("", False)])
+    def test_a_person_is_asked_and_the_default_is_no(
+        self, fake: type[FakeEngine], monkeypatch: pytest.MonkeyPatch, answer: str, removed: bool
+    ) -> None:
+        monkeypatch.setattr(engine_command, "interactive_terminal", lambda: True)
+        monkeypatch.setattr(engine_command, "read_line", lambda *a, **k: answer)
+
+        runner.invoke(engine_app, ["remove"])
+
+        assert bool(fake.calls) is removed

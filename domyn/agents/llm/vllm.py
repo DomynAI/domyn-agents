@@ -56,6 +56,7 @@ class VLLMProvider(BaseLLMProvider):
     # DeepSeek, Kimi and Qwen thinking models expect their reasoning back on the
     # assistant messages, and vLLM's chat templates read it there.
     reasoning_content_key: ClassVar[str | None] = "reasoning_content"
+    reads_server_props: ClassVar[bool] = True
 
     default_generation_params: ClassVar[dict[str, Any]] = {
         "temperature": 0.7,

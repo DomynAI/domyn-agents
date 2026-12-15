@@ -127,7 +127,13 @@ PROVIDER_HINTS: dict[str, dict[str, str]] = {
     "open_router": {"env": "OPENROUTER_API_KEY", "models": "https://openrouter.ai/models"},
     "cerebras": {"env": "CEREBRAS_API_KEY", "models": "https://inference-docs.cerebras.ai/models"},
     "vllm": {"env": "VLLM_API_KEY", "models": "your vLLM deployment"},
+    # Domyn Edge, run on this machine (`LocalProvider`): no key, no URL, one model.
+    "local": {"env": "", "models": "Domyn Edge"},
 }
+
+LOCAL_PROVIDER = "local"
+"""The provider type that runs its model on this machine. Its configuration names no URL,
+key or context window: what a machine decides is decided when the session starts."""
 
 # Providers whose endpoint we cannot guess.
 REQUIRES_URL = ("domyn", "vllm")
@@ -1447,7 +1453,7 @@ def configuration_v1_dict_from(
         "type": provider.type,
         "model_name": provider.model_name,
     }
-    if provider.url:
+    if provider.url and provider.type != LOCAL_PROVIDER:
         provider_dict["url"] = provider.url
     if provider.type == "domyn":
         if provider.space_id:
@@ -1456,7 +1462,7 @@ def configuration_v1_dict_from(
             provider_dict["configuration_id"] = provider.configuration_id
     # Written only when declared: left out, the provider is asked at session
     # start (`apply_context_window`), which a written default would prevent.
-    if provider.context_window is not None:
+    if provider.context_window is not None and provider.type != LOCAL_PROVIDER:
         provider_dict["context_window"] = provider.context_window
     if not provider.send_reasoning:
         provider_dict["send_reasoning"] = False
@@ -1474,7 +1480,7 @@ def configuration_v1_dict_from(
     # exporting the variable *after* saving needs another `domyn setup`/
     # `/model` to be picked up, unlike `resolve_api_key`, which re-checks
     # fresh every time it's called — an accepted, smaller trade-off.
-    if resolve_api_key(provider):
+    if provider.type != LOCAL_PROVIDER and resolve_api_key(provider):
         provider_dict["api_key"] = f"${{{provider.default_key_env()}}}"
     provider_dict["generation_params"] = {"max_tokens": provider.max_tokens}
     provider_dict["body"] = {"max_tokens": provider.max_tokens}

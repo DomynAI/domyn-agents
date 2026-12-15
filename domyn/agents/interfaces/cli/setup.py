@@ -57,6 +57,7 @@ from domyn.agents.interfaces.cli.config import (
     DECISION_LEVELS,
     DEFAULT_CONTEXT_WINDOW,
     DEFAULT_DECISION_KEY_ENV,
+    LOCAL_PROVIDER,
     LOCAL_SKILLS_DIRS,
     MEMORY_DECIDER_BLURB,
     PROVIDER_HINTS,
@@ -696,12 +697,25 @@ _PROVIDER_BLURB = {
     "open_router": "many models behind one key",
     "cerebras": "Cerebras inference",
     "vllm": "your own vLLM deployment",
+    "local": "run Domyn Edge on this machine",
 }
 
 
 _DOMYN_UNAVAILABLE = (
     "Domyn platform SDK not detected (needs Domyn platform access, reach out to Domyn)"
 )
+
+
+def _local_unavailable() -> str | None:
+    """Why Domyn Edge cannot run on this machine at all, or ``None``: an Intel Mac, a
+    musl Linux. Whether it fits in the memory is asked later, by the step that follows."""
+    from domyn.agents.llm.engines.hardware import UnsupportedPlatformError, detect
+
+    try:
+        detect()
+    except UnsupportedPlatformError as exc:
+        return f"not available here: {exc}"
+    return None
 
 
 def _choose_provider(console: Console, theme: Theme, current: str) -> str:
@@ -712,6 +726,8 @@ def _choose_provider(console: Console, theme: Theme, current: str) -> str:
         # Found out here, not after the key was typed: without the SDK nothing of
         # this provider works, and the user has no way to know until it fails.
         disabled["domyn"] = _DOMYN_UNAVAILABLE
+    if (why_not := _local_unavailable()) is not None:
+        disabled[LOCAL_PROVIDER] = why_not
     chosen = _select(
         console,
         theme,
@@ -1873,7 +1889,11 @@ def _run_setup(
             [
                 f"provider: {d.provider.type}",
                 f"model: {d.provider.model_name}",
-                f"URL: {_scrub_url(d.provider.url) or '(provider default)'}",
+                *(
+                    [f"URL: {_scrub_url(d.provider.url) or '(provider default)'}"]
+                    if d.provider.type != LOCAL_PROVIDER
+                    else []
+                ),
                 *(
                     [
                         f"space id: {d.provider.space_id or '(from DOMYN_SPACE_ID)'}",
@@ -1883,9 +1903,15 @@ def _run_setup(
                     else []
                 ),
                 f"max tokens: {d.provider.max_tokens}",
-                f"context window: {d.provider.context_window or 'auto'}",
-                f"API key: {d.provider.default_key_env()} "
-                f"({'set' if resolve_api_key(d.provider) else 'missing'})",
+                *(
+                    [
+                        f"context window: {d.provider.context_window or 'auto'}",
+                        f"API key: {d.provider.default_key_env()} "
+                        f"({'set' if resolve_api_key(d.provider) else 'missing'})",
+                    ]
+                    if d.provider.type != LOCAL_PROVIDER
+                    else ["runs on this machine (domyn engine)"]
+                ),
             ],
         )
 
@@ -2224,7 +2250,56 @@ def _run_setup(
         return not d.keep_model and d.provider_type == "domyn"
 
     def asks_url(d: _Draft) -> bool:
-        return not d.keep_model and d.provider_type != "domyn"
+        return not d.keep_model and d.provider_type not in ("domyn", LOCAL_PROVIDER)
+
+    def asks_key(d: _Draft) -> bool:
+        return not d.keep_model and d.provider_type != LOCAL_PROVIDER
+
+    def asks_context_window(d: _Draft) -> bool:
+        return not d.keep_model and d.provider_type != LOCAL_PROVIDER
+
+    def asks_local(d: _Draft) -> bool:
+        return not d.keep_model and d.provider_type == LOCAL_PROVIDER
+
+    def runs_vision_check(d: _Draft) -> bool:
+        model = provider.model_name if d.keep_model else d.model_name
+        kind = provider.type if d.keep_model else d.provider_type
+        # Domyn Edge does not read images, and nothing is running to ask yet.
+        return bool(model) and kind != LOCAL_PROVIDER
+
+    def check_local(d: _Draft) -> None:
+        """Whether Domyn Edge fits this machine, from the operating system alone: nothing is
+        downloaded or started here, `domyn run` does that. When it does not, say why and
+        go back to the choice of provider."""
+        from domyn.agents.llm.engines import (
+            ENGINE_NAME,
+            LocalEngine,
+            LocalEngineError,
+            human,
+        )
+
+        try:
+            plan = LocalEngine().check_fits()
+        except LocalEngineError as exc:
+            console.print(
+                f"  {exc} Choose another model provider.",
+                style=theme.style("warning"),
+                highlight=False,
+                markup=False,
+            )
+            raise GoBack from exc
+        d.model_name = ENGINE_NAME
+        d.url = ""
+        d.context_window = None
+        console.print(
+            f"  Domyn Edge will run on this machine ({plan.file.quant}, up to "
+            f"{plan.context // 1024}k context, about {human(plan.need_bytes)}). "
+            "It is downloaded on the first `domyn run`, and stays running after it ends: "
+            "`domyn engine stop` ends it.",
+            style=theme.style("meta"),
+            highlight=False,
+            markup=False,
+        )
 
     model_steps = [
         _Step("keep model", keep_model, lambda d: ask_keep_model),
@@ -2237,18 +2312,15 @@ def _run_setup(
         _Step("platform url", ask_platform_url, asks_domyn),
         _Step("space id", ask_space_id, asks_domyn),
         _Step("configuration id", ask_configuration_id, asks_domyn),
-        _Step("api key", lambda d: _ensure_api_key(console, theme, endpoint_key(d)), asks_model),
-        _Step("model", choose_model, asks_model),
+        _Step("api key", lambda d: _ensure_api_key(console, theme, endpoint_key(d)), asks_key),
+        _Step("local model", check_local, asks_local),
+        _Step("model", choose_model, asks_key),
         _Step("max tokens", ask_max_tokens, asks_model),
-        _Step("context window", ask_context_window, asks_model),
+        _Step("context window", ask_context_window, asks_context_window),
         # Asks nothing, and runs for a kept model too: a config written before
         # `read_image` existed says nothing about images, and keeping its model
         # would otherwise never find out.
-        _Step(
-            "vision",
-            check_vision,
-            lambda d: bool(provider.model_name if d.keep_model else d.model_name),
-        ),
+        _Step("vision", check_vision, runs_vision_check),
     ]
     section_steps = [
         _Step("keep instructions", keep_instructions, lambda d: ask_keep),

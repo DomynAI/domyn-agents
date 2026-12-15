@@ -41,7 +41,7 @@ import importlib.util
 import inspect
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -522,14 +522,19 @@ async def build_targets(
     attach_new_tools: bool,
     loaded: tuple[LoadedTarget, ...] = (),
     fresh: bool = False,
+    prepare: Callable[[Any], Awaitable[None]] | None = None,
 ) -> list[ServedTarget]:
     """Load *entrypoint* for every target and build each one's adapter.
 
-    *loaded* and *fresh* are as for ``load_targets``.
+    *loaded* and *fresh* are as for ``load_targets``. *prepare*, when given, is awaited
+    on each loaded agent before its adapter is built: what an agent needs that loading
+    it does not give (a local model's server).
     """
     ensure_distinct(targets)
     served = []
     for new in await load_targets(entrypoint, targets, loaded=loaded, fresh=fresh):
+        if prepare is not None:
+            await prepare(new.obj)
         adapter = await build_adapter(
             new.obj,
             new.target,

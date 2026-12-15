@@ -1957,7 +1957,10 @@ class TestToolUseWithThoughtPlannerStrategy:
             pass
 
         feedback = sent[1][-1]
-        assert feedback.role == "system"
+        # Never a system message: it lands mid-conversation, and a chat template may
+        # accept a system message only first (Domyn-Edge's raises on it).
+        assert feedback.role == "user"
+        assert [m.role for m in sent[1]].count("system") == 1
         assert finish in feedback.content
         assert "Otherwise, call the tool you need next as a tool call" in feedback.content
 

@@ -393,6 +393,7 @@ class Repl:
         resumed: ConversationInfo | None = None,
         run_command: str = "domyn run",
         reload: Callable[[], Awaitable[tuple[Any, dict[str, Any]]]] | None = None,
+        prepare_agent: Callable[[Any], Awaitable[None]] | None = None,
         auto_approve: bool = False,
         single_turn: bool = False,
         datetime_format: str = "%Y-%m-%dT%H:%M:%S [%A]",
@@ -480,6 +481,9 @@ class Repl:
         # Rebuilds the agent from the config file, with the session's options; and
         # the file's content it was last built from (`_reload_if_changed`).
         self._reload = reload
+        # Run on an agent `/model` has just built, before the session switches to it: what
+        # an agent needs that building it does not give (a local model's server).
+        self._prepare_agent = prepare_agent
         self._config_content = self._read_config()
         # True while a gated call waits on the user. There is no run() in flight
         # then, so nothing typed can be handed to one: messages wait here and are
@@ -1809,6 +1813,17 @@ class Repl:
         if hasattr(reloaded, "standing_instructions"):
             reloaded.standing_instructions = instructions_runtime
         await apply_context_window(getattr(reloaded, "llm_provider", None))
+        if self._prepare_agent is not None:
+            try:
+                await self._prepare_agent(reloaded)
+            except Exception as exc:
+                self._console.print(
+                    f"Could not apply the new provider: {exc}",
+                    style=self._theme.style("error"),
+                    highlight=False,
+                    markup=False,
+                )
+                return
         # Same reason again for the decision runtime: it holds a live client and
         # a circuit breaker, and the reloaded agent would come back with a fresh
         # one — or, when it was attached in code rather than declared in the

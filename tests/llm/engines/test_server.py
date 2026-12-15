@@ -1,0 +1,267 @@
+"""The llama.cpp server as a process: state, ports, the lock, starting and stopping."""
+
+import http.server
+import json
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import ClassVar
+
+import pytest
+
+from domyn.agents.llm.engines import server as srv
+
+from .fake_llama import free_port_range
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX process behaviour")
+
+
+def _state(**changes: object) -> srv.ServerState:
+    values: dict[str, object] = {
+        "pid": 123, "port": 19001, "alias": "domyn-edge", "build": 13304, "quant": "q8_0",
+        "context": 65536, "kv_type": "f16", "variant": "metal", "model_path": "/m.gguf",
+        "idle_seconds": 900, "started_at": 1.0,
+    }  # fmt: skip
+    values.update(changes)
+    return srv.ServerState(**values)  # type: ignore[arg-type]
+
+
+class TestTheStateFile:
+    def test_it_round_trips_and_gives_the_url(self, tmp_path: Path) -> None:
+        path = srv.state_path(tmp_path / "engines", "domyn-edge")
+        srv.write_state(path, _state())
+        assert srv.read_state(path) == _state()
+        assert _state().url == "http://127.0.0.1:19001/v1/chat/completions"
+        assert not list(path.parent.glob("*.tmp"))
+
+    @pytest.mark.parametrize("content", ["", "not json", "[]", '{"pid": 1}', '{"x": 1}'])
+    def test_a_missing_damaged_or_foreign_file_is_no_server(
+        self, tmp_path: Path, content: str
+    ) -> None:
+        assert srv.read_state(tmp_path / "missing.json") is None
+        path = tmp_path / "state.json"
+        path.write_text(content)
+        assert srv.read_state(path) is None
+
+    def test_it_can_be_removed_twice(self, tmp_path: Path) -> None:
+        path = tmp_path / "state.json"
+        srv.write_state(path, _state())
+        srv.remove_state(path)
+        srv.remove_state(path)
+        assert not path.exists()
+
+    def test_the_default_folder_is_the_machines_never_a_projects(self) -> None:
+        # The suite's fixture replaces the function; its source is what a project must not move.
+        source = Path(srv.__file__).read_text(encoding="utf-8")
+        assert 'Path.home() / ".domyn" / "engines"' in source
+        assert "home_dir" not in source
+
+
+class TestPorts:
+    def test_the_first_free_port_of_the_range_is_taken(self) -> None:
+        ports = free_port_range()
+        assert srv.pick_port(ports) == ports.start
+
+    def test_a_port_someone_holds_is_skipped(self) -> None:
+        ports = free_port_range()
+        with socket.socket() as holder:
+            holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            holder.bind(("127.0.0.1", ports.start))
+            holder.listen()
+            assert not srv.port_is_free(ports.start)
+            assert srv.pick_port(ports) == ports.start + 1
+
+    def test_a_range_with_nothing_free_says_how_to_get_one(self) -> None:
+        ports = free_port_range(2)
+        holders = []
+        try:
+            for port in ports:
+                holder = socket.socket()
+                holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                holder.bind(("127.0.0.1", port))
+                holder.listen()
+                holders.append(holder)
+            with pytest.raises(srv.ServerError, match="no free port"):
+                srv.pick_port(ports)
+        finally:
+            for holder in holders:
+                holder.close()
+
+
+class TestTheLock:
+    def test_two_holders_never_overlap(self, tmp_path: Path) -> None:
+        events: list[str] = []
+
+        def work(name: str) -> None:
+            with srv.file_lock(tmp_path / "l.lock", timeout=10):
+                events.append(f"in {name}")
+                time.sleep(0.3)
+                events.append(f"out {name}")
+
+        threads = [threading.Thread(target=work, args=(n,)) for n in "ab"]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert events[0].startswith("in") and events[1].startswith("out")
+        assert events[2].startswith("in") and events[3].startswith("out")
+        assert events[0][3:] == events[1][4:]
+
+    def test_a_lock_nobody_releases_gives_up_and_says_who_to_blame(self, tmp_path: Path) -> None:
+        lock = tmp_path / "l.lock"
+        # The same file locked again, from this process, stands for another process.
+        with (
+            srv.file_lock(lock),
+            pytest.raises(srv.ServerError, match="another domyn"),
+            srv.file_lock(lock, timeout=0.3),
+        ):
+            pass
+
+
+class _Fake(http.server.BaseHTTPRequestHandler):
+    answers: ClassVar[dict[str, tuple[int, object]]] = {}
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+    def do_GET(self) -> None:
+        code, body = self.answers.get(self.path, (404, {}))
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@pytest.fixture
+def http_server():
+    started = []
+
+    def make(answers: dict[str, tuple[int, object]]) -> int:
+        handler = type("H", (_Fake,), {"answers": answers})
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        started.append(server)
+        return int(server.server_address[1])
+
+    yield make
+    for server in started:
+        server.shutdown()
+        server.server_close()
+
+
+class TestAskingAServer:
+    def test_a_llama_server_is_told_by_its_alias_and_whether_it_sleeps(self, http_server) -> None:
+        port = http_server(
+            {
+                "/v1/models": (200, {"data": [{"id": "domyn-edge"}]}),
+                "/props": (200, {"is_sleeping": True}),
+                "/health": (200, {"status": "ok"}),
+            }
+        )
+        assert srv.probe(port) == srv.Probe(alias="domyn-edge", sleeping=True)
+        assert srv.healthy(port)
+
+    @pytest.mark.parametrize(
+        "answers",
+        [
+            {},
+            {"/v1/models": (500, {})},
+            {"/v1/models": (200, ["not", "a", "listing"])},
+            {"/v1/models": (200, {"data": []}), "/props": (404, {})},
+        ],
+        ids=["404", "500", "wrong shape", "no models"],
+    )
+    def test_anything_else_is_not_a_server_of_ours(self, http_server, answers) -> None:
+        port = http_server(answers)
+        found = srv.probe(port)
+        assert found is None or found.alias == ""
+
+    def test_nothing_listening_is_no_server_and_not_healthy(self) -> None:
+        port = free_port_range().start
+        assert srv.probe(port) is None
+        assert not srv.healthy(port)
+
+    def test_a_server_that_is_up_but_loading_is_not_yet_healthy(self, http_server) -> None:
+        port = http_server({"/health": (503, {"error": "loading"})})
+        assert not srv.healthy(port)
+
+    def test_a_loopback_request_ignores_the_proxy_variables(
+        self, http_server, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+        monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+        port = http_server({"/health": (200, {})})
+        assert srv.healthy(port)
+
+    def test_a_server_is_found_by_alias_among_the_ports_of_a_range(self, http_server) -> None:
+        port = http_server({"/v1/models": (200, {"data": [{"id": "domyn-edge"}]})})
+        assert srv.find_running("domyn-edge", range(port, port + 1)) == port
+        assert srv.find_running("other", range(port, port + 1)) is None
+
+
+class TestProcesses:
+    def test_a_started_process_outlives_the_call_and_is_stopped_on_request(
+        self, tmp_path: Path
+    ) -> None:
+        pid = srv.spawn([sys.executable, "-c", "import time; time.sleep(60)"], tmp_path / "x.log")
+        assert srv.pid_alive(pid)
+
+        assert srv.terminate(pid, grace=5) is True
+
+        assert not srv.pid_alive(pid)
+        assert srv.terminate(pid) is False
+
+    def test_a_process_that_ignores_the_request_is_killed_after_the_grace(
+        self, tmp_path: Path
+    ) -> None:
+        stubborn = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('up', flush=True); time.sleep(60)"
+        log = tmp_path / "x.log"
+        pid = srv.spawn([sys.executable, "-c", stubborn], log)
+        deadline = time.monotonic() + 5
+        while "up" not in log.read_text() and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        assert srv.terminate(pid, grace=0.5) is True
+        time.sleep(0.2)
+        assert not srv.pid_alive(pid)
+
+    def test_a_process_that_exited_is_dead_even_while_it_is_a_zombie(self, tmp_path: Path) -> None:
+        pid = srv.spawn([sys.executable, "-c", "pass"], tmp_path / "x.log")
+        deadline = time.monotonic() + 5
+        while srv.pid_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not srv.pid_alive(pid)
+
+    def test_its_output_goes_to_the_log(self, tmp_path: Path) -> None:
+        log = tmp_path / "logs" / "x.log"
+        pid = srv.spawn(
+            [sys.executable, "-c", "print('hello'); import sys; print('err', file=sys.stderr)"], log
+        )
+        while srv.pid_alive(pid):
+            time.sleep(0.05)
+        assert sorted(log.read_text().split()) == ["err", "hello"]
+
+    def test_a_program_that_does_not_exist_is_said_without_a_traceback(
+        self, tmp_path: Path
+    ) -> None:
+        with pytest.raises(srv.ServerError, match="could not start"):
+            srv.spawn([str(tmp_path / "no-such-program")], tmp_path / "x.log")
+
+    def test_a_server_that_dies_while_starting_points_at_its_log(self, tmp_path: Path) -> None:
+        log = tmp_path / "x.log"
+        pid = srv.spawn([sys.executable, "-c", "raise SystemExit(3)"], log)
+        with pytest.raises(srv.ServerError, match=r"exited while starting.*x\.log"):
+            srv.wait_until_healthy(free_port_range().start, pid, log, timeout=10)
+
+    def test_a_server_that_never_answers_gives_up(self, tmp_path: Path) -> None:
+        log = tmp_path / "x.log"
+        pid = srv.spawn([sys.executable, "-c", "import time; time.sleep(30)"], log)
+        try:
+            with pytest.raises(srv.ServerError, match="did not become ready"):
+                srv.wait_until_healthy(free_port_range().start, pid, log, timeout=0.6)
+        finally:
+            srv.terminate(pid, grace=2)

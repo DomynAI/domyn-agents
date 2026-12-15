@@ -911,9 +911,13 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
                                 if self.use_stop
                                 else "write your answer to the user as plain text"
                             )
+                            # A user message, never a system one: a chat template may
+                            # accept a system message only at the start (Domyn-Edge's
+                            # raises "System message must be at the beginning"), and
+                            # this one lands in the middle of the conversation.
                             messages.append(
                                 LLMMessage(
-                                    role="system",
+                                    role="user",
                                     content=(
                                         "Your last response contained neither text nor a "
                                         f"tool call. If you have finished, {finish}. "

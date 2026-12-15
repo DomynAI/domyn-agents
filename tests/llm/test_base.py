@@ -38,8 +38,19 @@ def _rejection(status: int, body: str) -> httpx.HTTPStatusError:
         "(at least 1) is longer than the maximum model length of 65536. Make sure that "
         "`max_model_len` is no smaller than the number of text tokens (prompt + requested "
         "output tokens).",
+        # llama.cpp's server.
+        '{"error":{"code":400,"message":"request (32815 tokens) exceeds the available '
+        'context size (32768 tokens), try increasing it","type":"exceed_context_size_error"}}',
     ],
-    ids=["gateway", "vllm", "openai-code", "openai-text", "anthropic", "vllm-engine"],
+    ids=[
+        "gateway",
+        "vllm",
+        "openai-code",
+        "openai-text",
+        "anthropic",
+        "vllm-engine",
+        "llama-cpp-server",
+    ],
 )
 def test_a_prompt_too_long_is_recognised(body: str) -> None:
     assert is_context_overflow(_rejection(400, body)) is True
@@ -136,6 +147,13 @@ def test_an_error_without_a_response_is_not_overflow() -> None:
             'Got=40123Model=hosted_vllm/Qwen/Qwen3-32B, Max Input Tokens=40960, Got=40123"}}',
             40960,
         ),
+        (
+            # llama.cpp's server, verbatim (HTTP 400, type exceed_context_size_error).
+            '{"error":{"code":400,"message":"request (32815 tokens) exceeds the available '
+            'context size (32768 tokens), try increasing it","type":"exceed_context_size_error",'
+            '"n_prompt_tokens":32815,"n_ctx":32768}}',
+            32768,
+        ),
     ],
     ids=[
         "gateway",
@@ -144,6 +162,7 @@ def test_an_error_without_a_response_is_not_overflow() -> None:
         "anthropic",
         "vllm-engine-via-gateway",
         "litellm-pre-call",
+        "llama-cpp-server",
     ],
 )
 def test_a_rejection_that_states_the_window_gives_it(body: str, window: int) -> None:

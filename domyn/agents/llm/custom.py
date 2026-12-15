@@ -53,6 +53,7 @@ class CustomLLMProvider(BaseLLMProvider):
     # The OpenAI-compatible servers of thinking models (vLLM, SGLang, DeepSeek's
     # API) read the reasoning back from the assistant messages.
     reasoning_content_key: ClassVar[str | None] = "reasoning_content"
+    reads_server_props: ClassVar[bool] = True
 
     def model_post_init(self, context: Any, /) -> None:
         if not self.name:

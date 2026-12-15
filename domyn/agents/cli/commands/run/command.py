@@ -5,7 +5,7 @@ import inspect
 import shlex
 import sys
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -36,11 +36,21 @@ from domyn.agents.interfaces.cli.config import (
     unique_paths,
     with_builtin_skills_read_only,
 )
+from domyn.agents.interfaces.cli.local_engine import (
+    ALLOW_DOWNLOAD_ENV,
+    ALLOW_DOWNLOAD_HELP,
+    STOP_ENGINE_ENV,
+    STOP_ENGINE_HELP,
+    LocalEnginePolicy,
+    prepare_local_providers,
+    stopped_or_hint,
+)
 from domyn.agents.interfaces.cli.prompt import interactive_terminal
 from domyn.agents.interfaces.cli.repl import APPLICATION_NAME, USER_ID, Repl
 from domyn.agents.interfaces.cli.setup import run_setup
 from domyn.agents.interfaces.cli.update_check import update_notice
 from domyn.agents.llm.context_window import has_assumed_window
+from domyn.agents.llm.engines import LocalEngineError
 from domyn.agents.loader import load_application_from_config_new, load_from_file
 from domyn.agents.logger import get_logger
 from domyn.agents.resources.source_entries import combine_sources
@@ -271,8 +281,13 @@ async def start_session(
     single_turn: bool = False,
     steering: bool = True,
     extra_skills: tuple[Path, ...] = (),
+    local_engine: LocalEnginePolicy | None = None,
 ) -> int:
     """Print the status line, then hand over to the REPL.
+
+    A ``type: local`` provider is prepared first (its server found or started, the model
+    downloaded when ``local_engine`` allows), and when the session ends the server is left
+    running with a line saying how to stop it, or stopped on request.
 
     ``auto_approve``, ``single_turn`` and ``steering`` go to the `Repl` as they are:
     `domyn run-headless` turns the first two on and the third off.
@@ -300,6 +315,59 @@ async def start_session(
     if _runs_from_home_in_a_container(agent):
         console.print(_home_text(config_file), style=theme.style("warning"), highlight=False)
 
+    policy = local_engine or LocalEnginePolicy()
+    try:
+        local_servers = await prepare_local_providers(agent, console, theme, policy)
+    except LocalEngineError as exc:
+        console.print(f"  {exc}", style=theme.style("error"), highlight=False, markup=False)
+        await agent.close()
+        return 1
+    try:
+        return await _run_session(
+            agent,
+            theme,
+            initial_prompt=initial_prompt,
+            verbose=verbose,
+            show_status=show_status,
+            config=config,
+            config_file=config_file,
+            resume=resume,
+            resuming=resuming,
+            run_command=run_command,
+            reload=reload,
+            voice=voice,
+            auto_approve=auto_approve,
+            single_turn=single_turn,
+            steering=steering,
+            extra_skills=extra_skills,
+            prepare_agent=functools.partial(
+                prepare_local_providers, console=console, theme=theme, policy=policy
+            ),
+        )
+    finally:
+        stopped_or_hint(console, theme, local_servers, policy)
+
+
+async def _run_session(
+    agent: Agent,
+    theme: Theme,
+    *,
+    initial_prompt: str | None,
+    verbose: bool,
+    show_status: bool,
+    config: dict[str, Any] | None,
+    config_file: Path | None,
+    resume: str | None,
+    resuming: bool,
+    run_command: str,
+    reload: Callable[[], Awaitable[tuple[Agent, dict[str, Any]]]] | None,
+    voice: bool,
+    auto_approve: bool,
+    single_turn: bool,
+    steering: bool,
+    extra_skills: tuple[Path, ...],
+    prepare_agent: Callable[[Any], Awaitable[object]],
+) -> int:
     # Read once, for the status line and for the warning below: each listed skill file
     # is parsed here once and not once per use.
     index = await _startup_index(agent)
@@ -374,6 +442,7 @@ async def start_session(
         resumed=resumed,
         run_command=run_command,
         reload=reload,
+        prepare_agent=prepare_agent,
         enable_steering=steering,
         auto_approve=auto_approve,
         single_turn=single_turn,
@@ -805,6 +874,8 @@ class SessionOptions:
     expand_skills: bool = False
     skill_sections: bool = False
     extra_skills: tuple[Path, ...] = ()
+    local_engine: LocalEnginePolicy = field(default_factory=LocalEnginePolicy)
+    """What a reload may do for a ``type: local`` provider (download, ...)."""
 
 
 def configure_session_agent(
@@ -884,6 +955,12 @@ async def load_session_agent(path: Path, options: SessionOptions) -> tuple[Agent
     # agent had neither the default window nor the `max_tokens` assigning it lowers.
     if path.resolve() == config_path().resolve():
         await apply_context_window(getattr(agent, "llm_provider", None))
+    # A configuration that changed to (or still names) a local model: bind it to the
+    # running server, which is found as it is. Raises with what to do, and the session
+    # keeps the agent it has.
+    await prepare_local_providers(
+        agent, console, Theme.build(allow_animation=False), options.local_engine
+    )
     return configure_session_agent(agent, options), raw
 
 
@@ -928,6 +1005,12 @@ def run_command(
     project: ProjectOption = None,
     voice: bool = typer.Option(
         False, "--voice", help="Talk instead of typing: hold space to speak (needs the audio extra)"
+    ),
+    allow_local_download: bool = typer.Option(
+        False, "--allow-local-download", envvar=ALLOW_DOWNLOAD_ENV, help=ALLOW_DOWNLOAD_HELP
+    ),
+    stop_local_engine: bool = typer.Option(
+        False, "--stop-local-engine", envvar=STOP_ENGINE_ENV, help=STOP_ENGINE_HELP
     ),
 ) -> None:
     """Run an agent interactively, or send it a single prompt.
@@ -1044,6 +1127,9 @@ def run_command(
         expand_skills=expand_skills,
         skill_sections=skill_sections,
         extra_skills=tuple(skills or ()),
+        local_engine=LocalEnginePolicy(
+            allow_download=allow_local_download, stop_on_exit=stop_local_engine
+        ),
     )
     try:
         if file is None:
@@ -1100,6 +1186,7 @@ def run_command(
                 ),
                 voice=voice,
                 extra_skills=options.extra_skills,
+                local_engine=options.local_engine,
             )
         )
         raise typer.Exit(exit_code)

@@ -1,0 +1,221 @@
+"""What a session says and asks about running Domyn Edge on this machine.
+
+``LocalEngine`` (``llm/engines``) does the work and never prompts; this module is the
+terminal around it, shared by ``domyn run``, ``run-headless``, ``serve`` and ``connect``:
+
+* find the agents' ``type: local`` providers and prepare each one before the first turn;
+* ask before downloading when a person is there to ask, refuse when nobody is
+  (``--allow-local-download`` is the permission);
+* say, when the session ends, that the server stays up and how to stop it, or stop it
+  when ``--stop-local-engine`` asked for that and this session started it.
+"""
+
+import asyncio
+from dataclasses import dataclass
+from typing import Any
+
+from rich.console import Console
+from rich.progress import (
+    BarColumn,
+    DownloadColumn,
+    Progress,
+    TaskID,
+    TextColumn,
+    TransferSpeedColumn,
+)
+
+from domyn.agents.interfaces.cli.prompt import interactive_terminal
+from domyn.agents.interfaces.cli.theme import Theme
+from domyn.agents.llm.engines import (
+    Download,
+    DownloadNotAllowedError,
+    LocalEngine,
+    LocalEngineError,
+    RunningServer,
+    human,
+)
+from domyn.agents.llm.engines.fit import need_bytes
+from domyn.agents.llm.local import LocalProvider
+
+ALLOW_DOWNLOAD_ENV = "DOMYN_ALLOW_LOCAL_DOWNLOAD"
+STOP_ENGINE_ENV = "DOMYN_STOP_LOCAL_ENGINE"
+
+ALLOW_DOWNLOAD_HELP = (
+    "Let a local model (provider type `local`) download what it needs, the llama.cpp "
+    "server and the model, without asking. Without it, an interactive run asks and a "
+    "non-interactive one stops and says what to run."
+)
+STOP_ENGINE_HELP = (
+    "When this ends, stop the local model's server if this command started it. "
+    "By default it stays running for the next session."
+)
+
+
+@dataclass(frozen=True)
+class LocalEnginePolicy:
+    allow_download: bool = False
+    stop_on_exit: bool = False
+
+
+def local_providers(agent: Any) -> list[LocalProvider]:
+    """The ``type: local`` providers of ``agent`` and every sub-agent, each once."""
+    found: list[LocalProvider] = []
+    seen: set[int] = set()
+
+    def walk(one: Any) -> None:
+        if one is None or id(one) in seen:
+            return
+        seen.add(id(one))
+        provider = getattr(one, "llm_provider", None)
+        if isinstance(provider, LocalProvider) and provider not in found:
+            found.append(provider)
+        for sub in getattr(one, "sub_agents", None) or ():
+            walk(sub)
+
+    walk(agent)
+    return found
+
+
+class _Downloads:
+    """Progress bars for the downloads a preparation makes, drawn from its thread."""
+
+    def __init__(self, console: Console) -> None:
+        self._progress = Progress(
+            TextColumn("  {task.description}"),
+            BarColumn(bar_width=30),
+            DownloadColumn(),
+            TransferSpeedColumn(),
+            console=console,
+            transient=True,
+        )
+        self._tasks: dict[str, TaskID] = {}
+
+    def __enter__(self) -> "_Downloads":
+        self._progress.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._progress.stop()
+
+    def __call__(self, what: str, done: int, total: int) -> None:
+        task = self._tasks.get(what)
+        if task is None:
+            task = self._tasks[what] = self._progress.add_task(what, total=total)
+        self._progress.update(task, completed=done, total=total)
+
+
+def _describe(pending: list[Download]) -> str:
+    return " and ".join(f"{item.what} ({human(item.size)})" for item in pending)
+
+
+def _ask_to_download(console: Console, theme: Theme, pending: list[Download]) -> bool:
+    """One yes/no question, asked in the line editor every question of the CLI uses."""
+    from domyn.agents.interfaces.cli.prompt import read_line
+
+    console.print(
+        f"  Domyn Edge runs on this machine and needs to download {_describe(pending)}. "
+        "This happens once.",
+        style=theme.style("meta"),
+        highlight=False,
+        markup=False,
+    )
+    answer = read_line(console, "  Download now? [Y/n]: ").strip().lower()
+    return answer in ("", "y", "yes")
+
+
+async def prepare_local_providers(
+    agent: Any,
+    console: Console,
+    theme: Theme,
+    policy: LocalEnginePolicy,
+    *,
+    engine: LocalEngine | None = None,
+) -> list[RunningServer]:
+    """Prepare every local provider of ``agent``: find or start the server, download
+    first when allowed. Raises ``LocalEngineError`` with what the person should do."""
+    providers = local_providers(agent)
+    if not providers:
+        return []
+    engine = engine or LocalEngine()
+    allow = policy.allow_download
+    if not allow and interactive_terminal():
+        pending = await asyncio.to_thread(_pending_or_none, engine)
+        if pending:
+            if not _ask_to_download(console, theme, pending):
+                raise DownloadNotAllowedError(
+                    "Domyn Edge was not downloaded. Run `domyn setup` to choose another "
+                    "model provider."
+                )
+            allow = True
+
+    def notice(message: str) -> None:
+        console.print(f"  {message}", style=theme.style("meta"), highlight=False, markup=False)
+
+    servers: list[RunningServer] = []
+    with _Downloads(console) as downloads:
+        for provider in providers:
+            servers.append(
+                await provider.prepare(
+                    allow_download=allow,
+                    on_notice=notice,
+                    on_progress=downloads,
+                    engine=engine,
+                )
+            )
+    return servers
+
+
+def _pending_or_none(engine: LocalEngine) -> list[Download]:
+    """What would be downloaded, ``[]`` when nothing or when the question cannot be
+    answered here (a machine too small is reported by the start itself)."""
+    try:
+        return engine.pending()
+    except LocalEngineError:
+        return []
+
+
+def stopped_or_hint(
+    console: Console,
+    theme: Theme,
+    servers: list[RunningServer],
+    policy: LocalEnginePolicy,
+    *,
+    engine: LocalEngine | None = None,
+) -> None:
+    """The last line about the local server: stopped, left alone, or still running."""
+    if not servers:
+        return
+    engine = engine or LocalEngine()
+    style = theme.style("meta")
+    if policy.stop_on_exit:
+        if any(server.started_here for server in servers):
+            try:
+                stopped = engine.stop()
+                console.print(
+                    "  Domyn Edge stopped." if stopped else "  Domyn Edge was no longer running.",
+                    style=style,
+                    highlight=False,
+                )
+            except LocalEngineError as exc:
+                console.print(f"  {exc}", style=theme.style("warning"), highlight=False)
+        else:
+            console.print(
+                "  Domyn Edge was already running, so it was left running.",
+                style=style,
+                highlight=False,
+            )
+        return
+    console.print(f"  {running_hint(engine)}", style=style, highlight=False, markup=False)
+
+
+def running_hint(engine: LocalEngine) -> str:
+    state = engine.current()
+    if state is None:
+        return "Domyn Edge is still running. Stop it with: domyn engine stop"
+    file = engine.model.file_for(state.quant)
+    size = f", about {human(need_bytes(engine.model, file, state.context))}" if file else ""
+    return (
+        f"Domyn Edge is still running on port {state.port} ({state.context // 1024}k context"
+        f"{size}; it unloads after {state.idle_seconds // 60} min idle). "
+        "Stop it with: domyn engine stop"
+    )

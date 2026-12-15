@@ -1,0 +1,418 @@
+"""``LocalEngine``: finding or installing the server, fitting, starting it, sharing it.
+
+Driven with a fake ``llama-server`` (``fake_llama.py``) and a one-line model file, so the
+real lifecycle runs — a process is started, outlives the call, is found by the next
+engine, stopped — without a download or a model. A real model and server are checked by
+hand (``plans/edge``), never by the suite.
+"""
+
+import contextlib
+import dataclasses
+import hashlib
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from domyn.agents.llm.engines import (
+    DoesNotFitError,
+    DownloadNotAllowedError,
+    LocalEngine,
+    LocalEngineError,
+)
+from domyn.agents.llm.engines import local_engine as le
+from domyn.agents.llm.engines import server as srv
+from domyn.agents.llm.engines.fit import fit
+from domyn.agents.llm.engines.hardware import Hardware
+from domyn.agents.llm.engines.manifest import GIB, MIB, ModelFile, load_model
+
+from .fake_llama import free_port_range, write_fake_llama
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the fake server is a script")
+
+MODEL_BYTES = b"gguf"
+MAC = Hardware("macos", "arm64", False, 64 * GIB, "metal")
+
+
+def _tiny_model():
+    file = ModelFile(
+        name="domyn-edge-q8_0.gguf",
+        quant="q8_0",
+        size=len(MODEL_BYTES),
+        sha256=hashlib.sha256(MODEL_BYTES).hexdigest(),
+        weights_bytes=GIB // 4,
+        auto=True,
+        evaluated=True,
+    )
+    return dataclasses.replace(load_model(), files=(file,))
+
+
+@pytest.fixture
+def engine(tmp_path: Path) -> LocalEngine:
+    """An engine with the fake server installed where a download would put it and the
+    model file in place: nothing to download."""
+    built = LocalEngine(
+        engines_dir=tmp_path / "engines",
+        models_dir=tmp_path / "models",
+        model=_tiny_model(),
+        hardware=MAC,
+        ports=free_port_range(),
+    )
+    write_fake_llama(built._engine_root(built._asset()) / "llama-b13304" / "llama-server")
+    model = built.model_path(built.model.files[0])
+    model.parent.mkdir(parents=True)
+    model.write_bytes(MODEL_BYTES)
+    return built
+
+
+@pytest.fixture(autouse=True)
+def _stop_servers(engine: LocalEngine):
+    yield
+    with contextlib.suppress(LocalEngineError):
+        engine.stop()
+
+
+class TestStartingTheServer:
+    def test_it_is_started_detached_recorded_and_answers(self, engine: LocalEngine) -> None:
+        notices: list[str] = []
+
+        running = engine.ensure_running(on_notice=notices.append)
+
+        assert running.started_here and running.alias == "domyn-edge"
+        assert running.port in free_port_range()
+        assert running.url == f"http://127.0.0.1:{running.port}/v1/chat/completions"
+        state = srv.read_state(engine.state_file)
+        assert state is not None and state.pid == running.pid and state.port == running.port
+        assert srv.healthy(running.port)
+        assert any("stays running" in note for note in notices)
+
+    def test_the_context_is_the_precise_fit_of_what_llama_cpp_reports_it_can_use(
+        self, engine: LocalEngine
+    ) -> None:
+        running = engine.ensure_running()
+
+        expected = fit(engine.model, 20000 * MIB)
+        assert expected is not None and running.context == expected.context
+        state = srv.read_state(engine.state_file)
+        assert state is not None and state.kv_type == expected.kv_type
+        assert (state.build, state.variant, state.quant) == (13304, "metal", "q8_0")
+
+    def test_the_command_has_the_flags_the_plan_says(self, engine: LocalEngine) -> None:
+        plan = fit(engine.model, 20000 * MIB)
+        assert plan is not None
+        command = engine.command(Path("/x/llama-server"), plan, Path("/m.gguf"), 19050, MAC)
+
+        joined = " ".join(command)
+        for flag in (
+            "--alias domyn-edge", "--host 127.0.0.1", "--port 19050", f"-c {plan.context}",
+            "-np 1", "-fa on", "--jinja", "--sleep-idle-seconds 900", "--no-webui",
+            "--no-slots", "--temp 1", "--top-p 0.95", "--top-k 20", "--min-p 0", "-ngl 99",
+        ):  # fmt: skip
+            assert flag in joined
+        assert "--api-key" not in joined
+        cpu = Hardware("linux", "x64", False, 64 * GIB, "cpu")
+        assert "-ngl" not in engine.command(Path("/x"), plan, Path("/m"), 1, cpu)
+
+    def test_a_second_engine_finds_the_server_the_first_left_running(
+        self, engine: LocalEngine, tmp_path: Path
+    ) -> None:
+        first = engine.ensure_running()
+        again = LocalEngine(
+            engines_dir=engine.engines_dir,
+            models_dir=engine.models_dir,
+            model=engine.model,
+            hardware=MAC,
+            ports=free_port_range(),
+        )
+
+        second = again.ensure_running()
+
+        assert not second.started_here
+        assert (second.pid, second.port, second.context) == (first.pid, first.port, first.context)
+
+    def test_reuse_needs_no_download_fit_or_engine(self, engine: LocalEngine) -> None:
+        engine.ensure_running()
+        # Everything a start would need is gone, and a running server is still found.
+        for path in (engine.engines_dir / "llama.cpp", engine.models_dir):
+            import shutil
+
+            shutil.rmtree(path)
+        assert engine.pending() == []
+        assert engine.ensure_running().started_here is False
+
+    def test_two_starts_at_once_load_the_model_once(self, engine: LocalEngine) -> None:
+        results: list[le.RunningServer] = []
+
+        def start() -> None:
+            results.append(engine.ensure_running())
+
+        threads = [threading.Thread(target=start) for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert sorted(r.started_here for r in results) == [False, False, True]
+        assert len({r.pid for r in results}) == 1
+
+    def test_a_server_that_died_is_started_again(self, engine: LocalEngine) -> None:
+        first = engine.ensure_running()
+        srv.terminate(first.pid, grace=5)
+
+        second = engine.ensure_running()
+
+        assert second.started_here and second.pid != first.pid
+
+    def test_a_port_someone_else_holds_is_not_ours_and_not_adopted(
+        self, engine: LocalEngine
+    ) -> None:
+        # No state file, and a server that answers as `domyn-edge` on a port of the range:
+        # it may be anyone's, so nothing is sent to it. A new one starts on a free port.
+        impostor = write_fake_llama(engine.engines_dir / "impostor" / "llama-server")
+        port = engine.ports.start
+        pid = srv.spawn(
+            [str(impostor), "--port", str(port), "--alias", "domyn-edge", "-c", "1024"],
+            engine.engines_dir / "impostor.log",
+        )
+        try:
+            deadline = __import__("time").monotonic() + 10
+            while not srv.healthy(port) and __import__("time").monotonic() < deadline:
+                __import__("time").sleep(0.05)
+
+            running = engine.ensure_running()
+
+            assert running.started_here and running.port != port
+        finally:
+            srv.terminate(pid, grace=5)
+
+    def test_a_server_that_dies_while_starting_is_reported_with_its_log(
+        self, engine: LocalEngine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = engine.command
+
+        def crashing(*args, **kwargs):
+            return [*real(*args, **kwargs), "--crash"]
+
+        monkeypatch.setattr(engine, "command", crashing)
+
+        with pytest.raises(LocalEngineError, match=r"exited while starting.*\.log"):
+            engine.ensure_running()
+
+        assert srv.read_state(engine.state_file) is None
+
+
+class TestWhatDoesNotFit:
+    def test_a_small_machine_is_told_how_much_is_needed_and_to_choose_another_provider(
+        self, engine: LocalEngine
+    ) -> None:
+        engine._hardware = Hardware("macos", "arm64", False, 4 * GIB, "metal")
+        engine.model = load_model()
+
+        with pytest.raises(DoesNotFitError, match=r"needs about .* GiB.*domyn setup") as raised:
+            engine.ensure_running()
+
+        assert raised.value.needed and raised.value.available
+        assert raised.value.needed > raised.value.available
+        assert srv.read_state(engine.state_file) is None
+
+    def test_memory_that_cannot_be_read_is_said_not_guessed(self, engine: LocalEngine) -> None:
+        engine._hardware = Hardware("macos", "arm64", False, 0, "metal")
+        with pytest.raises(LocalEngineError, match="Could not read how much memory"):
+            engine.check_fits()
+
+    def test_the_precise_fit_can_refuse_what_the_coarse_one_allowed(
+        self, engine: LocalEngine, tmp_path: Path
+    ) -> None:
+        # The OS says plenty; llama.cpp says almost nothing is free.
+        write_fake_llama(
+            engine._engine_root(engine._asset()) / "llama-b13304" / "llama-server",
+            memory_mib=300,
+        )
+        with pytest.raises(DoesNotFitError, match="free for it right now"):
+            engine.ensure_running()
+
+    def test_an_unsupported_machine_is_a_clear_error(self, tmp_path: Path, monkeypatch) -> None:
+        from domyn.agents.llm.engines import hardware
+
+        monkeypatch.setattr(hardware, "PLATFORM", "darwin")
+        monkeypatch.setattr(hardware.platform, "machine", lambda: "x86_64")
+        bare = LocalEngine(engines_dir=tmp_path / "e", models_dir=tmp_path / "m")
+        with pytest.raises(LocalEngineError, match="Intel Macs"):
+            bare.check_fits()
+
+
+class TestDownloads:
+    @pytest.fixture
+    def bare(self, tmp_path: Path) -> LocalEngine:
+        """Nothing installed, nothing downloaded."""
+        return LocalEngine(
+            engines_dir=tmp_path / "e",
+            models_dir=tmp_path / "m",
+            model=_tiny_model(),
+            hardware=MAC,
+            ports=free_port_range(),
+        )
+
+    def test_what_a_start_would_download_is_named_with_sizes(self, bare: LocalEngine) -> None:
+        pending = bare.pending()
+        assert [item.what.split()[0] for item in pending] == ["llama.cpp", "Domyn"]
+        assert pending[0].size == bare._asset().size
+
+    def test_nothing_is_downloaded_unless_someone_said_so(self, bare: LocalEngine) -> None:
+        with pytest.raises(DownloadNotAllowedError) as raised:
+            bare.ensure_running()
+
+        message = str(raised.value)
+        assert "domyn engine install" in message and "--allow-local-download" in message
+        assert "llama.cpp b13304" in message
+        assert not (bare.engines_dir / "llama.cpp").exists()
+
+    def test_a_confirmation_that_says_no_downloads_nothing(self, bare: LocalEngine) -> None:
+        asked: list[list[le.Download]] = []
+
+        def refuse(pending: list[le.Download]) -> bool:
+            asked.append(pending)
+            return False
+
+        with pytest.raises(DownloadNotAllowedError, match="was not downloaded"):
+            bare.ensure_running(confirm=refuse)
+        assert len(asked) == 1 and len(asked[0]) == 2
+
+    def test_a_confirmation_that_says_yes_goes_on_to_download(
+        self, bare: LocalEngine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        downloaded: list[str] = []
+
+        def fake_download(url: str, destination: Path, **_: object) -> Path:
+            downloaded.append(url)
+            raise le.TransferError("stopped for the test")
+
+        monkeypatch.setattr(le, "download", fake_download)
+
+        with pytest.raises(LocalEngineError, match="stopped for the test"):
+            bare.ensure_running(confirm=lambda pending: True)
+
+        assert downloaded and "ggml-org/llama.cpp" in downloaded[0]
+
+    def test_a_missing_model_alone_is_what_is_asked_for(self, engine: LocalEngine) -> None:
+        engine.model_path(engine.model.files[0]).unlink()
+        assert [item.what for item in engine.pending()] == ["Domyn Edge (q8_0)"]
+
+    def test_install_fetches_and_starts_nothing(
+        self, bare: LocalEngine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fake_download(url: str, destination: Path, **_: object) -> Path:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.name.endswith(".gguf"):
+                destination.write_bytes(MODEL_BYTES)
+            return destination
+
+        def fake_extract(archive: Path, destination: Path) -> None:
+            write_fake_llama(destination / "llama-b13304" / "llama-server")
+
+        monkeypatch.setattr(le, "download", fake_download)
+        monkeypatch.setattr(le, "extract_archive", fake_extract)
+
+        file = bare.install()
+
+        assert file.quant == "q8_0" and bare._model_present(file)
+        assert bare.installed_engine() is not None
+        assert bare.current() is None
+        assert not (bare.engines_dir / "downloads" / bare._asset().name).exists()
+
+
+class TestTheEngineOnPath:
+    def test_a_new_enough_one_is_used_and_an_old_one_is_not(
+        self, engine: LocalEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        new = write_fake_llama(tmp_path / "new" / "llama-server", build=13000)
+        old = write_fake_llama(tmp_path / "old" / "llama-server", build=12000)
+
+        monkeypatch.setattr(le, "on_path", lambda: str(new))
+        assert engine.installed_engine() == new
+
+        monkeypatch.setattr(le, "on_path", lambda: str(old))
+        assert engine.installed_engine() != old  # the pinned build under the engines folder
+
+    def test_a_binary_that_will_not_say_its_build_is_not_trusted(self, tmp_path: Path) -> None:
+        script = tmp_path / "llama-server"
+        script.write_text("#!/bin/sh\nexit 1\n")
+        script.chmod(0o755)
+        assert le.build_of(script) is None
+        assert le.build_of(tmp_path / "missing") is None
+
+
+class TestStatusStopRemove:
+    def test_status_says_what_runs_and_what_is_installed(self, engine: LocalEngine) -> None:
+        assert not engine.status().running
+        engine.ensure_running()
+
+        status = engine.status()
+
+        assert status.running and status.state is not None and not status.sleeping
+        assert status.engines == [f"b13304-{MAC.asset_key}"]
+        assert status.models == ["domyn-edge-q8_0"]
+
+    def test_stop_ends_the_server_and_forgets_it(self, engine: LocalEngine) -> None:
+        running = engine.ensure_running()
+
+        assert engine.stop() is True
+
+        assert not srv.pid_alive(running.pid)
+        assert not engine.state_file.exists()
+        assert engine.stop() is False
+
+    def test_a_server_found_without_a_record_is_named_but_not_killed(
+        self, engine: LocalEngine
+    ) -> None:
+        stray = write_fake_llama(engine.engines_dir / "stray" / "llama-server")
+        port = engine.ports.start
+        pid = srv.spawn(
+            [str(stray), "--port", str(port), "--alias", "domyn-edge"], engine.engines_dir / "s.log"
+        )
+        try:
+            deadline = __import__("time").monotonic() + 10
+            while not srv.healthy(port) and __import__("time").monotonic() < deadline:
+                __import__("time").sleep(0.05)
+            # `stop` probes the real range: point it at the test's.
+            import domyn.agents.llm.engines.server as server_module
+
+            original = server_module.PORT_RANGE
+            server_module.find_running.__defaults__ = (engine.ports,)
+            try:
+                with pytest.raises(LocalEngineError, match="not recorded"):
+                    engine.stop()
+            finally:
+                server_module.find_running.__defaults__ = (original,)
+            assert srv.pid_alive(pid)
+        finally:
+            srv.terminate(pid, grace=5)
+
+    def test_remove_stops_and_deletes_the_engine_and_the_model(self, engine: LocalEngine) -> None:
+        running = engine.ensure_running()
+
+        removed = engine.remove()
+
+        assert not srv.pid_alive(running.pid)
+        assert not (engine.engines_dir / "llama.cpp").exists()
+        assert not any(engine.models_dir.glob("domyn-edge-*"))
+        assert not engine.log_file.exists()
+        assert len(removed) >= 2
+
+    def test_remove_can_keep_the_model(self, engine: LocalEngine) -> None:
+        engine.remove(keep_model=True)
+
+        assert not (engine.engines_dir / "llama.cpp").exists()
+        assert engine._model_present(engine.model.files[0])
+
+    def test_remove_leaves_other_things_in_the_models_folder_alone(
+        self, engine: LocalEngine
+    ) -> None:
+        other = engine.models_dir / "parakeet-int8"
+        other.mkdir()
+        (other / "model.onnx").write_text("x")
+
+        engine.remove()
+
+        assert (other / "model.onnx").exists()

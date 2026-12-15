@@ -112,6 +112,38 @@ def models_url(endpoint: str | None) -> str | None:
     return None
 
 
+def props_url(endpoint: str | None) -> str | None:
+    """The ``/props`` of the llama.cpp server behind an OpenAI-style endpoint, or ``None``
+    when the URL has another shape. The route sits at the server's root, beside ``/v1``,
+    not under it."""
+    if not endpoint:
+        return None
+    endpoint = endpoint.rstrip("/")
+    for suffix in ("/chat/completions", "/responses", "/completions"):
+        if endpoint.endswith(suffix):
+            root = endpoint[: -len(suffix)]
+            return root.removesuffix("/v1") + "/props"
+    return None
+
+
+def window_from_props(props: Any) -> int | None:
+    """The window a llama.cpp server runs with: ``n_ctx`` of its default generation
+    settings, the room one request has (the slot's context, which with several slots is
+    the window divided among them). ``None`` for any other reply: only that shape is
+    trusted, so a server that answers ``/props`` with something else is not guessed at."""
+    if not isinstance(props, Mapping):
+        return None
+    settings = props.get("default_generation_settings")
+    if not isinstance(settings, Mapping):
+        return None
+    return positive_int(settings.get("n_ctx"))
+
+
+async def window_from_server_props(url: str, headers: Mapping[str, str]) -> int | None:
+    """The window ``url`` (a llama.cpp ``/props``) states."""
+    return window_from_props(await get_json(url, headers))
+
+
 def window_from_model_entry(entry: Mapping[str, Any]) -> int | None:
     """The window one ``/models`` entry states, in the spellings servers use: LiteLLM's
     ``max_input_tokens``, vLLM's ``max_model_len`` (the whole window), OpenRouter's
