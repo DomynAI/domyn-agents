@@ -11,6 +11,7 @@ from typing import Any, Literal
 from pydantic import ConfigDict, Field, PrivateAttr
 
 from domyn.agents.core import ApprovalType
+from domyn.agents.core.tool_context import bind_tool_context
 from domyn.agents.core.utils import (
     CodeFromConfigDisabledError,
     SerializedCallable,
@@ -284,13 +285,18 @@ class FunctionTool(BaseTool):
     async def execute(self, **kwargs: Any) -> ToolResult:
         """Execute the function with given parameters."""
         try:
-            kwargs = {
-                k: deepcopy(
-                    v
-                )  # Ensure that a tool can not modify kwargs (e.g. state) in place without returning it
-                for k, v in kwargs.items()
-                if k in list(inspect.signature(self.callable_function).parameters.keys())
-            }
+            incoming = kwargs
+            kwargs = bind_tool_context(
+                self.callable_function,
+                incoming,
+                {
+                    k: v
+                    for k, v in kwargs.items()
+                    if k in list(inspect.signature(self.callable_function).parameters.keys())
+                },
+            )
+            # Ensure that a tool can not modify kwargs (e.g. state) in place without returning it
+            kwargs = {k: deepcopy(v) for k, v in kwargs.items()}
 
             config_params = {param.name: param.value for param in self.config_params}
 

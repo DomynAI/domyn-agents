@@ -52,6 +52,30 @@ def get_forecast(city: Annotated[str, "The city name"], days: int = 1) -> str:
 
 The function can be sync or async. What it returns is what the model reads as the tool's result.
 
+### What the runner gives a tool
+
+Besides the model's arguments, a tool can receive values only the runner knows: who the user is, which conversation it runs in, the conversation's state. Declare a parameter annotated `ToolContext`, under any name, to receive them all:
+
+```python
+from domyn.agents.tools import ToolContext
+
+
+async def my_orders(status: str, ctx: ToolContext) -> str:
+    """List the user's orders.
+
+    Args:
+        status: Which orders, `open` or `closed`.
+    """
+    orders = await fetch_orders(user=ctx.run_config["user_id"], status=status)
+    return format_orders(orders)
+```
+
+`ctx` is not part of the tool's arguments: the model never sees it and cannot set it. A `ToolContext` has `conversation_id`, `user_id`, `agent_name`, `agent_call_id` (the call to a sub-agent the tool runs in, empty for the agent the conversation is addressed to), `call_id`, `run_config` (what the application passed to `Runner.run`, read-only: changing it raises a `TypeError`, `dict(ctx.run_config)` is a copy you can change), `state` (see [Conversation state](conversations-and-memory.md#conversation-state)) and `call_metadata` (what a `PRE_TOOL_CALL` hook added for the call). Called directly, outside a runner, the tool gets an empty one.
+
+A tool can also declare some of these by name: `run_config`, `state`, `conversation_id`, `agent_call_id` and `call_metadata`, which are left out of its arguments in the same way.
+
+The model sets only the arguments the tool declares. Anything else it sends with a call is dropped before the call is approved and run, and so is any of the names above: a value the runner supplies is always the runner's. A model sending one of them has usually been told to by something it read, a page or a file, and the runner logs a warning saying so.
+
 ### Registering a tool with `@tool`
 
 The `@tool()` decorator turns a function into a `FunctionTool` and registers it by name, so a [YAML configuration](configuration.md) can refer to it with `reference:`:

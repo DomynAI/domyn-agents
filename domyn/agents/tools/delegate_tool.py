@@ -10,6 +10,7 @@ from typing import Any, Literal
 from pydantic import ConfigDict, Field
 
 from domyn.agents.core import ApprovalType
+from domyn.agents.core.tool_context import bind_tool_context
 from domyn.agents.tools.base import BaseTool, ToolResult
 
 
@@ -167,7 +168,9 @@ class DelegateTool(BaseTool):
             # filter kwargs to only those accepted by the wrapped callable
             sig = inspect.signature(self.wrapped)
             accepted = set(sig.parameters.keys())
-            filtered = {k: v for k, v in kwargs.items() if k in accepted}
+            filtered = bind_tool_context(
+                self.wrapped, kwargs, {k: v for k, v in kwargs.items() if k in accepted}
+            )
 
             if inspect.iscoroutinefunction(self.wrapped):
                 result = await self.wrapped(**filtered)

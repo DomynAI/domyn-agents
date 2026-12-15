@@ -125,7 +125,11 @@ def build_request(
     another.
     """
     from domyn.agents.approvals.models import ApprovalRequest
+    from domyn.agents.tools.base import model_arguments
 
+    # What will execute: the runner drops the same names before calling the tool, so
+    # an argument the model added (`state`, `run_config`…) is neither approved nor run.
+    parameters, _ = model_arguments(tool, parameters)
     return ApprovalRequest(
         tool_name=getattr(tool, "name", "tool"),
         subject=compute_subject(tool, parameters),

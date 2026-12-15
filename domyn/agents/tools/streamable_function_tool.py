@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from domyn.agents.core import Part
+from domyn.agents.core.tool_context import bind_tool_context
 from domyn.agents.tools.base import ToolResult, UpdateToolResult
 from domyn.agents.tools.function_tool import FunctionTool
 
@@ -32,11 +33,15 @@ class StreamableFunctionTool(FunctionTool):
 
         state = kwargs.get("state")
 
-        kwargs = {
-            k: v
-            for k, v in kwargs.items()
-            if k in list(inspect.signature(self.callable_function).parameters.keys())
-        }
+        kwargs = bind_tool_context(
+            self.callable_function,
+            kwargs,
+            {
+                k: v
+                for k, v in kwargs.items()
+                if k in list(inspect.signature(self.callable_function).parameters.keys())
+            },
+        )
 
         config_params = {param.name: param.value for param in self.config_params}
 

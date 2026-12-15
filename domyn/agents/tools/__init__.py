@@ -4,6 +4,7 @@ from enum import Enum
 from functools import reduce
 from operator import or_
 
+from domyn.agents.core.tool_context import ToolContext
 from domyn.agents.tools.base import BaseTool, ConfigParam, Param, Tool, ToolResult
 from domyn.agents.tools.delegate_tool import DelegateTool
 from domyn.agents.tools.function_tool import FunctionTool
@@ -33,6 +34,7 @@ __all__ = [
     "StreamableFunctionTool",
     "StreamableToolResult",
     "Tool",
+    "ToolContext",
     "ToolResult",
     "ToolType",
 ]

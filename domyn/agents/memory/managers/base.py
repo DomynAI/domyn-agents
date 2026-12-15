@@ -675,11 +675,19 @@ class BaseMemoryManager(BaseModel, ABC):
     async def forget(
         self, agent: BaseAgent, memory_id: str, run_config: dict[str, Any] | None = None
     ) -> str:
-        """Remove one remembered fact, by the id shown with it."""
-        if not (run_config or {}).get("user_id"):
+        """Remove one remembered fact, by the id shown with it: only one of this user's,
+        or one nobody wrote (an entry added by hand, which every user sees)."""
+        user_id = (run_config or {}).get("user_id")
+        if not user_id:
             return "Memory is not available: no user_id."
+        memory_id = memory_id.strip()
         try:
-            done = await self.delete_memory(memory_id.strip())
+            found = await self.get_memory(memory_id)
+            # Another user's memory is answered as one that does not exist: saying it
+            # exists would tell the caller something of another user's.
+            if found is None or found.user_id not in (None, user_id):
+                return f"No memory has the id {memory_id!r}."
+            done = await self.delete_memory(memory_id)
         except Exception as exc:
             get_logger().warning(f"memory: forget failed: {type(exc).__name__}")
             get_logger().debug(f"memory: forget failure detail: {exc}")
