@@ -79,7 +79,6 @@ def planner() -> ReactPlannerStrategy:
         stream=False,
         max_iterations=25,
         verbose=False,
-        _disable_structured_outputs=False,
     )
 
 

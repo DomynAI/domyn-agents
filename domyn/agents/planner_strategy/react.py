@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from httpx import HTTPError, HTTPStatusError, TimeoutException
-from pydantic import ConfigDict, Field, field_serializer, field_validator
+from pydantic import ConfigDict, Field, PrivateAttr, field_serializer, field_validator
 
 from domyn.agents.core import (
     AGENT_ERROR_CODE,
@@ -30,8 +30,9 @@ from domyn.agents.core import (
 )
 from domyn.agents.core.utils import extract_parts
 from domyn.agents.llm import BaseLLMProvider, LLMMessage, StructuredOutput
-from domyn.agents.llm.base import filter_run_config
-from domyn.agents.logger import get_logger
+from domyn.agents.llm.base import filter_run_config, is_context_overflow
+from domyn.agents.llm.context_window import deployment_key
+from domyn.agents.logger import get_logger, url_origin
 from domyn.agents.planner_strategy import ContextManagementType
 from domyn.agents.planner_strategy.base import BasePlannerStrategy
 from domyn.agents.planner_strategy.context_injection import inject_turn_context
@@ -121,7 +122,8 @@ class ReactPlannerStrategy(BasePlannerStrategy):
     name: str = "react"
     # One action per step: there is never a batch to run, so off, and refused on.
     parallel_handoffs: bool = False
-    _disable_structured_outputs: bool = False
+    # Models (`deployment_key`) that refused the grammar: it is no longer sent to them.
+    _models_without_grammar: set[tuple[str, str, str]] = PrivateAttr(default_factory=set)
 
     @field_validator("parallel_handoffs")
     @classmethod
@@ -605,8 +607,10 @@ class ReactPlannerStrategy(BasePlannerStrategy):
             otherwise None.
         """
         structured_outputs: StructuredOutput | None = None
-        supported_structured_outputs = agent.llm_provider.supported_structured_outputs
-        if (not self._disable_structured_outputs) and supported_structured_outputs:
+        provider = agent.llm_provider
+        supported_structured_outputs = provider.supported_structured_outputs
+        refused = deployment_key(provider) in self._models_without_grammar
+        if (not refused) and supported_structured_outputs:
             for structured_output_type in supported_structured_outputs:
                 structured_outputs = self.context_manager.prompting.get_structured_output_rules(
                     agent=agent,
@@ -653,25 +657,37 @@ class ReactPlannerStrategy(BasePlannerStrategy):
                     messages, structured_outputs=structured_outputs, **kwargs
                 )
                 yield response.content
-        except HTTPStatusError as f:
-            # Handle bad request or server error due to structured outputs
-            if (structured_outputs is not None) and (
-                (f.response.status_code == 400) or (f.response.status_code == 500)
+        except HTTPStatusError as error:
+            # A 5xx or a prompt too long says nothing about the grammar: only another
+            # 400 may be its refusal, and only a request without it can tell.
+            if (
+                structured_outputs is None
+                or error.response.status_code != 400
+                or is_context_overflow(error)
             ):
-                if stream:
-                    async for chunk in self.context_manager.prompting.parse_streaming_response(
-                        llm_provider.generate_streaming(messages, structured_outputs=None, **kwargs)
-                    ):
-                        yield chunk
-                else:
-                    response = await llm_provider.generate(
-                        messages, structured_outputs=None, **kwargs
-                    )
-                    yield response.content
-
-                self._disable_structured_outputs = True
-            else:
                 raise
+            logger = get_logger()
+            origin = url_origin(error.request.url)
+            logger.warning(
+                f"{origin} answered {error.response.status_code} to a request with a "
+                "grammar: retrying without it, to tell whether the grammar is the cause"
+            )
+            logger.debug(f"Request with a grammar rejected, detail: {error}")
+            if stream:
+                async for chunk in self.context_manager.prompting.parse_streaming_response(
+                    llm_provider.generate_streaming(messages, structured_outputs=None, **kwargs)
+                ):
+                    yield chunk
+            else:
+                response = await llm_provider.generate(messages, structured_outputs=None, **kwargs)
+                yield response.content
+            # A provider with no model name has no key: the grammar is tried every time.
+            if (key := deployment_key(llm_provider)) is not None:
+                self._models_without_grammar.add(key)
+                logger.warning(
+                    f"Grammar off for {llm_provider.model_name} on {origin}: "
+                    "the request went through without it"
+                )
 
     async def parse_llm_response(self, response: str) -> Any:
         """Parse the LLM output via the context manager's prompting layer."""
