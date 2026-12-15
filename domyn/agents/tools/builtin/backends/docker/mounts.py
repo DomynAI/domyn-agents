@@ -9,7 +9,7 @@ from this machine:
   a planted hook runs at the next ``git commit``, a ``core.hooksPath`` or
   ``core.fsmonitor`` entry at the next ``git status``, which IDEs run in the
   background. Masking only ``hooks`` and ``config`` was not enough: ``commondir``
-  points git at another config, and on a case-insensitive disk (macOS, Windows) a
+  points git at another config, and on a case-insensitive disk (macOS) a
   command writing ``.git/CONFIG`` wrote the host's ``.git/config`` past its mask. A
   folder mounted read-only holds under every spelling of its name; a file does not,
   so a ``.git`` file (a worktree, a submodule) is mounted at each spelling the disk
