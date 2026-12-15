@@ -68,6 +68,13 @@ LAYOUT = json.loads(
 FAMILY = "DM Sans"
 # The widest the content runs, in CSS pixels; narrower screens get the whole width.
 TEXT_WIDTH = 1100
+SIDE_PADDING = 32
+GRID_GAP = 24
+# The width to draw a chart at (`seaborn_style.figure(width=...)`): the text column, and one
+# of two charts side by side in a grid. `image()` shows a PNG at the size it was drawn, so
+# its labels have the page's body size.
+CHART_WIDTH = TEXT_WIDTH - 2 * SIDE_PADDING
+HALF_CHART_WIDTH = (CHART_WIDTH - GRID_GAP) // 2
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
@@ -159,12 +166,11 @@ def _css(page_background: str) -> str:
     rule, table_spec, box = LAYOUT["h1_rule"], LAYOUT["table"], LAYOUT["callout"]
     shadow = _rgba(surfaces["shadow_light"])
     scale = TYPOGRAPHY["scale"]
-    side_padding = 32
     # Tiles: never narrower than `tile_width`, and never more columns than `tiles()` asks for
     # (`--cols`), so 6 tiles are 3 + 3 rather than the 4 + 2 that fit. Below the width that
     # holds 4 tiles in a row, 4 tiles are 2 + 2 rather than 3 + 1.
     tile_width, tile_gap = 200, 16
-    four_tiles = 4 * tile_width + 3 * tile_gap + 2 * side_padding
+    four_tiles = 4 * tile_width + 3 * tile_gap + 2 * SIDE_PADDING
     tile_share = f"calc((100% - (var(--cols, 4) - 1) * {tile_gap}px) / var(--cols, 4) - 0.5px)"
     # A band is always on a cover background, all dark: its text takes the dark colours.
     bands = "\n".join(
@@ -175,7 +181,7 @@ def _css(page_background: str) -> str:
 * {{ box-sizing: border-box; }}
 html {{ background: {background(page_background)}; min-height: 100%; }}
 body {{ margin: 0; font-family: "{FAMILY}", system-ui, sans-serif; {_text("body")} }}
-main {{ max-width: {TEXT_WIDTH}px; margin: 0 auto; padding: 48px {side_padding}px 64px; }}
+main {{ max-width: {TEXT_WIDTH}px; margin: 0 auto; padding: 48px {SIDE_PADDING}px 64px; }}
 h1 {{ {_text("h1")} margin: {LAYOUT["text"]["h1"].get("space_before", 0)}pt 0 0; }}
 h1::after {{ content: ""; display: block; width: 48px;
   border-bottom: {max(rule["width"], 2)}px solid {color(rule["color"])};
@@ -213,7 +219,7 @@ figcaption, .source {{ {_text("caption")} margin-top: {LAYOUT["text"]["caption"]
 .callout-highlight p {{ color: inherit; }}
 .callout-light {{ background: {color(box["light"]["fill"])}; color: {color(box["light"]["text"])};
   border: {box["light"]["outline_width"]}px solid {color(box["light"]["outline"])}; }}
-.grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px; }}
+.grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: {GRID_GAP}px; }}
 table {{ border-collapse: collapse; width: 100%;
   margin: {table_spec["space_before"]}pt 0 {table_spec["space_after"]}pt; }}
 th {{ {_text("table_header")} text-align: left;
@@ -269,11 +275,15 @@ def callout(markup: str, kind: str = "highlight") -> str:
 
 
 def table(rows: Sequence[Sequence[str]], align: Sequence[str] | None = None) -> str:
-    """The first row is the header. Cells are markup; `align` is "left" or "right" per column
-    (numbers right)."""
+    """The first row is the header, and every row has as many cells as it. Cells are markup;
+    `align` is "left" or "right" per column (numbers right), "left" for any not given."""
     if not rows:
         raise ValueError("a table needs at least its header row")
-    align = list(align or ["left"] * len(rows[0]))
+    for i, row in enumerate(rows[1:], start=1):
+        if len(row) != len(rows[0]):
+            raise ValueError(f"row {i} has {len(row)} cells, the header has {len(rows[0])}")
+    align = list(align or [])
+    align += ["left"] * (len(rows[0]) - len(align))
 
     def cells(row: Sequence[str], tag: str) -> str:
         out = []
@@ -288,15 +298,20 @@ def table(rows: Sequence[Sequence[str]], align: Sequence[str] | None = None) -> 
 
 
 def image(png: Path, *, alt: str, caption: str | None = None) -> str:
-    """A chart (or any PNG) put inside the page as a data: URL, at most the text width,
-    with an optional caption under it (markup)."""
+    """A chart (or any PNG) put inside the page as a data: URL, with an optional caption under
+    it (markup). The PNG is taken as written at 2x, as `seaborn_style.save` writes it, so it is
+    shown at half its pixel size: the size it was drawn at, at most the text width."""
     data = Path(png).read_bytes()
     if not data.startswith(PNG_SIGNATURE):
         raise ValueError(f"{png} is not a PNG")
+    # The IHDR chunk comes first: its width and height are bytes 16-23, big-endian.
+    width = int.from_bytes(data[16:20], "big")
+    height = int.from_bytes(data[20:24], "big")
     encoded = base64.b64encode(data).decode("ascii")
     figcaption = f"<figcaption>{caption}</figcaption>" if caption else ""
     return (
         f'<figure class="chart"><img src="data:image/png;base64,{encoded}" '
+        f'width="{max(width // 2, 1)}" height="{max(height // 2, 1)}" '
         f'alt="{escape(alt)}">{figcaption}</figure>'
     )
 

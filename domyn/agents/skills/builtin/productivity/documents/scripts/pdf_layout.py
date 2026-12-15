@@ -418,11 +418,14 @@ def table(
     """The template's table: header row on the header band; grid lines between body rows
     and columns only (none around the table, none in the header); every other body row
     filled, from the first. Rows are lists of cells (strings as markup, or flowables); the
-    first row is the header and repeats on every page. `col_widths` in points (default:
-    equal shares of the text width), `align` per column ("left", "right", "center"; numbers
-    read best right-aligned)."""
+    first row is the header and repeats on every page, and every row has as many cells as it.
+    `col_widths` in points (default: equal shares of the text width), `align` per column
+    ("left", "right", "center"; numbers read best right-aligned), "left" for any not given."""
     spec = LAYOUT["table"]
     ncols = len(rows[0])
+    for i, row in enumerate(rows[1:], start=1):
+        if len(row) != ncols:
+            raise ValueError(f"row {i} has {len(row)} cells, the header has {ncols}")
     aligns = [_ALIGN[a] for a in align or []]
     aligns += [TA_LEFT] * (ncols - len(aligns))
 

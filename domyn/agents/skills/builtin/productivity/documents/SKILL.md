@@ -172,10 +172,13 @@ did not write as markup through `h.escape(...)`):
 - `h.section(markup, background="blue")`: a band on `blue`, `navy` or `violet`, its text in the
   dark background's colours, for the opening;
 - `h.tiles([(value, label), ...])`: KPI tiles, in balanced rows (up to 4 in a row, 6 in 3 + 3);
-- `h.image(png, alt=..., caption=None)`: a PNG chart put inside the page. Draw it at
-  `seaborn_style.figure(width=642, height=370)` for the full width, or half that width for one
-  of a grid. The PNG is a working file: deliver the HTML only;
-- `h.table(rows, align=None)`: first row the header, numbers right-aligned;
+- `h.image(png, alt=..., caption=None)`: a PNG chart put inside the page, shown at the size it
+  was drawn, so its labels have the page's body size. Draw it at
+  `seaborn_style.figure(width=h.CHART_WIDTH, height=600)` for the full width, or
+  `seaborn_style.figure(width=h.HALF_CHART_WIDTH, height=400)` for one of two charts side by
+  side in a `grid`. The PNG is a working file: deliver the HTML only;
+- `h.table(rows, align=None)`: first row the header, every row with as many cells as it;
+  `align` one per column, `"left"` for any not given, numbers right-aligned;
 - `h.callout(markup, kind="highlight")`: `"highlight"` or `"light"`, at most one per screen;
 - `<div class="grid">…</div>`: puts what it holds side by side, one column on a phone.
 
@@ -287,7 +290,7 @@ d.build(
 | `intro(text)` | the lead line under a section title (14pt), at most two lines |
 | `p(text)` | a body paragraph, 11pt |
 | `bullets(items)`, `numbered(items)` | lists, one string per item, **without** a typed `•`, `-` or `1.` |
-| `table(rows, col_widths=None, align=None)` | the template's table; the first row is the header and repeats on every page. ≤ 6 columns, short cell text; numbers right-aligned |
+| `table(rows, col_widths=None, align=None)` | the template's table; the first row is the header and repeats on every page; every row has as many cells as it. ≤ 6 columns, short cell text; numbers right-aligned |
 | `chart(png, caption=None, width=None)` | a chart PNG at the text width, proportions kept, caption under it |
 | `callout(text, kind="highlight")` | a card with one short message: `"highlight"` (`primary` blue) for the key finding, `"light"` (outlined) for a note |
 | `spacer(points)`, `page_break()` | spacing and a forced new page; rarely needed |
