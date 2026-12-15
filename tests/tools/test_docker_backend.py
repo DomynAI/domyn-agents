@@ -278,6 +278,62 @@ class TestWhatIsMounted:
         assert len(targets) == (8 if insensitive else 1)
         assert all(t.endswith(",readonly") for t in targets)
 
+    def test_the_search_stops_at_its_budget(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from domyn.agents.tools.builtin.backends.docker import mounts
+
+        ws = tmp_path / "ws"
+        (ws / "a" / ".git").mkdir(parents=True)
+        (ws / "b" / ".git").mkdir(parents=True)
+        monkeypatch.setattr(mounts, "GIT_SEARCH_FOLDERS", 2)
+        found = [source for source, _ in mounts.git_masks(ws.resolve())]
+        # The root and `a` are opened; `b` is past the budget.
+        assert found == [ws.resolve() / "a" / ".git"]
+
+    def test_a_folder_that_cannot_be_read_is_passed_over(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from domyn.agents.tools.builtin.backends.docker import mounts
+
+        ws = tmp_path / "ws"
+        (ws / "locked").mkdir(parents=True)
+        (ws / "open" / ".git").mkdir(parents=True)
+        real = os.scandir
+
+        def scandir(path: Any) -> Any:
+            if Path(path).name == "locked":
+                raise PermissionError(path)
+            return real(path)
+
+        monkeypatch.setattr(mounts.os, "scandir", scandir)
+        found = [source for source, _ in mounts.git_masks(ws.resolve())]
+        assert found == [ws.resolve() / "open" / ".git"]
+
+    def test_a_git_file_that_names_no_folder_masks_itself_only(self, tmp_path: Path) -> None:
+        from domyn.agents.tools.builtin.backends.docker.mounts import git_masks
+
+        for content in ("", "not a gitdir line\n"):
+            ws = tmp_path / f"ws{len(content)}"
+            ws.mkdir()
+            (ws / ".git").write_text(content, encoding="utf-8")
+            sources = {source for source, _ in git_masks(ws.resolve())}
+            assert sources == {ws.resolve() / ".git"}, content
+
+    def test_what_git_is_at_a_root(self, tmp_path: Path) -> None:
+        from domyn.agents.tools.builtin.backends.docker.mounts import git_at
+
+        for name, make in (
+            ("none", lambda git: None),
+            ("dir", lambda git: git.mkdir()),
+            ("file", lambda git: git.write_text("gitdir: x\n", encoding="utf-8")),
+            ("link", lambda git: git.symlink_to(tmp_path)),
+        ):
+            root = tmp_path / name
+            root.mkdir()
+            make(root / ".git")
+            assert git_at(root) == ("" if name == "none" else name)
+
     def test_a_git_in_a_skill_folder_is_masked(self, tmp_path: Path) -> None:
         skills = tmp_path / "skills"
         (skills / ".git").mkdir(parents=True)
