@@ -34,13 +34,14 @@ from domyn.agents.interfaces.cli.config import (
     skill_workspace_roots,
     takes_extra_skills,
     unique_paths,
+    with_builtin_skills_read_only,
 )
 from domyn.agents.interfaces.cli.prompt import interactive_terminal
 from domyn.agents.interfaces.cli.repl import APPLICATION_NAME, USER_ID, Repl
 from domyn.agents.interfaces.cli.setup import run_setup
 from domyn.agents.interfaces.cli.update_check import update_notice
 from domyn.agents.llm.context_window import has_assumed_window
-from domyn.agents.loader import load_application_from_file
+from domyn.agents.loader import load_application_from_config_new, load_from_file
 from domyn.agents.logger import get_logger
 from domyn.agents.resources.source_entries import combine_sources
 from domyn.agents.skills import (
@@ -771,10 +772,7 @@ async def resolve_agent_from_file(
     config_skill_dirs = skill_workspace_roots(raw)
     skill_dirs = unique_paths([*extra_skills, *config_skill_dirs])
     try:
-        agent = await load_application_from_file(
-            str(path),
-            extra_workspace_roots=[str(d) for d in skill_dirs],
-        )
+        agent = await _load_session_file(path, skill_dirs)
     except (ValueError, FileNotFoundError) as exc:
         console.print(
             f"  Could not load {path}: {type(exc).__name__}: {exc}",
@@ -784,6 +782,15 @@ async def resolve_agent_from_file(
         return None
 
     return agent, raw
+
+
+async def _load_session_file(path: Path, skill_dirs: list[Path]) -> Agent:
+    """The agent of the YAML file ``path``, its file tools reaching ``skill_dirs``, and
+    the installed built-in skills read-only to them (`with_builtin_skills_read_only`)."""
+    config = with_builtin_skills_read_only(load_from_file(str(path)), skill_dirs)
+    return await load_application_from_config_new(
+        config, extra_workspace_roots=[str(d) for d in skill_dirs]
+    )
 
 
 @dataclass(frozen=True)
@@ -872,10 +879,7 @@ async def load_session_agent(path: Path, options: SessionOptions) -> tuple[Agent
         raise ValueError("incomplete: its agent has no usable model")
     extra_skills = options.extra_skills if takes_extra_skills(raw) else ()
     skill_dirs = unique_paths([*extra_skills, *skill_workspace_roots(raw)])
-    agent = await load_application_from_file(
-        str(path),
-        extra_workspace_roots=[str(d) for d in skill_dirs],
-    )
+    agent = await _load_session_file(path, skill_dirs)
     # As `start_session` does for the CLI's own configuration: without it a reloaded
     # agent had neither the default window nor the `max_tokens` assigning it lowers.
     if path.resolve() == config_path().resolve():

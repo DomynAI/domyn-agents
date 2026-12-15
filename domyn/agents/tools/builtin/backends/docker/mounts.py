@@ -1,12 +1,25 @@
 """What a container can see of the host: the workspace, and very little else.
 
 A command and a tool may write what is mounted, as they may on this machine: the
-workspace, the skill folders and the session's state. What a write must not do is
-run code on the host or change its policy, so two things differ from this machine:
+workspace, the skill folders and the conversation's own part of the session's state.
+What a write must not do is run code on the host or change its policy, so these differ
+from this machine:
 
-* git hooks and config are mounted over, read-only: a planted hook runs at the next
-  ``git commit``, a ``core.hooksPath`` or ``core.fsmonitor`` entry the same. A mask
-  exists only for what exists when the container is created.
+* every git repository's ``.git`` is mounted over, whole and read-only (`git_masks`):
+  a planted hook runs at the next ``git commit``, a ``core.hooksPath`` or
+  ``core.fsmonitor`` entry at the next ``git status``, which IDEs run in the
+  background. Masking only ``hooks`` and ``config`` was not enough: ``commondir``
+  points git at another config, and on a case-insensitive disk (macOS) a
+  command writing ``.git/CONFIG`` wrote the host's ``.git/config`` past its mask. A
+  folder mounted read-only holds under every spelling of its name; a file does not,
+  so a ``.git`` file (a worktree, a submodule) is mounted at each spelling the disk
+  answers to. Git in the container reads (``status``, ``diff``, ``log``) and writes
+  nothing. A mask exists only for what exists when the container is created; a
+  ``.git`` appearing at a mounted root recreates it (the fingerprint).
+* of the session's state, the container gets its own conversation's part: its
+  background commands and browser files to write, its folder to read, ``output`` to
+  write. The rest of that folder is the host's: a ``venv/bin/git`` written there would
+  run on this machine the next time the conversation runs without Docker.
 * the session's ``config.yaml`` is there to read and not to write: it names the code
   the host runs (tools, hooks, MCP servers) and which backend to use. Credentials and
   approvals are not mounted at all.
@@ -16,6 +29,8 @@ The state folder's own place in the container is an empty, writable folder (see
 keep a history of its own without seeing the real one.
 """
 
+import itertools
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -24,7 +39,7 @@ from domyn.agents.tools.builtin.backends.base import BackendUnavailableError
 from domyn.agents.tools.builtin.backends.docker.containers import container_home
 from domyn.agents.tools.builtin.backends.docker.state import StateFolder
 from domyn.agents.tools.builtin.session import HOME_DIRNAME
-from domyn.agents.tools.builtin.workspace import Workspace
+from domyn.agents.tools.builtin.workspace import IGNORED_DIRS, Workspace
 
 
 def refuse_unsafe_workspace(root: Path) -> None:
@@ -134,20 +149,28 @@ def build_mounts(workspace: Workspace, state: StateFolder, conversation: str) ->
         mounts.add(scratch, readonly=False, target=state.project_dir)
     if alias_scratch is not None:
         mounts.add(alias_scratch, readonly=False, target=alias)
-    mounts.add(state.processes, readonly=False)
-    mounts.add(state.browser, readonly=False)
-    mounts.add(state.conversation_home(conversation), readonly=False)
+    if scratch is None:
+        # The state is in the workspace, writable with it: every conversation's part
+        # read-only, this one's mounted writable again below.
+        for shared in state.shared:
+            mounts.add(shared, readonly=True)
+    mounts.add(state.processes_of(conversation), readonly=False)
+    mounts.add(state.browser_of(conversation), readonly=False)
+    mounts.add(state.conversation_home(conversation), readonly=True)
+    mounts.add(state.conversation_output(conversation), readonly=False)
     if state.config is not None and _is_plain_file(state.config):
         mounts.add(state.config, readonly=True)
         if alias_scratch is not None:
             mounts.add(state.config, readonly=True, target=alias / "config.yaml")
-    for masked in _masked_in(root):
-        mounts.add(masked, readonly=True)
+    for masked, target in git_masks(root, hidden):
+        mounts.add(masked, readonly=True, target=target)
     for skills in skills_roots:
         mounts.add(skills, readonly=workspace.is_read_only(skills))
     for skills in skills_roots:
         for folder in changes.get(skills, []):
             mounts.add(folder, readonly=workspace.is_read_only(folder))
+        for masked, target in git_masks(skills, hidden):
+            mounts.add(masked, readonly=True, target=target)
     return mounts.arguments
 
 
@@ -200,14 +223,111 @@ class _Mounts:
         self.arguments += ["--mount", spec]
 
 
-def _masked_in(root: Path) -> Iterator[Path]:
+GIT_SEARCH_DEPTH = 4
+"""How many folders below a mounted root `git_masks` looks for a repository: the root's
+own ``.git``, and those of repositories inside it (``~/repos/x`` from the home folder)."""
+
+GIT_SEARCH_FOLDERS = 20_000
+"""How many folders it opens at most, so a workspace that is the home folder costs a
+fraction of a second. A repository deeper, or past the count, is not masked."""
+
+
+def git_masks(root: Path, hidden: Path | None = None) -> Iterator[tuple[Path, Path]]:
+    """``(source, target)`` of each read-only mount over the git repositories of ``root``.
+
+    A ``.git`` folder is mounted whole. A ``.git`` file (a worktree or a submodule:
+    ``gitdir: <path>``) is mounted at every spelling of its name the disk answers to,
+    as a file mount holds only under its own name, and the folder it names too when
+    that is inside ``root``. ``hidden`` (the global ``~/.domyn``, an empty folder in the
+    container) is not searched.
+    """
+    masked: list[Path] = []
+    for git in _git_entries(root, hidden):
+        if _is_plain_dir(git):
+            masked.append(git)
+            yield git, git
+        elif _is_plain_file(git):
+            for spelling in _spellings(git):
+                yield git, spelling
+            gitdir = _gitdir_of(git)
+            if (
+                gitdir is not None
+                and root in gitdir.parents
+                and _is_plain_dir(gitdir)
+                and not any(one == gitdir or one in gitdir.parents for one in masked)
+            ):
+                masked.append(gitdir)
+                yield gitdir, gitdir
+
+
+def git_at(root: Path) -> str:
+    """What ``root/.git`` is, for the fingerprint: a repository created at a mounted root
+    after its container (``git init``) recreates it, masked."""
     git = root / ".git"
-    if _is_plain_dir(git):
-        hooks, config = git / "hooks", git / "config"
-        if _is_plain_dir(hooks):
-            yield hooks
-        if _is_plain_file(config):
-            yield config
+    if is_link(git):
+        return "link"
+    if git.is_dir():
+        return "dir"
+    return "file" if git.exists() else ""
+
+
+def _git_entries(root: Path, hidden: Path | None) -> Iterator[Path]:
+    """Every ``.git`` at or below ``root``, down to `GIT_SEARCH_DEPTH` folders, without
+    following a link or entering a ``.git`` or a folder never worth walking."""
+    opened = 0
+    level = [root]
+    for depth in range(GIT_SEARCH_DEPTH + 1):
+        below: list[Path] = []
+        for folder in level:
+            if opened >= GIT_SEARCH_FOLDERS:
+                return
+            opened += 1
+            try:
+                entries = sorted(os.scandir(folder), key=lambda entry: entry.name)
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.name == ".git":
+                    yield Path(entry.path)
+                elif (
+                    depth < GIT_SEARCH_DEPTH
+                    and entry.name not in IGNORED_DIRS
+                    and entry.is_dir(follow_symlinks=False)
+                    and Path(entry.path) != hidden
+                ):
+                    below.append(Path(entry.path))
+        level = below
+
+
+def _spellings(path: Path) -> list[Path]:
+    """``path`` and every other spelling of its name that leads to the same file: on a
+    case-insensitive disk ``.GIT`` is ``.git``, and a write through it goes past a mount
+    made under ``.git``. Only names the disk answers to, so nothing is created."""
+    found = [path]
+    letters = [(c.lower(), c.upper()) if c.isalpha() else (c,) for c in path.name]
+    for name in ("".join(chars) for chars in itertools.product(*letters)):
+        other = path.with_name(name)
+        if other == path or not other.exists() or is_link(other):
+            continue
+        try:
+            if os.path.samefile(other, path):
+                found.append(other)
+        except OSError:
+            continue
+    return found
+
+
+def _gitdir_of(git_file: Path) -> Path | None:
+    """The folder a ``.git`` file names (``gitdir: <path>``, relative to the file's
+    folder), resolved, or ``None``."""
+    try:
+        first = git_file.read_text(encoding="utf-8", errors="replace").splitlines()[0]
+    except (OSError, IndexError):
+        return None
+    if not first.startswith("gitdir:"):
+        return None
+    named = Path(first.removeprefix("gitdir:").strip())
+    return (git_file.parent / named).resolve()
 
 
 def _is_plain_dir(path: Path) -> bool:

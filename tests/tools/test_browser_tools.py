@@ -44,6 +44,7 @@ from domyn.agents.tools.builtin.browser_sessions import (
     UrlPolicy,
     session_name,
 )
+from domyn.agents.tools.builtin.session import safe_id
 
 CID = "conv-1"
 SITE = "https://example.com"
@@ -313,12 +314,13 @@ class TestTheCommandLine:
         """A backend whose commands run outside the workspace passes an absolute
         directory; the saved page text follows it."""
         sessions = BrowserSessions(fake, BrowserOptions(), browser_dir="/tmp/browser-work")
-        sid = session_name(CID)
+        # A shell path, joined with `/` on every system: the backend runs it.
+        where = f"/tmp/browser-work/{safe_id(CID)}/{session_name(CID)}"
 
-        assert f"mkdir -p /tmp/browser-work/{sid}" in sessions.command(CID, "get", "url")
+        assert f"mkdir -p {where}" in sessions.command(CID, "get", "url")
 
         path = await sessions.save(CID, "page", "text")
-        assert path is not None and path.startswith(f"/tmp/browser-work/{sid}/page-")
+        assert path is not None and path.startswith(f"{where}/page-")
         assert fake.writes[path] == "text"
 
     @pytest.mark.asyncio

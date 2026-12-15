@@ -61,6 +61,7 @@ from domyn.agents.tools.builtin.backends.docker.images import ensure_image
 from domyn.agents.tools.builtin.backends.docker.installs import InstallLog
 from domyn.agents.tools.builtin.backends.docker.mounts import (
     build_mounts,
+    git_at,
     refuse_unsafe_workspace,
     skill_roots,
 )
@@ -418,7 +419,8 @@ class DockerBackend(CommandBackend):
     def _fingerprint(self) -> str:
         """Everything a container is made with that a later configuration could change."""
         material = {
-            "v": 1,
+            # 2: every `.git` read-only whole, and the state's folders per conversation.
+            "v": 2,
             "image": self._prepared_image,
             "workspace": str(self._workspace.root),
             # Which folders are read-only is how they are mounted.
@@ -427,6 +429,12 @@ class DockerBackend(CommandBackend):
             "state": str(self._state.root),
             "home": container_home(),
             "roots": sorted(_identity(path) for path in skill_roots(self._workspace)),
+            # A repository created at a mounted root after the container (`git init`) is
+            # masked only by a new one (`git_masks`).
+            "git": sorted(
+                f"{path}:{git_at(path)}"
+                for path in (self._workspace.root, *skill_roots(self._workspace))
+            ),
             # A file mount pins the inode, so a config the host rewrites (it replaces the
             # file) is a new mount.
             "config": _identity(self._state.config)
