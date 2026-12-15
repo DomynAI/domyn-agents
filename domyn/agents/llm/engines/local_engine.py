@@ -395,7 +395,28 @@ class LocalEngine:
             raise LocalEngineError("the llama.cpp download holds no llama-server.")
         if sys.platform != "win32":
             binary.chmod(binary.stat().st_mode | 0o111)
+        self._check_runs(binary, root)
         return binary
+
+    @staticmethod
+    def _check_runs(binary: Path, root: Path) -> None:
+        """A downloaded server that cannot even print its version (a shared library the
+        system lacks) is said so now, with the library, not after a start that dies."""
+        try:
+            out = subprocess.run(
+                [str(binary), "--version"], capture_output=True, text=True, timeout=60
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            shutil.rmtree(root, ignore_errors=True)
+            raise LocalEngineError(
+                f"the downloaded llama-server cannot be run here ({type(exc).__name__})."
+            ) from exc
+        if out.returncode != 0:
+            detail = " | ".join((out.stderr or out.stdout).strip().splitlines()[-3:])
+            raise LocalEngineError(
+                f"the downloaded llama-server cannot run on this machine: {detail[:300]}."
+                f"{srv.explain_start_failure(detail)}"
+            )
 
     def _precise_fit(
         self, binary: Path, quant: str | None, max_context: int | None

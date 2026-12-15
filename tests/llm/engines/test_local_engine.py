@@ -322,6 +322,35 @@ class TestDownloads:
         assert not (bare.engines_dir / "downloads" / bare._asset().name).exists()
 
 
+class TestADownloadedBinaryThatCannotRun:
+    def test_a_missing_shared_library_is_named_at_install_not_at_start(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bare = LocalEngine(
+            engines_dir=tmp_path / "e", models_dir=tmp_path / "m",
+            model=_tiny_model(), hardware=MAC, ports=free_port_range(),
+        )  # fmt: skip
+
+        def fake_extract(archive: Path, destination: Path) -> None:
+            binary = destination / "llama-b13304" / "llama-server"
+            binary.parent.mkdir(parents=True)
+            binary.write_text(
+                "#!/bin/sh\necho 'error while loading shared libraries: libgomp.so.1' >&2\nexit 127\n"
+            )
+            binary.chmod(0o755)
+
+        monkeypatch.setattr(le, "download", lambda *a, **k: tmp_path / "a")
+        monkeypatch.setattr(le, "extract_archive", fake_extract)
+
+        with pytest.raises(LocalEngineError, match=r"cannot run on this machine.*libgomp1"):
+            bare.install()
+
+    def test_a_binary_that_runs_passes(self, engine: LocalEngine) -> None:
+        binary = engine.installed_engine()
+        assert binary is not None
+        engine._check_runs(binary, binary.parent)
+
+
 class TestTheEngineOnPath:
     def test_a_new_enough_one_is_used_and_an_old_one_is_not(
         self, engine: LocalEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

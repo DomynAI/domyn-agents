@@ -299,6 +299,28 @@ def spawn(command: list[str], log: Path, env: dict[str, str] | None = None) -> i
     return int(process.pid)
 
 
+def log_tail(log: Path, lines: int = 4) -> str:
+    """The last non-empty lines of a server's log, for an error message: what it said as it died."""
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    last = [line.strip() for line in text.splitlines() if line.strip()][-lines:]
+    return " | ".join(line[:300] for line in last)
+
+
+def explain_start_failure(output: str) -> str:
+    """What to do about a start failure whose output is known to mean something."""
+    if "libgomp" in output:
+        return (
+            " llama.cpp needs the OpenMP runtime: `apt install libgomp1` (Debian, Ubuntu) "
+            "or `dnf install libgomp` (Fedora)."
+        )
+    if "GLIBC" in output or "libstdc++" in output:
+        return " This system's C library is older than the llama.cpp build needs."
+    return ""
+
+
 def wait_until_healthy(
     port: int, pid: int, log: Path, timeout: float = HEALTH_TIMEOUT_SECONDS
 ) -> None:
@@ -308,7 +330,11 @@ def wait_until_healthy(
         if healthy(port, timeout=2.0):
             return
         if not pid_alive(pid):
-            raise ServerError(f"the server exited while starting; its log is {log}")
+            tail = log_tail(log)
+            raise ServerError(
+                f"the server exited while starting"
+                f"{': ' + tail if tail else ''}.{explain_start_failure(tail)} Its log is {log}"
+            )
         time.sleep(0.5)
     raise ServerError(f"the server did not become ready in {timeout:g} s; its log is {log}")
 

@@ -15,7 +15,7 @@ from domyn.agents.llm.engines import server as srv
 
 from .fake_llama import free_port_range
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX process behaviour")
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
 
 def _state(**changes: object) -> srv.ServerState:
@@ -215,6 +215,7 @@ class TestProcesses:
         assert not srv.pid_alive(pid)
         assert srv.terminate(pid) is False
 
+    @posix_only
     def test_a_process_that_ignores_the_request_is_killed_after_the_grace(
         self, tmp_path: Path
     ) -> None:
@@ -265,3 +266,41 @@ class TestProcesses:
                 srv.wait_until_healthy(free_port_range().start, pid, log, timeout=0.6)
         finally:
             srv.terminate(pid, grace=2)
+
+
+class TestWhyAServerDied:
+    """On Linux the real llama-server needs `libgomp.so.1`, which a slim image lacks: the
+    message has to carry what the process said, not only where its log is."""
+
+    LOADER = "./llama-server: error while loading shared libraries: libgomp.so.1: cannot open shared object file"
+
+    def test_the_last_lines_of_the_log_reach_the_error_with_a_hint(self, tmp_path: Path) -> None:
+        log = tmp_path / "x.log"
+        log.write_text(f"\n\nnoise\n{self.LOADER}\n", encoding="utf-8")
+        script = "import sys; sys.exit(127)"
+        pid = srv.spawn([sys.executable, "-c", script], tmp_path / "other.log")
+
+        with pytest.raises(srv.ServerError) as raised:
+            srv.wait_until_healthy(free_port_range().start, pid, log, timeout=10)
+
+        message = str(raised.value)
+        assert "libgomp.so.1" in message and "apt install libgomp1" in message
+        assert str(log) in message
+
+    def test_a_log_that_says_nothing_still_names_itself(self, tmp_path: Path) -> None:
+        pid = srv.spawn([sys.executable, "-c", "raise SystemExit(1)"], tmp_path / "o.log")
+        with pytest.raises(srv.ServerError, match=r"exited while starting\. Its log is"):
+            srv.wait_until_healthy(
+                free_port_range().start, pid, tmp_path / "missing.log", timeout=10
+            )
+
+    def test_only_a_known_cause_gets_a_hint(self) -> None:
+        assert srv.explain_start_failure("libgomp.so.1: cannot open") != ""
+        assert "C library" in srv.explain_start_failure("version `GLIBC_2.38' not found")
+        assert srv.explain_start_failure("something else") == ""
+
+    def test_the_tail_is_short_and_trimmed(self, tmp_path: Path) -> None:
+        log = tmp_path / "x.log"
+        log.write_text("\n".join(f"line {n}" for n in range(50)), encoding="utf-8")
+        assert srv.log_tail(log, 2) == "line 48 | line 49"
+        assert srv.log_tail(tmp_path / "missing.log") == ""
