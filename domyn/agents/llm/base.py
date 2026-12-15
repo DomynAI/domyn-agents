@@ -287,6 +287,32 @@ async def raise_for_status(logger: Any, response: httpx.Response, provider: str)
         ) from None
 
 
+def hoist_system_messages(messages: list[LLMMessage]) -> list[LLMMessage]:
+    """``messages`` with every system message merged into one at the top.
+
+    For a provider whose chat template accepts a system message only first (Domyn-Edge's
+    raises ``System message must be at the beginning``): the planners append a nudge or
+    a notice as a ``system`` message in the middle of a conversation, which most servers
+    take and some templates refuse. The texts are joined in the order they appeared with a
+    blank line between; everything else keeps its order. Returned as it came when there is
+    nothing to move (no system message, or only one and it is first), and untouched
+    (whole) when a system message carries something other than text, which cannot be
+    joined without losing it.
+    """
+    system = [m for m in messages if m.role == "system"]
+    if not system or (len(system) == 1 and messages[0].role == "system"):
+        return messages
+    if any(not isinstance(m.content, str) for m in system):
+        return messages
+    merged = LLMMessage(
+        role="system",
+        content="\n\n".join(str(m.content) for m in system if m.content),
+        source_event_id=system[0].source_event_id,
+        part=system[0].part,
+    )
+    return [merged, *(m for m in messages if m.role != "system")]
+
+
 _VLLM_ENGINE_TOO_LONG = r"decoder prompt \(length \d+\)[^.]*maximum model length"
 """vLLM's engine, for a prompt that got past the "maximum context length" check —
 multimodal tokens, or exactly the window's length: "The decoder prompt (length M) …

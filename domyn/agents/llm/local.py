@@ -16,7 +16,12 @@ from typing import Any, ClassVar
 
 from pydantic import Field, PrivateAttr
 
-from domyn.agents.llm.base import LLMMessage, LLMResponse, StructuredOutput
+from domyn.agents.llm.base import (
+    LLMMessage,
+    LLMResponse,
+    StructuredOutput,
+    hoist_system_messages,
+)
 from domyn.agents.llm.engines import (
     ENGINE_NAME,
     Download,
@@ -38,8 +43,10 @@ class LocalProvider(VLLMProvider):
     )
     api_key: str | None = Field(default=None, description="The local server checks none")
 
-    # llama.cpp's server does not take a prompt-truncation option; nothing else differs
-    # from the vLLM wire format, which it speaks.
+    # llama.cpp's server speaks the vLLM wire format. What differs is the chat template:
+    # Domyn-Edge's accepts a system message only at the start, so every system message is
+    # merged into one at the top before a request (`hoist_system_messages`). The planners
+    # are untouched: a provider adapts the conversation to its own template.
     reads_server_props: ClassVar[bool] = True
 
     _server: RunningServer | None = PrivateAttr(default=None)
@@ -100,7 +107,7 @@ class LocalProvider(VLLMProvider):
     ) -> LLMResponse:
         self._require_server()
         return await super().generate(
-            messages,
+            hoist_system_messages(messages),
             structured_outputs,
             tools,
             tool_choice,
@@ -117,7 +124,9 @@ class LocalProvider(VLLMProvider):
         **kwargs: Any,
     ) -> AsyncGenerator[LLMResponse, None]:
         self._require_server()
-        async for chunk in super().generate_streaming(messages, *args, **kwargs):
+        async for chunk in super().generate_streaming(
+            hoist_system_messages(messages), *args, **kwargs
+        ):
             yield chunk
 
     @classmethod
