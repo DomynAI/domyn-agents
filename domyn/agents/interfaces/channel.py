@@ -3,15 +3,18 @@
 from collections.abc import AsyncGenerator
 from typing import Protocol
 
-from domyn.agents.core import BaseEvent
+from domyn.agents.core import BaseEvent, RelayMessage
 
 
 class InputChannel(Protocol):
     """Bidirectional channel between the outside world and AgentServer.
 
     A channel owns the transport (WebSocket, HTTP, Telegram, …).  It converts
-    raw inbound frames into ``(conversation_id, BaseEvent)`` tuples and accepts
-    outbound ``BaseEvent`` instances to deliver back.
+    raw inbound frames into ``(conversation_id, RelayMessage)`` tuples and accepts
+    outbound ``BaseEvent`` instances to deliver back. The message's ``payload`` is
+    the event; its ``run_config`` is what the sender forwarded for the turn (a
+    ``DelegateAgent`` whose visibility grants it), ``None`` from a channel whose
+    sender forwards none: every channel but the relay's.
 
     Two send variants are required:
 
@@ -30,8 +33,12 @@ class InputChannel(Protocol):
         """Guaranteed send — blocks until the event is accepted by the transport."""
         ...
 
-    def receive(self) -> AsyncGenerator[tuple[str, BaseEvent], None]:
-        """Yield ``(conversation_id, event)`` for every significant inbound event.
+    def receive(self) -> AsyncGenerator[tuple[str, RelayMessage], None]:
+        """Yield ``(conversation_id, message)`` for every significant inbound event.
+
+        ``AgentServer`` still accepts a bare ``BaseEvent`` in place of the message,
+        from a channel written before the message was, and reads it as one with no
+        ``run_config``.
 
         Significant event types that must be yielded:
           * ``AGENT_START``   — new invocation request

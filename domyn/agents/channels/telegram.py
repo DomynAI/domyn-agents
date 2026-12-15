@@ -96,7 +96,7 @@ from domyn.agents.channels._approvals import (
 from domyn.agents.channels._parts import extract_file, extract_text
 from domyn.agents.channels._progress import DONE, STOPPED, WAITING, Progress, StatusMessage
 from domyn.agents.channels._voice import as_transcriber, transcribe_voice
-from domyn.agents.core import BaseEvent, ExecutionEventType, File, FileType, Part
+from domyn.agents.core import BaseEvent, ExecutionEventType, File, FileType, Part, RelayMessage
 from domyn.agents.logger import get_logger
 
 logger = get_logger()
@@ -165,7 +165,7 @@ class TelegramChannel:
         """Send the agent response back to the Telegram chat (guaranteed)."""
         await self._maybe_send(conversation_id, event)
 
-    async def receive(self) -> AsyncGenerator[tuple[str, BaseEvent], None]:
+    async def receive(self) -> AsyncGenerator[tuple[str, RelayMessage], None]:
         """Long-poll Telegram and yield one AGENT_START per incoming message."""
         import telegram
 
@@ -196,7 +196,7 @@ class TelegramChannel:
                     answered = await self._answer(bot, query)
                     if answered is not None:
                         self._turn_starts(answered[0], resumes=True)
-                        yield answered
+                        yield answered[0], RelayMessage(payload=answered[1])
                     continue
 
                 message = getattr(update, "message", None)
@@ -226,7 +226,7 @@ class TelegramChannel:
                 logger.debug(
                     "TelegramChannel: AGENT_START chat_id=%s parts=%d", chat_id, len(parts)
                 )
-                yield conversation_id, event
+                yield conversation_id, RelayMessage(payload=event)
 
     async def close(self) -> None:
         """Stop the long-poll loop."""

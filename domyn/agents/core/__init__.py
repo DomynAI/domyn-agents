@@ -463,22 +463,33 @@ class RelayMessage(BaseModel):
     )
 
 
-def parse_relay_frame(raw: str | bytes) -> BaseEvent | None:
-    """The event a relay frame carries, or ``None`` when it carries none.
+def parse_relay_message(raw: str | bytes) -> RelayMessage | None:
+    """The message a relay frame carries, or ``None`` when it carries none.
 
     The platform relay wraps every frame in a ``RelayMessage`` envelope; a dev or
-    test relay forwards the bare ``BaseEvent`` as it was sent. Both are read, the
-    envelope first. The one reader for every client of a relay, so they cannot
-    disagree about what a frame is.
+    test relay forwards the bare ``BaseEvent`` as it was sent, which is returned
+    wrapped, with no ``meta`` and no ``run_config``. Both are read, the envelope
+    first. The one reader for every client of a relay, so they cannot disagree
+    about what a frame is.
     """
     try:
-        return RelayMessage.model_validate_json(raw).payload
+        return RelayMessage.model_validate_json(raw)
     except ValidationError:
         pass
     try:
-        return BaseEvent.model_validate_json(raw)
+        return RelayMessage(payload=BaseEvent.model_validate_json(raw))
     except ValidationError:
         return None
+
+
+def parse_relay_frame(raw: str | bytes) -> BaseEvent | None:
+    """The event a relay frame carries, or ``None`` when it carries none.
+
+    ``parse_relay_message`` without the envelope, for a reader that needs only the
+    event: a transport reading a remote agent's answers.
+    """
+    message = parse_relay_message(raw)
+    return message.payload if message is not None else None
 
 
 __all__ = [
