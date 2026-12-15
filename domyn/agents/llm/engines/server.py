@@ -35,10 +35,17 @@ IDLE_SECONDS = 900
 
 HEALTH_TIMEOUT_SECONDS = 180.0
 STOP_GRACE_SECONDS = 10.0
+CHECK_TIMEOUT_SECONDS = 120.0
+"""How long the one-token check may take: a sleeping server reloads its model first."""
 
 
 class ServerError(LocalEngineError):
     """The server could not be started or reached. The message is for the person."""
+
+
+class ServerBusyError(ServerError):
+    """The server did not answer the check in time. It has one slot, so a long answer to
+    another session keeps a healthy server from answering: this is not proof it is broken."""
 
 
 def default_engines_dir() -> Path:
@@ -318,6 +325,8 @@ def explain_start_failure(output: str) -> str:
         )
     if "GLIBC" in output or "libstdc++" in output:
         return " This system's C library is older than the llama.cpp build needs."
+    if "Insufficient Memory" in output or "OutOfMemory" in output or "out of memory" in output:
+        return " The GPU ran out of memory loading the model: close other programs and run again."
     return ""
 
 
@@ -337,6 +346,51 @@ def wait_until_healthy(
             )
         time.sleep(0.5)
     raise ServerError(f"the server did not become ready in {timeout:g} s; its log is {log}")
+
+
+def check_answers(port: int, alias: str, log: Path, timeout: float = CHECK_TIMEOUT_SECONDS) -> None:
+    """Send the server one real request, a one-token chat completion, or say why it failed.
+
+    ``/health`` is not enough: llama.cpp answers it, and says "model loaded", even when the
+    GPU ran out of memory while loading, and then fails every request with "Compute error.".
+    A chat completion goes through the chat template and a decode, as a session's would.
+    Raises ``ServerBusyError`` when no answer came in ``timeout`` and ``ServerError`` for
+    any other failure, with the server's own message and a hint read from its log."""
+    payload = {
+        "model": alias,
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 1,
+        "stream": False,
+    }
+    try:
+        with _client(timeout) as client:
+            response = client.post(f"http://127.0.0.1:{port}/v1/chat/completions", json=payload)
+    except httpx.TimeoutException as exc:
+        raise ServerBusyError(
+            f"the server did not answer a test request in {timeout:g} s; its log is {log}"
+        ) from exc
+    except httpx.HTTPError as exc:
+        reason = type(exc).__name__
+    else:
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        choices = body.get("choices") if isinstance(body, dict) else None
+        if response.status_code == 200 and isinstance(choices, list) and choices:
+            return
+        error = body.get("error") if isinstance(body, dict) else None
+        message = error.get("message") if isinstance(error, dict) else None
+        reason = str(message) if message else f"HTTP {response.status_code}"
+    get_logger().warning(f"engine: the server on port {port} failed a test request: {reason}")
+    try:
+        output = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        output = ""
+    raise ServerError(
+        f"the server could not answer a test request ({reason}).{explain_start_failure(output)} "
+        f"Its log is {log}"
+    )
 
 
 def terminate(pid: int, grace: float = STOP_GRACE_SECONDS) -> bool:

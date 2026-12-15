@@ -128,8 +128,18 @@ class _Fake(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self) -> None:
+        self._answer()
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self._answer()
+
+    def _answer(self) -> None:
         code, body = self.answers.get(self.path, (404, {}))
-        data = json.dumps(body).encode()
+        if body == "hang":
+            time.sleep(2)
+            return
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -201,6 +211,73 @@ class TestAskingAServer:
         port = http_server({"/v1/models": (200, {"data": [{"id": "domyn-edge"}]})})
         assert srv.find_running("domyn-edge", range(port, port + 1)) == port
         assert srv.find_running("other", range(port, port + 1)) is None
+
+
+COMPLETIONS = "/v1/chat/completions"
+ANSWER = {"choices": [{"index": 0, "message": {"role": "assistant", "content": "h"}}]}
+COMPUTE_ERROR = {"error": {"code": 500, "message": "Compute error.", "type": "server_error"}}
+OUT_OF_MEMORY = (
+    "E error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)"
+)
+
+
+class TestTheCheckRequest:
+    """`/health` answers even when the GPU ran out of memory while loading; a real request
+    is what tells a server that works from one that fails every request."""
+
+    def test_a_server_that_answers_passes(self, http_server, tmp_path: Path) -> None:
+        port = http_server({COMPLETIONS: (200, ANSWER)})
+        srv.check_answers(port, "domyn-edge", tmp_path / "x.log")
+
+    def test_an_error_answer_names_the_servers_message_and_its_log(
+        self, http_server, tmp_path: Path
+    ) -> None:
+        port = http_server({COMPLETIONS: (500, COMPUTE_ERROR)})
+        log = tmp_path / "x.log"
+
+        with pytest.raises(srv.ServerError) as raised:
+            srv.check_answers(port, "domyn-edge", log)
+
+        assert not isinstance(raised.value, srv.ServerBusyError)
+        assert "Compute error." in str(raised.value) and str(log) in str(raised.value)
+
+    def test_the_memory_hint_comes_from_anywhere_in_the_log(
+        self, http_server, tmp_path: Path
+    ) -> None:
+        # The out-of-memory line is near the top; the last lines only say decode() failed.
+        log = tmp_path / "x.log"
+        log.write_text(OUT_OF_MEMORY + "\n" + "\n".join(["decode() failed"] * 20), encoding="utf-8")
+        port = http_server({COMPLETIONS: (500, COMPUTE_ERROR)})
+
+        with pytest.raises(srv.ServerError, match="ran out of memory"):
+            srv.check_answers(port, "domyn-edge", log)
+
+    @pytest.mark.parametrize(
+        "answer",
+        [(200, {"choices": []}), (200, COMPUTE_ERROR), (200, b"not json"), (404, {})],
+        ids=["no choices", "error with 200", "not json", "no such endpoint"],
+    )
+    def test_any_other_answer_fails(self, http_server, tmp_path: Path, answer) -> None:
+        port = http_server({COMPLETIONS: answer})
+        with pytest.raises(srv.ServerError, match="could not answer a test request"):
+            srv.check_answers(port, "domyn-edge", tmp_path / "x.log")
+
+    def test_nothing_listening_fails(self, tmp_path: Path) -> None:
+        with pytest.raises(srv.ServerError, match="ConnectError"):
+            srv.check_answers(
+                free_port_range().start,
+                "domyn-edge",
+                tmp_path / "x.log",
+            )
+
+    def test_no_answer_in_time_is_busy_not_broken(self, http_server, tmp_path: Path) -> None:
+        port = http_server({COMPLETIONS: (200, "hang")})
+        with pytest.raises(srv.ServerBusyError, match="did not answer"):
+            srv.check_answers(port, "domyn-edge", tmp_path / "x.log", timeout=0.3)
+
+    def test_a_known_cause_is_recognised(self) -> None:
+        assert "ran out of memory" in srv.explain_start_failure(OUT_OF_MEMORY)
+        assert "ran out of memory" in srv.explain_start_failure("CUDA error: out of memory")
 
 
 class TestProcesses:

@@ -1,8 +1,10 @@
 """A stand-in for ``llama-server``: a script answering what the engine asks of the real one.
 
 ``--version`` and ``--list-devices`` print and exit; otherwise it serves ``/health``,
-``/v1/models`` (the ``--alias``) and ``/props`` (the ``-c`` it was given) on ``--port``,
-like llama.cpp does, so the engine's lifecycle is tested without a model or a download.
+``/v1/models`` (the ``--alias``), ``/props`` (the ``-c`` it was given) and a one-token
+``/v1/chat/completions`` on ``--port``, like llama.cpp does, so the engine's lifecycle is
+tested without a model or a download. ``FAKE_LLAMA_ANSWER_FILE`` names a file holding
+``error`` (a 500 "Compute error.", the GPU out of memory) or ``hang`` (no answer).
 """
 
 import os
@@ -12,7 +14,9 @@ from pathlib import Path
 
 SCRIPT = """#!{python}
 import json
+import os
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 args = sys.argv[1:]
@@ -35,6 +39,19 @@ def option(name, default=None):
 port = int(option("--port"))
 alias = option("--alias", "model")
 context = int(option("-c", "4096"))
+# Read on every request, so a test can break a server that is already running.
+answer_file = os.environ.get("FAKE_LLAMA_ANSWER_FILE")
+
+
+def answer_mode():
+    if answer_file and os.path.exists(answer_file):
+        with open(answer_file) as f:
+            return f.read().strip()
+    return "ok"
+
+
+if answer_mode() == "error":
+    print("E error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)", flush=True)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -58,6 +75,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {{"default_generation_settings": {{"n_ctx": context}}, "is_sleeping": False}})
         else:
             self._send(404, {{}})
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        self.rfile.read(length)
+        if self.path != "/v1/chat/completions":
+            self._send(404, {{}})
+            return
+        mode = answer_mode()
+        if mode == "error":
+            self._send(500, {{"error": {{"code": 500, "message": "Compute error.", "type": "server_error"}}}})
+        elif mode == "hang":
+            time.sleep(30)
+        else:
+            message = {{"role": "assistant", "content": "h"}}
+            self._send(200, {{"choices": [{{"index": 0, "message": message, "finish_reason": "length"}}]}})
 
 
 ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

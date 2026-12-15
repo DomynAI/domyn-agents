@@ -202,6 +202,73 @@ class TestStartingTheServer:
         assert srv.read_state(engine.state_file) is None
 
 
+class TestTheServerHasToAnswer:
+    """A llama-server whose GPU ran out of memory while loading still answers /health and
+    says "model loaded", then fails every request with "Compute error.". It is never used."""
+
+    @pytest.fixture
+    def answers(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        """The file the fake server reads its answer from: ``error``, ``hang`` or absent."""
+        path = tmp_path / "answer"
+        monkeypatch.setenv("FAKE_LLAMA_ANSWER_FILE", str(path))
+        return path
+
+    def test_a_new_server_that_cannot_answer_is_stopped_and_not_recorded(
+        self, engine: LocalEngine, answers: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        answers.write_text("error", encoding="utf-8")
+        started: list[int] = []
+        real_spawn = srv.spawn
+
+        def spawn(*args, **kwargs) -> int:
+            started.append(real_spawn(*args, **kwargs))
+            return started[-1]
+
+        monkeypatch.setattr(srv, "spawn", spawn)
+
+        with pytest.raises(srv.ServerError) as raised:
+            engine.ensure_running()
+
+        message = str(raised.value)
+        assert "Compute error." in message and "ran out of memory" in message
+        assert str(engine.log_file) in message
+        assert srv.read_state(engine.state_file) is None
+        assert started and not srv.pid_alive(started[0])
+
+    def test_a_running_server_that_stopped_answering_is_stopped(
+        self, engine: LocalEngine, answers: Path
+    ) -> None:
+        first = engine.ensure_running()
+        answers.write_text("error", encoding="utf-8")
+
+        with pytest.raises(
+            srv.ServerError, match=r"running Domyn Edge server was stopped.*Compute error"
+        ):
+            engine.ensure_running()
+
+        assert not srv.pid_alive(first.pid)
+        assert srv.read_state(engine.state_file) is None
+        answers.unlink()
+        second = engine.ensure_running()
+        assert second.started_here and second.pid != first.pid
+
+    def test_a_running_server_too_busy_to_answer_in_time_is_still_used(
+        self, engine: LocalEngine, answers: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # One slot: another session's long answer keeps a healthy server from answering.
+        first = engine.ensure_running()
+        answers.write_text("hang", encoding="utf-8")
+        real_check = srv.check_answers
+        monkeypatch.setattr(
+            srv, "check_answers", lambda port, alias, log: real_check(port, alias, log, 0.3)
+        )
+
+        again = engine.ensure_running()
+
+        assert not again.started_here and again.pid == first.pid
+        assert srv.pid_alive(first.pid)
+
+
 class TestWhatDoesNotFit:
     def test_a_small_machine_is_told_how_much_is_needed_and_to_choose_another_provider(
         self, engine: LocalEngine

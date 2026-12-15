@@ -13,7 +13,8 @@ What it keeps, all under the machine's ``~/.domyn`` and never a project's folder
 * ``models/`` the GGUF files, one per quant.
 
 One server per machine, shared and left running (see ``server``). A session that finds
-it uses it as it is: no fit, no download.
+it uses it as it is: no fit, no download. Started or found, it has to answer one real
+request first (``server.check_answers``); one that fails is stopped.
 """
 
 import os
@@ -290,6 +291,23 @@ class LocalEngine:
         with srv.file_lock(self.lock_file):
             state = self.current()
             if state is not None:
+                # Answering /health is not answering requests: a server whose GPU ran out
+                # of memory while loading (at its start, or reloading after it slept)
+                # fails every one. It is stopped, so the next session starts a new one.
+                try:
+                    srv.check_answers(state.port, state.alias, self.log_file)
+                except srv.ServerBusyError:
+                    get_logger().warning(
+                        "engine: the running server did not answer the check in time; "
+                        "using it, as it may be busy with another session"
+                    )
+                except srv.ServerError as exc:
+                    srv.terminate(state.pid)
+                    srv.remove_state(self.state_file)
+                    raise srv.ServerError(
+                        f"The running Domyn Edge server was stopped: {exc} "
+                        "Run again to start a new one."
+                    ) from exc
                 return RunningServer(
                     url=state.url,
                     port=state.port,
@@ -500,6 +518,9 @@ class LocalEngine:
         pid = srv.spawn(command, self.log_file, env)
         try:
             srv.wait_until_healthy(port, pid, self.log_file)
+            # Nobody else knows of this server yet (its state is written below), so a
+            # timeout here is not another session's request: it fails the start too.
+            srv.check_answers(port, ENGINE_NAME, self.log_file)
         except srv.ServerError:
             srv.terminate(pid, grace=2.0)
             raise
