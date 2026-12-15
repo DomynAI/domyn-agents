@@ -2857,6 +2857,42 @@ def skill_workspace_roots(raw: dict[str, Any]) -> list[Path]:
     return listed
 
 
+def with_builtin_skills_read_only(
+    config: dict[str, Any], skill_dirs: Iterable[Path]
+) -> dict[str, Any]:
+    """``config`` with the installed built-in skills read-only to the agent's tools,
+    whatever the file says.
+
+    Setup replaces them on every run, so the agent has no reason to change them, and a
+    change would outlive the session: their text is in the prompt of every project that
+    loads them, and their scripts run on this machine. Under the Docker backend a
+    command in the container could otherwise rewrite one, to be run on the host later
+    (`build_mounts` mounts a read-only folder read-only). The user's own skills stay
+    writable. The `CLI_BUILTIN_SKILLS_RESOURCE` is marked read-only; a configuration
+    written before resources, which names the install folder by path, gets one added
+    when the folder is among ``skill_dirs``. Changes ``config`` in place, never a file.
+    """
+    resources = config.get("resources") or []
+    if not isinstance(resources, list):
+        return config
+    for entry in resources:
+        if isinstance(entry, dict) and entry.get("id") == CLI_BUILTIN_SKILLS_RESOURCE:
+            entry["read_only"] = True
+            return config
+    install = skills_install_dir().expanduser().absolute()
+    if any(Path(one).expanduser().absolute() == install for one in skill_dirs):
+        config["resources"] = resources
+        resources.append(
+            {
+                "id": CLI_BUILTIN_SKILLS_RESOURCE,
+                "type": "local_dir",
+                "paths": [str(install)],
+                "read_only": True,
+            }
+        )
+    return config
+
+
 def takes_extra_skills(raw: dict[str, Any]) -> bool:
     """Whether the entrypoint agent loads the ``domyn run --skills`` folders: it
     declares no skills (a runtime is built from them) or a ``local_dir`` source
