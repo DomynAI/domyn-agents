@@ -26,9 +26,10 @@ class CompactionStrategy(ABC, BaseModel):
     """A way of making the conversation fit the window.
 
     A new one is a subclass that sets ``type``, the name configuration gives it, which
-    registers it (``named`` finds it): it builds itself from the configuration (``from_config``), and offers
-    the model tools (``model_tools``) and changes to a request (``prepare_request``)
-    through hooks the compactor calls for every strategy, so nothing else names it.
+    registers it (``named`` finds it): it builds itself from the configuration
+    (``from_config``), and offers the model tools (``model_tools``) and changes to a
+    request (``prepare_request``) through hooks the compactor calls for every strategy,
+    so nothing else names it.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)

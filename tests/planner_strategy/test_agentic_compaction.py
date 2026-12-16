@@ -1249,41 +1249,46 @@ class TestConfiguration:
             CompactionConfig(strategy="agentic", usage_notice_share=1.5)
 
 
-class _Marks(CompactionStrategy):
-    """A strategy of its own: it reads one key of the configuration and marks every
-    request it lets out."""
-
-    type: ClassVar[str] = "marks"
-    mark: str = "[marked]"
-
-    @classmethod
-    def from_config(cls, config: CompactionConfig) -> "_Marks":
-        return cls(mark=f"[marked {config.reserve_tokens}]")
-
-    async def compact(self, messages: list[LLMMessage], **kwargs: Any) -> CompactionOutcome:
-        return CompactionOutcome(messages=messages)
-
-    def prepare_request(
-        self,
-        request: list[LLMMessage],
-        rendered: list[LLMMessage],
-        plan: CompactionPlan,
-        tool_defs: list[dict[str, Any]] | None,
-        estimator: Any,
-    ) -> list[LLMMessage]:
-        return [
-            *request[:-1],
-            request[-1].model_copy(update={"content": f"{request[-1].content} {self.mark}"}),
-        ]
-
-
 class TestAStrategyOfItsOwn:
     """Registered under a name, it is built and asked like the shipped ones: nothing
     else names it."""
 
     @pytest.mark.asyncio
-    async def test_it_builds_itself_and_shapes_every_request(self) -> None:
-        """``_Marks`` is registered by its class alone, defined above."""
+    async def test_it_builds_itself_and_shapes_every_request(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``_Marks`` is registered by its class alone, as it is defined."""
+        monkeypatch.setattr(CompactionStrategy, "_registry", dict(CompactionStrategy._registry))
+
+        class _Marks(CompactionStrategy):
+            """A strategy of its own: it reads one key of the configuration and marks
+            every request it lets out."""
+
+            type: ClassVar[str] = "marks"
+            mark: str = "[marked]"
+
+            @classmethod
+            def from_config(cls, config: CompactionConfig) -> "_Marks":
+                return cls(mark=f"[marked {config.reserve_tokens}]")
+
+            async def compact(self, messages: list[LLMMessage], **kwargs: Any) -> CompactionOutcome:
+                return CompactionOutcome(messages=messages)
+
+            def prepare_request(
+                self,
+                request: list[LLMMessage],
+                rendered: list[LLMMessage],
+                plan: CompactionPlan,
+                tool_defs: list[dict[str, Any]] | None,
+                estimator: Any,
+            ) -> list[LLMMessage]:
+                return [
+                    *request[:-1],
+                    request[-1].model_copy(
+                        update={"content": f"{request[-1].content} {self.mark}"}
+                    ),
+                ]
+
         provider = _Script(replies=[*_first_turn()])
 
         await _turn(
