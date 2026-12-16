@@ -178,7 +178,6 @@ class TestTheRunnerRefusesTheTurn:
             type: str = "mock"
             name: str = "m"
             model_name: str = "m"
-            supported_structured_outputs: None = None
 
             async def generate(self, messages, **kwargs):
                 pass
@@ -221,7 +220,6 @@ class TestTheRunnerRefusesTheTurn:
             type: str = "mock"
             name: str = "m"
             model_name: str = "m"
-            supported_structured_outputs: None = None
 
             async def generate(self, messages, **kwargs):
                 pass
@@ -310,7 +308,6 @@ class TestOnUnknownIsConfiguration:
             type: str = "mock"
             name: str = "m"
             model_name: str = "m"
-            supported_structured_outputs: None = None
 
             async def generate(self, messages, **kwargs):
                 pass

@@ -114,7 +114,6 @@ class _TwoCommands(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
 
     async def generate(self, messages: Any, **kwargs: Any) -> LLMResponse:
         results = sum(1 for m in messages if m.role == "tool")

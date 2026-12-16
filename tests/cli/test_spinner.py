@@ -373,7 +373,7 @@ class TestTheRendererDrivesIt:
         ("opening", "closing", "label_after"),
         [
             ("LLM_START", "LLM_END", ""),
-            ("LLM_START", "LLM_PROVIDER_ERROR", ""),
+            ("LLM_START", "ERROR_OCCURRED", ""),
             ("LLM_START", "TOOL_START", "executing"),
             ("TOOL_START", "TOOL_END", ""),
             ("TOOL_START", "TOOL_ERROR", ""),

@@ -11,8 +11,6 @@ from domyn.agents.llm.base import (
     LLMMessage,
     LLMResponse,
     LLMToolCall,
-    StructuredOutput,
-    StructuredOutputType,
     ToolCallFunction,
     log_inference_request,
     log_inference_response,
@@ -46,10 +44,6 @@ class OpenAIProvider(BaseLLMProvider):
         description="Seconds a call that is not streamed waits for the whole reply. None, "
         "the default, waits however long the model takes; a dead connection is still "
         "found by TCP keepalive.",
-    )
-    supported_structured_outputs: list[StructuredOutputType] = Field(
-        default_factory=lambda: [StructuredOutputType.JSON_SCHEMA],
-        description="List of supported structured output types",
     )
     # OpenAI's /v1/models lists no window: the catalogue is the only source.
     context_window_catalog: ClassVar[str | None] = "openai"
@@ -169,31 +163,9 @@ class OpenAIProvider(BaseLLMProvider):
                 result.append(tool)
         return result
 
-    @staticmethod
-    async def preprocess_structured_outputs(structured_outputs: StructuredOutput | None) -> dict:
-        if structured_outputs is None:
-            return {}
-        match structured_outputs.type:
-            case StructuredOutputType.JSON_SCHEMA:
-                return {
-                    "text": {
-                        "format": {
-                            "type": "json_schema",
-                            "name": "agent_step",
-                            "strict": True,
-                            "schema": structured_outputs.rules,
-                        }
-                    }
-                }
-            case _:
-                raise ValueError(
-                    f"Structured output type {structured_outputs.type} not supported by OpenAIProvider"
-                )
-
     async def generate(
         self,
         messages: list[LLMMessage],
-        structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         *,
@@ -202,8 +174,6 @@ class OpenAIProvider(BaseLLMProvider):
     ) -> LLMResponse:
         """Call OpenAI Responses API"""
         logger = get_logger()
-
-        structured_outputs_params = await self.preprocess_structured_outputs(structured_outputs)
 
         start = time.time()
         headers = {"Content-Type": "application/json"}
@@ -224,7 +194,7 @@ class OpenAIProvider(BaseLLMProvider):
         payload: dict[str, Any] = {
             "model": self.model_name,
             "input": serialized_messages,
-        } | structured_outputs_params
+        }
         payload = {**payload, **self.compute_generation_params}
 
         if tools:
@@ -298,7 +268,6 @@ class OpenAIProvider(BaseLLMProvider):
     async def generate_streaming(
         self,
         messages: list[LLMMessage],
-        structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         *,
@@ -307,7 +276,6 @@ class OpenAIProvider(BaseLLMProvider):
     ) -> AsyncGenerator[LLMResponse, None]:
         """Call OpenAI Responses API with streaming"""
         logger = get_logger()
-        structured_outputs_params = await self.preprocess_structured_outputs(structured_outputs)
         start = time.time()
         headers = {"Content-Type": "application/json"}
         if self.api_key:
@@ -330,7 +298,7 @@ class OpenAIProvider(BaseLLMProvider):
             **payload,
             **self.compute_generation_params,
             **kwargs,
-        } | structured_outputs_params
+        }
 
         if tools:
             payload["tools"] = self._adapt_tools(tools)

@@ -1,8 +1,7 @@
 """Tool-use planner strategy for native tool-calling agentic loops.
 
-Uses the LLM's native tool-calling API instead of prompt-engineered ReAct.
 The LLM receives tool definitions as structured parameters and returns
-tool_calls objects, eliminating the need for text parsing.
+tool_calls objects, so no text needs parsing.
 
 Response contract
 -----------------
@@ -417,8 +416,8 @@ def _handle_forward_verbatim(
 
     if not found:
         # Distinguish the AGENT_END + source_key reject from a generic miss so
-        # the LLM gets actionable feedback. ``resolve_verbatim`` returns the
-        # same ``(text="", found=False)`` for both cases; reproduce the check
+        # the LLM gets actionable feedback. ``resolve_verbatim_detailed`` returns
+        # ``text=""``, ``found=False`` for both cases; reproduce the check
         # here only when the source actually exists with that ``event_id``.
         if source_key and _source_event_is_agent_end(interaction_context, source_id):
             return ForwardVerbatimMiss(
@@ -470,7 +469,7 @@ def _handle_forward_verbatim(
 def _source_event_is_agent_end(context: InteractionContext, source_id: str) -> bool:
     """Look up a source event_id and report whether it is an ``AGENT_END``.
 
-    Mirrors the lookup in :func:`resolve_verbatim` but answers a different
+    Mirrors the lookup in :func:`resolve_verbatim_detailed` but answers a different
     question: did we miss because of an ``AGENT_END`` + ``source_key`` reject,
     or because the event_id genuinely did not match? Used only to choose the
     right LLM-facing feedback string on a miss.
@@ -747,8 +746,6 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
 
             if isinstance(agent.llm_provider, DelegateLLMProvider):
                 # Bidirectional: runner executes LLM, sends back LLMResponse via asend()
-                # TODO: LLM delegation is duplicated per planner (here, tool_use_thought); react
-                # lacks it and fails with DelegateLLMProvider. Move it into the runner.
                 response = yield BaseEvent(
                     event_type=ExecutionEventType.LLM_START,
                     action=LLMCallAction(
@@ -999,7 +996,7 @@ class ToolUsePlannerStrategy(BasePlannerStrategy):
             )
 
             # With thought, reasoning is normally carried by the action it produced,
-            # and `test_react_strategy_doesnt_emit_thought_in_llm_end` pins that: on a
+            # and `test_thought_strategy_doesnt_emit_thought_in_llm_end` pins that: on a
             # tool-calling turn LLM_END stays empty so consumers see the thought
             # once, on TOOL_START. A turn that answers directly has no action to carry
             # it, so it is attached here, where it adds no duplication for anyone.

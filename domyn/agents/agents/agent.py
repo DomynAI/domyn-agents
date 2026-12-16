@@ -48,9 +48,7 @@ def _default_planner_factory() -> BasePlannerStrategy:
     """The planner an agent gets when none is given: ``tool_use_thought``.
 
     Native tool calling, with the model's reasoning surfaced as a thought before
-    each call — the planner the CLI runs on. Not ``react``: that one needs the
-    model to answer in a ``<thought>/<action>`` text format, and a model that
-    drifts from it fails the turn with ``UNPARSABLE_RESPONSE``.
+    each call — the planner the CLI runs on.
     """
     from domyn.agents.planner_strategy import (
         ToolUseWithThoughtPlannerStrategy,
@@ -400,18 +398,6 @@ class Agent(BaseAgent):
             "required": ["task"],
         }
 
-    @property
-    def invocation_json_schema(self) -> dict:
-        schema = {
-            "properties": {
-                self.name_string: {"const": self.name, "type": "string"},
-                self.parameters_string: self.invocations_parameters,
-            },
-            "required": [self.parameters_string],
-            "description": self.description,
-        }
-        return schema
-
     async def initialize_mcp_tools(self) -> None:
         """Initialize and fetch tools from configured MCP servers.
 
@@ -626,7 +612,6 @@ class Agent(BaseAgent):
         return AgentDescription(
             name=self.name,
             description=self.description,
-            invocation_json_schema=self.invocation_json_schema,
             invocation_parameters=self.invocations_parameters,
         )
 
@@ -643,7 +628,7 @@ class Agent(BaseAgent):
           - instruction: system / agent instruction
           - llm_provider: provider config or instance (expects key 'type' for dict)
           - planner_strategy: planner instance, or dict with a 'type' key
-                (react|tool_use|tool_use_thought). Omitted: tool_use_thought,
+                (tool_use|tool_use_thought). Omitted: tool_use_thought,
                 the same default as constructing an Agent directly.
           - tools: list of tool specifications. Each item can be:
                 * FunctionTool / StreamableFunctionTool instance

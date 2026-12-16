@@ -14,8 +14,6 @@ from domyn.agents.llm.base import (
     LLMMessage,
     LLMResponse,
     LLMToolCall,
-    StructuredOutput,
-    StructuredOutputType,
     ToolCallFunction,
     log_inference_request,
     log_inference_response,
@@ -68,10 +66,6 @@ class AnthropicProvider(BaseLLMProvider):
             "max_tokens": 4096,
         },
         description="Generation parameters for the model",
-    )
-
-    supported_structured_outputs: list[StructuredOutputType] | None = Field(
-        default=None, description="Supported structured output types"
     )
 
     context_window_catalog: ClassVar[str | None] = "anthropic"
@@ -238,7 +232,6 @@ class AnthropicProvider(BaseLLMProvider):
     async def generate(
         self,
         messages: list[LLMMessage],
-        structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         *,
@@ -357,7 +350,6 @@ class AnthropicProvider(BaseLLMProvider):
     async def generate_streaming(
         self,
         messages: list[LLMMessage],
-        structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         *,
@@ -380,7 +372,6 @@ class AnthropicProvider(BaseLLMProvider):
         # Map sanitized → original tool names to restore them in the response.
         name_map = build_sanitized_name_map(tools, logger=logger)
 
-        # TODO: structured_outputs is ignored here and in generate(); support JSON_SCHEMA.
         params = {**self.generation_params}
         params = {k: v for k, v in params.items() if v is not None}
 

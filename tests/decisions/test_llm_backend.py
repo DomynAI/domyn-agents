@@ -245,7 +245,6 @@ class TestFindingTheModel:
             type: str = "mock"
             name: str = "registered"
             model_name: str = "m"
-            supported_structured_outputs: None = None
 
             async def generate(self, messages, **kwargs):
                 pass

@@ -5,23 +5,13 @@ from enum import StrEnum
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-from domyn.agents.llm import BaseLLMProvider, LLMProviderFactory
 from domyn.agents.planner_strategy.base import BasePlannerStrategy
 from domyn.agents.planner_strategy.context_management.base import ContextManager
 
 
 class ContextManagementType(StrEnum):
-    FULL_MESSAGES = "full_messages"
-    AGENT_SUMMARY = "agents_summary"
-    OLD_SUMMARY = "old_summary"
-    INTERACTIONS_SUMMARY = "interactions_summary"
     TOOL_USE = "tool_use"
     THOUGHT_TOOL_USE = "thought_tool_use"
-
-
-class PromptingType(StrEnum):
-    STRUCTURAL_TAGS = "structural_tags"
-    JSON_SCHEMA = "json_schema"
 
 
 class ContextManagerFactory:
@@ -29,103 +19,26 @@ class ContextManagerFactory:
 
     @staticmethod
     def from_config(config: dict) -> ContextManager:
+        from domyn.agents.planner_strategy.context_management.tool_use import (
+            ToolUseContextManager,
+            ToolUseWithThoughtContextManager,
+        )
+
         config = copy.deepcopy(config)
-        llm_provider_cfg = config.pop("llm_provider", None)
-        if llm_provider_cfg is not None:
-            if isinstance(llm_provider_cfg, dict):
-                config["llm_provider"] = LLMProviderFactory.from_config(llm_provider_cfg)
-            elif isinstance(llm_provider_cfg, BaseLLMProvider):
-                config["llm_provider"] = llm_provider_cfg
-            else:
-                raise ValueError(
-                    "Invalid llm_provider configuration. Must be a dict or BaseLLMProvider instance."
-                )
-
-        # Native tool-use context managers don't use a prompting layer — they
-        # format native tool-call messages directly. Short-circuit before
-        # prompting-factory dispatch so callers can omit the `prompting` key
-        # (or carry a stale auto-injected one from upstream defaults).
-        context_type_early = config.get("type")
-        if context_type_early in (
-            ContextManagementType.TOOL_USE.value,
-            ContextManagementType.THOUGHT_TOOL_USE.value,
-        ):
-            config.pop("prompting", None)
-            if context_type_early == ContextManagementType.TOOL_USE.value:
-                from domyn.agents.planner_strategy.context_management.tool_use import (
-                    ToolUseContextManager,
-                )
-
-                return ToolUseContextManager(**config)
-            from domyn.agents.planner_strategy.context_management.tool_use import (
-                ToolUseWithThoughtContextManager,
-            )
-
-            return ToolUseWithThoughtContextManager(**config)
-
-        prompt_type = config.get("prompting", {}).get("type")
-        if not prompt_type:
-            raise ValueError("Missing 'type' field in prompting for context_manager configuration")
-
-        match prompt_type:
-            case PromptingType.STRUCTURAL_TAGS.value:
-                from domyn.agents.planner_strategy.prompting.structural_tags_prompting import (
-                    StructuralTagMessagePrompting,
-                )
-
-                config["prompting"] = StructuralTagMessagePrompting(**config.get("prompting", {}))
-
-            case PromptingType.JSON_SCHEMA.value:
-                from domyn.agents.planner_strategy.prompting.json_prompting import (
-                    JSONMessagePrompting,
-                )
-
-                config["prompting"] = JSONMessagePrompting(**config.get("prompting", {}))
-
-            case _:
-                raise ValueError(f"Unknown prompting type: {prompt_type}")
-
         context_type = config.get("type")
         if not context_type:
-            raise ValueError("Missing 'type' field in prompt builder configuration")
+            raise ValueError("Missing 'type' field in context manager configuration")
 
         match context_type:
-            case ContextManagementType.FULL_MESSAGES.value:
-                from domyn.agents.planner_strategy.context_management.full_messages import (
-                    FullMessageContext,
-                )
-
-                return FullMessageContext(**config)
-            case ContextManagementType.AGENT_SUMMARY.value:
-                from domyn.agents.planner_strategy.context_management.summary import (
-                    PreviousAgentsSummaryContext,
-                )
-
-                return PreviousAgentsSummaryContext(
-                    **config,
-                )
-            case ContextManagementType.OLD_SUMMARY.value:
-                from domyn.agents.planner_strategy.context_management.summary import (
-                    OldEventsSummaryContext,
-                )
-
-                return OldEventsSummaryContext(
-                    **config,
-                )
-            case ContextManagementType.INTERACTIONS_SUMMARY.value:
-                from domyn.agents.planner_strategy.context_management.summary import (
-                    PreviousInteractionsSummaryContext,
-                )
-
-                return PreviousInteractionsSummaryContext(
-                    **config,
-                )
+            case ContextManagementType.TOOL_USE.value:
+                return ToolUseContextManager(**config)
+            case ContextManagementType.THOUGHT_TOOL_USE.value:
+                return ToolUseWithThoughtContextManager(**config)
             case _:
-                raise ValueError(f"Unknown prompt builder type: {context_type}")
+                raise ValueError(f"Unknown context manager type: {context_type}")
 
 
 class PlannerStrategyType(StrEnum):
-    REACT = "react"
     TOOL_USE = "tool_use"
     TOOL_USE_THOUGHT = "tool_use_thought"
 
@@ -165,30 +78,7 @@ class PlannerStrategyFactory:
         if not strategy_type:
             raise ValueError("Missing 'type' field in planner strategy configuration")
 
-        if strategy_type == PlannerStrategyType.REACT.value:
-            from domyn.agents.planner_strategy.react import ReactPlannerStrategy
-
-            config = copy.deepcopy(config)
-            context_manager_cfg = config.get("context_manager")
-            if context_manager_cfg is None:
-                # Nothing named: the planner's own default (ReactPlannerStrategy).
-                config.pop("context_manager", None)
-            elif isinstance(context_manager_cfg, dict):
-                config["context_manager"] = ContextManagerFactory.from_config(context_manager_cfg)
-            elif not isinstance(context_manager_cfg, ContextManager):
-                raise ValueError(
-                    "Invalid context_manager configuration. Must be a dict or BaseMessagePrompting instance."
-                )
-
-            if "compactor" in config:
-                raise ValueError(
-                    "react planner strategies do not support a compactor: "
-                    "compaction only runs on the tool_use / tool_use_thought execute loop"
-                )
-
-            obj = ReactPlannerStrategy(**config)
-
-        elif strategy_type == PlannerStrategyType.TOOL_USE.value:
+        if strategy_type == PlannerStrategyType.TOOL_USE.value:
             from domyn.agents.planner_strategy.context_management.tool_use import (
                 ToolUseContextManager,
             )
@@ -230,7 +120,7 @@ class PlannerStrategyFactory:
             obj = ToolUseWithThoughtPlannerStrategy(**config)
 
         else:
-            raise ValueError(f"Unknown provider type: {strategy_type}")
+            raise ValueError(f"Unknown planner strategy type: {strategy_type}")
 
         if save_in_registry:
             from domyn.agents.registry import get_planner_strategy_registry
@@ -246,10 +136,8 @@ __all__ = [
     "Compactor",
     "ContextManagerFactory",
     "HeuristicEstimator",
-    "JSONPrompting",
     "PlannerStrategyFactory",
     "PruneOnlyCompaction",
-    "ReactPlannerStrategy",
     "ToolUseContextManager",
     "ToolUsePlannerStrategy",
     "ToolUseWithThoughtContextManager",
@@ -260,7 +148,6 @@ __all__ = [
 # Re-exported on first use: the defining modules import this package, so naming
 # them here at import time would be a cycle.
 _LAZY_EXPORTS = {
-    "ReactPlannerStrategy": "domyn.agents.planner_strategy.react",
     "ToolUsePlannerStrategy": "domyn.agents.planner_strategy.tool_use",
     "ToolUseWithThoughtPlannerStrategy": "domyn.agents.planner_strategy.tool_use_thought",
     "AgenticCompaction": "domyn.agents.planner_strategy.context_management.compaction.strategies.agentic",
@@ -270,7 +157,6 @@ _LAZY_EXPORTS = {
     "HeuristicEstimator": "domyn.agents.planner_strategy.context_management.compaction.estimation",
     "ToolUseContextManager": "domyn.agents.planner_strategy.context_management.tool_use",
     "ToolUseWithThoughtContextManager": "domyn.agents.planner_strategy.context_management.tool_use",
-    "JSONPrompting": "domyn.agents.planner_strategy.prompting.json_prompting",
 }
 
 if TYPE_CHECKING:
@@ -295,10 +181,6 @@ if TYPE_CHECKING:
     from domyn.agents.planner_strategy.context_management.tool_use import (
         ToolUseWithThoughtContextManager as ToolUseWithThoughtContextManager,
     )
-    from domyn.agents.planner_strategy.prompting.json_prompting import (
-        JSONPrompting as JSONPrompting,
-    )
-    from domyn.agents.planner_strategy.react import ReactPlannerStrategy as ReactPlannerStrategy
     from domyn.agents.planner_strategy.tool_use import (
         ToolUsePlannerStrategy as ToolUsePlannerStrategy,
     )

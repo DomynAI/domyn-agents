@@ -27,8 +27,6 @@ class BaseAgent(BaseModel):
     description: str = Field(..., description="Description of the agent")
 
     sub_agents: list["BaseAgent"] = []
-    name_string: ClassVar[str] = "name"
-    parameters_string: ClassVar[str] = "arguments"
     stream: bool = False
     tools: list[Any] = Field(default_factory=list, description="Available tools")
 

@@ -33,7 +33,6 @@ class _CallThenAnswer(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
 
     async def generate(self, messages: Any, **kwargs: Any) -> LLMResponse:
         if any(m.role == "tool" for m in messages):

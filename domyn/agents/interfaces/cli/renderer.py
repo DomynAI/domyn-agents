@@ -106,7 +106,6 @@ _ERRORS = frozenset(
     {
         ExecutionEventType.ERROR_OCCURRED,
         ExecutionEventType.TOOL_ERROR,
-        ExecutionEventType.LLM_PROVIDER_ERROR,
         ExecutionEventType.HOOK_ERROR,
     }
 )

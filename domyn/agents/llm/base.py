@@ -7,7 +7,6 @@ import inspect
 import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Callable
-from enum import StrEnum, auto
 from typing import Any, ClassVar
 
 import httpx
@@ -49,18 +48,6 @@ provider: OpenAI's provider takes ``max_tokens`` and renames it to
 _lowered_max_tokens: set[tuple[Any, ...]] = set()
 """Deployments, windows and ceilings already logged as lowered: once each per process,
 as a provider may be built for every request."""
-
-
-class StructuredOutputType(StrEnum):
-    JSON_SCHEMA = auto()
-    LARK = auto()
-    GBNF = auto()
-    LLGUIDANCE = auto()
-
-
-class StructuredOutput(BaseModel):
-    type: StructuredOutputType
-    rules: dict | str
 
 
 class ToolCallFunction(BaseModel):
@@ -659,7 +646,6 @@ class BaseLLMProvider(BaseModel, ABC):
 
     # Subclasses should define this as a class variable with default generation params
     default_generation_params: ClassVar[dict[str, Any]] = {}
-    supported_structured_outputs: list[StructuredOutputType] | None
 
     context_window: int | None = Field(
         default=None,
@@ -994,7 +980,6 @@ class BaseLLMProvider(BaseModel, ABC):
     async def generate(
         self,
         messages: list[LLMMessage],
-        structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         *,
@@ -1066,7 +1051,6 @@ __all__ = [
     "LLMRequest",
     "LLMResponse",
     "LLMToolCall",
-    "StructuredOutputType",
     "ToolCallFunction",
     "filter_run_config",
     "takes_run_config",

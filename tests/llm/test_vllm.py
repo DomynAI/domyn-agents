@@ -11,8 +11,6 @@ from domyn.agents.llm import (
     LLMMessage,
     LLMResponse,
     LLMToolCall,
-    StructuredOutput,
-    StructuredOutputType,
     VLLMProvider,
 )
 from tests.llm.test_inference_logging import recording_logger
@@ -107,52 +105,6 @@ SAMPLE_TOOLS = [
         },
     }
 ]
-
-
-# ---------------------------------------------------------------------------
-# preprocess_structured_outputs
-# ---------------------------------------------------------------------------
-
-
-class TestVLLMPreprocessStructuredOutputs:
-    """Tests for VLLMProvider.preprocess_structured_outputs."""
-
-    def setup_method(self):
-        self.provider = VLLMProvider(url=VLLM_URL, model_name="test-model")
-
-    def test_none_returns_empty_dict(self):
-        """None input must return an empty dict (no structured output params)."""
-        result = self.provider.preprocess_structured_outputs(None)
-        assert result == {}
-
-    def test_llguidance_returns_correct_params(self):
-        """LLGUIDANCE type must produce the guidance backend params."""
-        so = StructuredOutput(type=StructuredOutputType.LLGUIDANCE, rules='{"type":"object"}')
-        result = self.provider.preprocess_structured_outputs(so)
-        assert "structured_outputs" in result
-        assert result["structured_outputs"]["_backend"] == "guidance"
-        assert result["structured_outputs"]["grammar"] == '{"type":"object"}'
-
-    def test_gbnf_returns_correct_params(self):
-        """GBNF type must produce the xgrammar backend params."""
-        so = StructuredOutput(type=StructuredOutputType.GBNF, rules="root ::= value")
-        result = self.provider.preprocess_structured_outputs(so)
-        assert "structured_outputs" in result
-        assert result["structured_outputs"]["_backend"] == "xgrammar"
-        assert result["structured_outputs"]["grammar"] == "root ::= value"
-
-    def test_json_schema_raises_not_implemented(self):
-        """JSON_SCHEMA type must raise NotImplementedError."""
-        so = StructuredOutput(type=StructuredOutputType.JSON_SCHEMA, rules={"type": "object"})
-        with pytest.raises(NotImplementedError):
-            self.provider.preprocess_structured_outputs(so)
-
-    def test_llguidance_grammar_forwarded_verbatim(self):
-        """Grammar value must be forwarded without modification."""
-        grammar = '{"type":"string","pattern":"^[A-Z]+"}'
-        so = StructuredOutput(type=StructuredOutputType.LLGUIDANCE, rules=grammar)
-        result = self.provider.preprocess_structured_outputs(so)
-        assert result["structured_outputs"]["grammar"] == grammar
 
 
 # ---------------------------------------------------------------------------
@@ -489,31 +441,6 @@ class TestVLLMGenerate:
         )
         response = await self.provider.generate([LLMMessage(role="user", content="What is 42?")])
         assert response.reasoning_content == "Let me think... 42 is the answer."
-
-    @pytest.mark.asyncio
-    @respx.mock
-    async def test_generate_with_llguidance_structured_output(self):
-        """LLGUIDANCE structured output params must appear in the payload."""
-        captured = {}
-
-        def capture(request):
-            captured["body"] = json.loads(request.content)
-            return httpx.Response(
-                200,
-                json={
-                    "choices": [{"message": {"content": '{"name":"Alice"}', "tool_calls": None}}],
-                    "usage": {"completion_tokens": 8},
-                },
-            )
-
-        respx.post(VLLM_URL).mock(side_effect=capture)
-        so = StructuredOutput(type=StructuredOutputType.LLGUIDANCE, rules='{"type":"object"}')
-        await self.provider.generate(
-            [LLMMessage(role="user", content="Give me JSON")], structured_outputs=so
-        )
-
-        assert "structured_outputs" in captured["body"]
-        assert captured["body"]["structured_outputs"]["_backend"] == "guidance"
 
 
 # ---------------------------------------------------------------------------

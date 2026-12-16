@@ -729,12 +729,12 @@ class ToolUseContextManager(ContextManager):
         return LLMMessage(role=self.user_role, content=message)
 
 
-_REACT_THOUGHT_INSTRUCTION = """Never generate text when calling a tool. Instead, if you have any reasoning or thoughts that led you to call the tool, include them in the field dedicated to reasoning. Always include reasoning if you have it, even if it's just a few words.
+_THOUGHT_INSTRUCTION = """Never generate text when calling a tool. Instead, if you have any reasoning or thoughts that led you to call the tool, include them in the field dedicated to reasoning. Always include reasoning if you have it, even if it's just a few words.
 The content field MUST be reserved for information you want to share with the user, and MUST NOT include any information about your thought process or tool calls."""
 
 
 class ToolUseWithThoughtContextManager(ToolUseContextManager):
-    """Context manager for ReAct-style tool-use loops.
+    """Context manager for tool-use loops that show a thought for each call.
 
     Identical to ``ToolUseContextManager`` but appends a reasoning instruction
     to the system prompt, telling the LLM to put its reasoning in each tool
@@ -746,7 +746,7 @@ class ToolUseWithThoughtContextManager(ToolUseContextManager):
 
     type: str = "thought_tool_use"
     name: str = "thought_tool_use"
-    thought_instruction: str = _REACT_THOUGHT_INSTRUCTION
+    thought_instruction: str = _THOUGHT_INSTRUCTION
 
     def _build_system_prompt(
         self, agent: BaseAgent, context: InteractionContext, instruction: str | None = None

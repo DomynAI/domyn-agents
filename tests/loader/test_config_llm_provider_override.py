@@ -20,23 +20,14 @@ def test_llm_provider_string_format():
                 "config_params": {"generation_params": {"temperature": 0.7}},
             }
         ],
-        "context_managers": [
-            {
-                "name": "summary",
-                "prompting": {"type": "structural_tags"},
-                "type": "agents_summary",
-                "min_events_for_summary": 5,
-                "llm_provider": "test-provider",
-            }
-        ],
-        "planner_strategies": [{"name": "react", "type": "react", "context_manager": "summary"}],
+        "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
         "agents": [
             {
                 "name": "TestAgent",
                 "description": "Test agent",
                 "instruction": "Test",
                 "llm_provider": "test-provider",
-                "planner_strategy": "react",
+                "planner_strategy": "tool_use_thought",
             }
         ],
     }
@@ -70,25 +61,14 @@ def test_llm_provider_reference_from_registry_with_generation_params_override():
                     "config_params": {"generation_params": {"temperature": 0.9}},
                 }
             ],
-            "context_managers": [
-                {
-                    "name": "summary",
-                    "prompting": {"type": "structural_tags"},
-                    "type": "agents_summary",
-                    "min_events_for_summary": 5,
-                    "llm_provider": "custom-provider",
-                }
-            ],
-            "planner_strategies": [
-                {"name": "react", "type": "react", "context_manager": "summary"}
-            ],
+            "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
             "agents": [
                 {
                     "name": "TestAgent",
                     "description": "Test agent",
                     "instruction": "Test",
                     "llm_provider": "custom-provider",
-                    "planner_strategy": "react",
+                    "planner_strategy": "tool_use_thought",
                 }
             ],
         }
@@ -127,25 +107,14 @@ def test_llm_provider_reference_with_api_key_override():
                     "config_params": {"api_key": "override-key"},
                 }
             ],
-            "context_managers": [
-                {
-                    "name": "summary",
-                    "prompting": {"type": "structural_tags"},
-                    "type": "agents_summary",
-                    "min_events_for_summary": 5,
-                    "llm_provider": "custom-provider",
-                }
-            ],
-            "planner_strategies": [
-                {"name": "react", "type": "react", "context_manager": "summary"}
-            ],
+            "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
             "agents": [
                 {
                     "name": "TestAgent",
                     "description": "Test agent",
                     "instruction": "Test",
                     "llm_provider": "custom-provider",
-                    "planner_strategy": "react",
+                    "planner_strategy": "tool_use_thought",
                 }
             ],
         }
@@ -186,25 +155,14 @@ def test_llm_provider_reference_with_multiple_overrides():
                     },
                 }
             ],
-            "context_managers": [
-                {
-                    "name": "summary",
-                    "prompting": {"type": "structural_tags"},
-                    "type": "agents_summary",
-                    "min_events_for_summary": 5,
-                    "llm_provider": "custom-provider",
-                }
-            ],
-            "planner_strategies": [
-                {"name": "react", "type": "react", "context_manager": "summary"}
-            ],
+            "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
             "agents": [
                 {
                     "name": "TestAgent",
                     "description": "Test agent",
                     "instruction": "Test",
                     "llm_provider": "custom-provider",
-                    "planner_strategy": "react",
+                    "planner_strategy": "tool_use_thought",
                 }
             ],
         }
@@ -252,37 +210,28 @@ def test_multiple_agents_with_different_provider_instances():
                 "config_params": {"generation_params": {"temperature": 0.9}},
             },
         ],
-        "context_managers": [
-            {
-                "name": "summary",
-                "prompting": {"type": "structural_tags"},
-                "type": "agents_summary",
-                "min_events_for_summary": 5,
-                "llm_provider": "base-provider",
-            }
-        ],
-        "planner_strategies": [{"name": "react", "type": "react", "context_manager": "summary"}],
+        "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
         "agents": [
             {
                 "name": "Agent1",
                 "description": "Agent 1",
                 "instruction": "Test",
                 "llm_provider": "analytical-provider",
-                "planner_strategy": "react",
+                "planner_strategy": "tool_use_thought",
             },
             {
                 "name": "Agent2",
                 "description": "Agent 2",
                 "instruction": "Test",
                 "llm_provider": "creative-provider",
-                "planner_strategy": "react",
+                "planner_strategy": "tool_use_thought",
             },
             {
                 "name": "Agent3",
                 "description": "Agent 3",
                 "instruction": "Test",
                 "llm_provider": "base-provider",
-                "planner_strategy": "react",
+                "planner_strategy": "tool_use_thought",
             },
         ],
     }
@@ -320,25 +269,14 @@ def test_llm_provider_reference_missing_name_raises_error():
                     "config_params": {"generation_params": {"temperature": 0.9}},
                 },  # Missing name
             ],
-            "context_managers": [
-                {
-                    "name": "summary",
-                    "prompting": {"type": "structural_tags"},
-                    "type": "agents_summary",
-                    "min_events_for_summary": 5,
-                    "llm_provider": "registry-provider",
-                }
-            ],
-            "planner_strategies": [
-                {"name": "react", "type": "react", "context_manager": "summary"}
-            ],
+            "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
             "agents": [
                 {
                     "name": "TestAgent",
                     "description": "Test agent",
                     "instruction": "Test",
                     "llm_provider": "registry-provider",
-                    "planner_strategy": "react",
+                    "planner_strategy": "tool_use_thought",
                 }
             ],
         }
@@ -362,23 +300,14 @@ def test_llm_provider_reference_not_found_raises_error():
                 "config_params": {"generation_params": {"temperature": 0.9}},
             }
         ],
-        "context_managers": [
-            {
-                "name": "summary",
-                "prompting": {"type": "structural_tags"},
-                "type": "agents_summary",
-                "min_events_for_summary": 5,
-                "llm_provider": "custom-provider",
-            }
-        ],
-        "planner_strategies": [{"name": "react", "type": "react", "context_manager": "summary"}],
+        "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
         "agents": [
             {
                 "name": "TestAgent",
                 "description": "Test agent",
                 "instruction": "Test",
                 "llm_provider": "custom-provider",
-                "planner_strategy": "react",
+                "planner_strategy": "tool_use_thought",
             }
         ],
     }
@@ -393,24 +322,14 @@ def test_llm_provider_agent_reference_not_found_raises_error():
         "version": "1.0",
         "entrypoint": "TestAgent",
         "llm_providers": [],
-        "context_managers": [
-            {
-                "name": "full_messages",
-                "type": "full_messages",
-                "narrow_non_visible_agents": False,
-                "prompting": {"type": "structural_tags"},
-            }
-        ],
-        "planner_strategies": [
-            {"name": "react", "type": "react", "context_manager": "full_messages"}
-        ],
+        "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
         "agents": [
             {
                 "name": "TestAgent",
                 "description": "Test agent",
                 "instruction": "Test",
                 "llm_provider": "non-existent-provider",
-                "planner_strategy": "react",
+                "planner_strategy": "tool_use_thought",
             }
         ],
     }
@@ -433,16 +352,7 @@ def test_llm_provider_dict_at_agent_level_raises_error():
                 "config_params": {"generation_params": {"temperature": 0.7}},
             }
         ],
-        "context_managers": [
-            {
-                "name": "summary",
-                "prompting": {"type": "structural_tags"},
-                "type": "agents_summary",
-                "min_events_for_summary": 5,
-                "llm_provider": "base-provider",
-            }
-        ],
-        "planner_strategies": [{"name": "react", "type": "react", "context_manager": "summary"}],
+        "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
         "agents": [
             {
                 "name": "TestAgent",
@@ -452,7 +362,7 @@ def test_llm_provider_dict_at_agent_level_raises_error():
                     "name": "base-provider",
                     "generation_params": {"temperature": 0.9},
                 },
-                "planner_strategy": "react",
+                "planner_strategy": "tool_use_thought",
             }
         ],
     }
@@ -475,23 +385,14 @@ def test_llm_provider_invalid_type_at_agent_level_raises_error():
                 "config_params": {"generation_params": {"temperature": 0.7}},
             }
         ],
-        "context_managers": [
-            {
-                "name": "summary",
-                "prompting": {"type": "structural_tags"},
-                "type": "agents_summary",
-                "min_events_for_summary": 5,
-                "llm_provider": "base-provider",
-            }
-        ],
-        "planner_strategies": [{"name": "react", "type": "react", "context_manager": "summary"}],
+        "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
         "agents": [
             {
                 "name": "TestAgent",
                 "description": "Test agent",
                 "instruction": "Test",
                 "llm_provider": 123,  # Invalid type (int)
-                "planner_strategy": "react",
+                "planner_strategy": "tool_use_thought",
             }
         ],
     }
@@ -516,25 +417,14 @@ def test_llm_provider_agent_references_registry_directly():
             "version": "1.0",
             "entrypoint": "TestAgent",
             "llm_providers": [],  # No providers defined in config
-            "context_managers": [
-                {
-                    "name": "summary",
-                    "prompting": {"type": "structural_tags"},
-                    "type": "agents_summary",
-                    "min_events_for_summary": 5,
-                    "llm_provider": "registry-provider",
-                }
-            ],
-            "planner_strategies": [
-                {"name": "react", "type": "react", "context_manager": "summary"}
-            ],
+            "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
             "agents": [
                 {
                     "name": "TestAgent",
                     "description": "Test agent",
                     "instruction": "Test",
                     "llm_provider": "registry-provider",  # Direct reference to registry
-                    "planner_strategy": "react",
+                    "planner_strategy": "tool_use_thought",
                 }
             ],
         }
@@ -583,25 +473,14 @@ def test_generation_params_deep_merge():
                     },
                 }
             ],
-            "context_managers": [
-                {
-                    "name": "summary",
-                    "prompting": {"type": "structural_tags"},
-                    "type": "agents_summary",
-                    "min_events_for_summary": 5,
-                    "llm_provider": "custom-provider",
-                }
-            ],
-            "planner_strategies": [
-                {"name": "react", "type": "react", "context_manager": "summary"}
-            ],
+            "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
             "agents": [
                 {
                     "name": "TestAgent",
                     "description": "Test agent",
                     "instruction": "Test",
                     "llm_provider": "custom-provider",
-                    "planner_strategy": "react",
+                    "planner_strategy": "tool_use_thought",
                 }
             ],
         }
@@ -649,25 +528,14 @@ def test_llm_provider_reference_without_config_params_simple_rename():
                     # No config_params - just creating an alias
                 }
             ],
-            "context_managers": [
-                {
-                    "name": "summary",
-                    "prompting": {"type": "structural_tags"},
-                    "type": "agents_summary",
-                    "min_events_for_summary": 5,
-                    "llm_provider": "my-alias",
-                }
-            ],
-            "planner_strategies": [
-                {"name": "react", "type": "react", "context_manager": "summary"}
-            ],
+            "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
             "agents": [
                 {
                     "name": "TestAgent",
                     "description": "Test agent",
                     "instruction": "Test",
                     "llm_provider": "my-alias",
-                    "planner_strategy": "react",
+                    "planner_strategy": "tool_use_thought",
                 }
             ],
         }
@@ -708,25 +576,14 @@ def test_llm_provider_reference_with_empty_config_params():
                     "config_params": {},  # Empty dict - no overrides
                 }
             ],
-            "context_managers": [
-                {
-                    "name": "summary",
-                    "prompting": {"type": "structural_tags"},
-                    "type": "agents_summary",
-                    "min_events_for_summary": 5,
-                    "llm_provider": "same-name-provider",
-                }
-            ],
-            "planner_strategies": [
-                {"name": "react", "type": "react", "context_manager": "summary"}
-            ],
+            "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
             "agents": [
                 {
                     "name": "TestAgent",
                     "description": "Test agent",
                     "instruction": "Test",
                     "llm_provider": "same-name-provider",
-                    "planner_strategy": "react",
+                    "planner_strategy": "tool_use_thought",
                 }
             ],
         }
@@ -766,25 +623,14 @@ def test_llm_provider_protected_field_override_raises_error():
                     },
                 }
             ],
-            "context_managers": [
-                {
-                    "name": "summary",
-                    "prompting": {"type": "structural_tags"},
-                    "type": "agents_summary",
-                    "min_events_for_summary": 5,
-                    "llm_provider": "custom-provider",
-                }
-            ],
-            "planner_strategies": [
-                {"name": "react", "type": "react", "context_manager": "summary"}
-            ],
+            "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
             "agents": [
                 {
                     "name": "TestAgent",
                     "description": "Test agent",
                     "instruction": "Test",
                     "llm_provider": "custom-provider",
-                    "planner_strategy": "react",
+                    "planner_strategy": "tool_use_thought",
                 }
             ],
         }
@@ -827,25 +673,14 @@ def test_llm_provider_arbitrary_field_override():
                     },
                 }
             ],
-            "context_managers": [
-                {
-                    "name": "summary",
-                    "prompting": {"type": "structural_tags"},
-                    "type": "agents_summary",
-                    "min_events_for_summary": 5,
-                    "llm_provider": "custom-provider",
-                }
-            ],
-            "planner_strategies": [
-                {"name": "react", "type": "react", "context_manager": "summary"}
-            ],
+            "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
             "agents": [
                 {
                     "name": "TestAgent",
                     "description": "Test agent",
                     "instruction": "Test",
                     "llm_provider": "custom-provider",
-                    "planner_strategy": "react",
+                    "planner_strategy": "tool_use_thought",
                 }
             ],
         }
@@ -884,23 +719,14 @@ def test_llm_provider_duplicate_name_overwrites():
                 "config_params": {"generation_params": {"temperature": 0.9}},
             },
         ],
-        "context_managers": [
-            {
-                "name": "summary",
-                "prompting": {"type": "structural_tags"},
-                "type": "agents_summary",
-                "min_events_for_summary": 5,
-                "llm_provider": "my-provider",
-            }
-        ],
-        "planner_strategies": [{"name": "react", "type": "react", "context_manager": "summary"}],
+        "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
         "agents": [
             {
                 "name": "TestAgent",
                 "description": "Test agent",
                 "instruction": "Test",
                 "llm_provider": "my-provider",
-                "planner_strategy": "react",
+                "planner_strategy": "tool_use_thought",
             }
         ],
     }
@@ -959,25 +785,14 @@ def test_deep_merge_nested_dict_fields():
                     },
                 }
             ],
-            "context_managers": [
-                {
-                    "name": "summary",
-                    "prompting": {"type": "structural_tags"},
-                    "type": "agents_summary",
-                    "min_events_for_summary": 5,
-                    "llm_provider": "custom-provider",
-                }
-            ],
-            "planner_strategies": [
-                {"name": "react", "type": "react", "context_manager": "summary"}
-            ],
+            "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
             "agents": [
                 {
                     "name": "TestAgent",
                     "description": "Test agent",
                     "instruction": "Test",
                     "llm_provider": "custom-provider",
-                    "planner_strategy": "react",
+                    "planner_strategy": "tool_use_thought",
                 }
             ],
         }

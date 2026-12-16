@@ -325,7 +325,6 @@ class TestOpenRouterBoundary:
     @respx.mock
     async def test_tool_def_and_replay_sanitized_out_name_restored_in(self):
         provider = OpenRouterProvider(model_name="anthropic/claude-opus-4.1", api_key="k")
-        provider._verified_structured_output_support = True  # skip /models probe (orthogonal)
         route = respx.post(self.URL).mock(
             return_value=httpx.Response(
                 200,
@@ -374,7 +373,6 @@ class TestOpenRouterBoundary:
     @respx.mock
     async def test_forced_tool_choice_sanitized(self):
         provider = OpenRouterProvider(model_name="anthropic/claude-opus-4.1", api_key="k")
-        provider._verified_structured_output_support = True  # skip /models probe (orthogonal)
         route = respx.post(self.URL).mock(
             return_value=httpx.Response(
                 200,
@@ -396,7 +394,6 @@ class TestOpenRouterBoundary:
     @respx.mock
     async def test_streaming_restores_name(self):
         provider = OpenRouterProvider(model_name="anthropic/claude-opus-4.1", api_key="k")
-        provider._verified_structured_output_support = True  # skip /models probe (orthogonal)
         stream = (
             'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t1",'
             '"type":"function","function":{"name":"' + SAN_NAME + '","arguments":"{}"}}]}}]}\n\n'

@@ -70,23 +70,10 @@ class WrappedAgent(BaseAgent):
             "required": ["task"],
         }
 
-    @property
-    def invocation_json_schema(self) -> dict:
-        schema = {
-            "properties": {
-                self.name_string: {"const": self.name, "type": "string"},
-                self.parameters_string: self.invocations_parameters,
-            },
-            "required": [self.parameters_string],
-            "description": self.description,
-        }
-        return schema
-
     def get_agent_description(self) -> str:
         return AgentDescription(
             name=self.name,
             description=self.description,
-            invocation_json_schema=self.invocation_json_schema,
             invocation_parameters=self.invocations_parameters,
         )
 

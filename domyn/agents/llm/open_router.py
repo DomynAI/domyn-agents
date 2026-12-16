@@ -5,7 +5,6 @@ import time
 from collections.abc import AsyncGenerator
 from typing import Any, ClassVar
 
-from httpx import AsyncClient
 from pydantic import Field
 
 from domyn.agents.core.user_agent import http_client
@@ -14,8 +13,6 @@ from domyn.agents.llm.base import (
     LLMMessage,
     LLMResponse,
     LLMToolCall,
-    StructuredOutput,
-    StructuredOutputType,
     ToolCallFunction,
     log_inference_request,
     log_inference_response,
@@ -60,9 +57,6 @@ class OpenRouterProvider(BaseLLMProvider):
         default_factory=lambda: {"temperature": 0.7, "max_tokens": 8000},
         description="Generation parameters for the model",
     )
-    supported_structured_outputs: list[StructuredOutputType] | None = Field(
-        default=None, description="Supported structured output types"
-    )
     max_retries: int = Field(default=3, description="Maximum number of retries for API calls")
     reasoning_supported: bool = Field(
         default=False,
@@ -83,8 +77,6 @@ class OpenRouterProvider(BaseLLMProvider):
         ),
     )
 
-    _verified_structured_output_support: bool = False
-
     def model_post_init(self, context: Any, /) -> None:
         if not self.name:
             self.name = self.model_name
@@ -95,58 +87,9 @@ class OpenRouterProvider(BaseLLMProvider):
         """The headers of every request, before the key: the content type and the attribution."""
         return {"Content-Type": "application/json", **self.attribution}
 
-    async def verify_structured_outputs_support(self, client: AsyncClient) -> None:
-        # TODO: probe once before the first request: the planner reads supported_structured_outputs
-        # before generate() calls this, so the first request goes without structured outputs.
-        logger = get_logger()
-        if not self._verified_structured_output_support:
-            response = await client.get(
-                url="https://openrouter.ai/api/v1/models?supported_parameters=structured_outputs"
-            )
-            await raise_for_status(logger, response, "OpenRouter")
-            data = response.json()
-            supported_models = [model["id"] for model in data["data"]]
-            has_structured_output_support = self.model_name in supported_models
-            if has_structured_output_support:
-                if self.supported_structured_outputs is None:
-                    self.supported_structured_outputs = [
-                        StructuredOutputType.JSON_SCHEMA,
-                    ]
-            else:
-                self.supported_structured_outputs = None
-            self._verified_structured_output_support = True
-
-    async def preprocess_structured_outputs(
-        self,
-        client: AsyncClient,
-        structured_outputs: StructuredOutput | None,
-    ) -> dict:
-        await self.verify_structured_outputs_support(client=client)
-        if structured_outputs is None:
-            structured_outputs_params = {}
-        else:
-            match structured_outputs.type:
-                case StructuredOutputType.JSON_SCHEMA:
-                    structured_outputs_params = {
-                        "response_format": {
-                            "type": "json_schema",
-                            "json_schema": {
-                                "name": "agent_step",
-                                "strict": True,
-                                "schema": structured_outputs.rules,
-                            },
-                        }
-                    }
-                case _:
-                    raise ValueError(
-                        f"Structured output type {structured_outputs.type} not supported by OpenRouterProvider"
-                    )
-        return structured_outputs_params
-
     async def generate(
         self,
         messages: list[LLMMessage],
-        structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         *,
@@ -163,9 +106,6 @@ class OpenRouterProvider(BaseLLMProvider):
         start = time.time()
 
         async with http_client(timeout=60.0) as client:
-            structured_outputs_params = await self.preprocess_structured_outputs(
-                client=client, structured_outputs=structured_outputs
-            )
             serialized_messages = [
                 message.to_dict(reasoning_key=self.reasoning_key_in_use) for message in messages
             ]
@@ -177,7 +117,7 @@ class OpenRouterProvider(BaseLLMProvider):
             payload: dict[str, Any] = {
                 "model": self.model_name,
                 "messages": serialized_messages,
-            } | structured_outputs_params
+            }
             # Only models that advertise reasoning support accept the param;
             # sending it to others (e.g. llama-4 on Vertex) is a hard 400.
             if self.reasoning_supported:
@@ -254,7 +194,6 @@ class OpenRouterProvider(BaseLLMProvider):
     async def generate_streaming(
         self,
         messages: list[LLMMessage],
-        structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         *,
@@ -268,9 +207,6 @@ class OpenRouterProvider(BaseLLMProvider):
         headers = self._headers()
         headers["Authorization"] = f"Bearer {self.api_key}"
         async with http_client(timeout=60.0) as client:
-            structured_outputs_params = await self.preprocess_structured_outputs(
-                client=client, structured_outputs=structured_outputs
-            )
             serialized_messages = [
                 message.to_dict(reasoning_key=self.reasoning_key_in_use) for message in messages
             ]
@@ -288,7 +224,7 @@ class OpenRouterProvider(BaseLLMProvider):
             # sending it to others (e.g. llama-4 on Vertex) is a hard 400.
             if self.reasoning_supported:
                 payload["reasoning"] = {"effort": "medium"}
-            payload = {**payload, **self.generation_params, **kwargs} | structured_outputs_params
+            payload = {**payload, **self.generation_params, **kwargs}
             # Gate is authoritative: strip `reasoning` if generation_params/kwargs
             # re-introduced it for a model that doesn't support it (else a hard 400).
             if not self.reasoning_supported:

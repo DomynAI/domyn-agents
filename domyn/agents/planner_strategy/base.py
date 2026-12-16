@@ -13,8 +13,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from domyn.agents.core import BaseAgent, BaseEvent, InteractionContext
-from domyn.agents.llm import BaseLLMProvider, LLMMessage
-from domyn.agents.planner_strategy.context_management.base import MessageContextManager
+from domyn.agents.planner_strategy.context_management.base import ContextManager
 
 
 class BasePlannerStrategy(BaseModel):
@@ -26,9 +25,8 @@ class BasePlannerStrategy(BaseModel):
 
     type: str = "base"
     name: str
-    context_manager: MessageContextManager
+    context_manager: ContextManager
     max_iterations: int = 25
-    verbose: bool = False
     forward_verbatim_enabled: bool = True
     parallel_handoffs: bool = True
     """Whether the sub-agents asked for in one response run at the same time.
@@ -38,8 +36,7 @@ class BasePlannerStrategy(BaseModel):
     sub-agent as a branch of the same conversation, resuming this agent once all of
     them have ended. Off, they run one after the other, each to its end, in the order
     called. Needs ``parallel_tool_calls``, which is what marks a batch: with that off
-    and this left unset, this is off too. The ``react`` planner refuses it, and
-    defaults it to off."""
+    and this left unset, this is off too."""
 
     @abstractmethod
     async def execute(
@@ -66,11 +63,3 @@ class BasePlannerStrategy(BaseModel):
         For all other event types, the sent value is None and can be ignored.
         """
         ...
-
-    async def invoke_llm(
-        self, llm_provider: BaseLLMProvider, prompt: str, context: InteractionContext, **kwargs: Any
-    ) -> str:
-        """Call the LLM provider with a single prompt."""
-        messages = [LLMMessage(role="user", content=prompt)]
-        response = await llm_provider.generate(messages, **kwargs)
-        return response

@@ -36,7 +36,6 @@ class _ScriptedProvider(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
     _script: list[LLMResponse] = PrivateAttr(default_factory=list)
     _seen: list[list[str]] = PrivateAttr(default_factory=list)
 

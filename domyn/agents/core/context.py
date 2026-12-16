@@ -55,15 +55,6 @@ class InteractionContext(BaseModel):
             "DIRECT_PEERS/GLOBAL resolve against the live agent tree at runtime."
         ),
     )
-    visible_agent_names: list[str] = Field(
-        default_factory=list,
-        description=(
-            "Names of agents whose prior events are visible to the current agent. "
-            "This READ scope is computed from Agent.context_visibility "
-            "(GLOBAL/PEERS/STANDARD). It is distinct from handoff_targets_description, "
-            "which is the callable EXECUTE set surfaced to the LLM."
-        ),
-    )
 
     # Free-form state, persisted per conversation by the runner
     state: dict[str, Any] = Field(default_factory=dict)

@@ -23,7 +23,6 @@ from domyn.agents.instructions import (
 )
 from domyn.agents.llm import BaseLLMProvider, LLMMessage, LLMResponse
 from domyn.agents.planner_strategy import (
-    JSONPrompting,
     ToolUseContextManager,
     ToolUsePlannerStrategy,
     ToolUseWithThoughtContextManager,
@@ -36,7 +35,6 @@ class MockLLMProvider(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock-llm"
     model_name: str = "mock-model"
-    supported_structured_outputs: None = None
 
     async def generate(self, messages: list[LLMMessage], **kwargs) -> LLMResponse:  # type: ignore
         return LLMResponse(content="", generated_tokens=0, execution_time=0.0)
@@ -187,18 +185,11 @@ class TestThePromptBuilders:
 
         assert prompt.startswith("Be brief.")
 
-    def test_the_react_branch_renders_the_override(self) -> None:
-        text = JSONPrompting.get_agent_instructions_text(
-            _agent(instruction=""), "Answer in Italian."
-        )
-
-        assert "Answer in Italian." in text
-
 
 @pytest.mark.parametrize("planner_cls", [ToolUsePlannerStrategy, ToolUseWithThoughtPlannerStrategy])
 @pytest.mark.asyncio
 async def test_both_tool_use_loops_put_it_in_the_system_message(planner_cls: Any) -> None:
-    """The two loops are copies of each other, so each is driven for real."""
+    """Each planner is driven for real."""
     from unittest.mock import AsyncMock
 
     agent = make_mock_agent()

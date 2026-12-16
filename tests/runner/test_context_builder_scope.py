@@ -47,6 +47,12 @@ def _agent_start(
     )
 
 
+def _visible_names(state: RunnerState) -> set[str]:
+    """The agents whose events the current agent reads, itself left out."""
+    agents = ContextBuilder._get_context_visibility(state.current_agent, state.entrypoint_agent)
+    return {a.name for a in agents if a is not state.current_agent}
+
+
 def _make_state(
     *,
     current_agent: Agent,
@@ -259,12 +265,13 @@ async def test_global_with_narrow_explicit_sub_agents(
     assert callable_names == {"Chart"}
 
     # Visibility scope reaches the broader subtree (Code is a sibling).
-    assert "Code" in context.visible_agent_names
-    assert "Chart" in context.visible_agent_names
+    visible = _visible_names(state)
+    assert "Code" in visible
+    assert "Chart" in visible
 
     # The visibility scope is a strict superset of the callable set,
     # guarding the intent of the split (sub_agents ⊆ visibility scope).
-    assert set(context.visible_agent_names) > callable_names
+    assert visible > callable_names
 
 
 # ---------------------------------------------------------------------------
@@ -546,7 +553,7 @@ async def test_peers_subagent_sees_sibling_in_visible_names(
     llm_provider: BaseLLMProvider,
 ):
     """A PEERS-visibility sub-agent must surface its siblings (and their
-    subtrees) in ``visible_agent_names`` while keeping the callable set
+    subtrees) in its visibility scope while keeping the callable set
     bound to its own ``sub_agents``."""
 
     leaf = _agent("Leaf", llm_provider)
@@ -571,7 +578,7 @@ async def test_peers_subagent_sees_sibling_in_visible_names(
     )
 
     # Visibility scope reaches each sibling subtree (current excluded).
-    assert set(context.visible_agent_names) == {"Sibling", "Leaf"}
+    assert _visible_names(state) == {"Sibling", "Leaf"}
     # Callable set follows sub_agents=[] — no implicit expansion.
     assert context.handoff_targets_description == []
 
@@ -612,7 +619,7 @@ async def test_direct_peers_handoff_subagent_can_call_sibling_via_create_context
     # "Leaf" (the sibling's child) is NOT reachable — no recursion.
     assert {d.name for d in context.handoff_targets_description} == {"Sibling"}
     # READ scope stays narrow: STANDARD visibility + empty sub_agents → nothing.
-    assert context.visible_agent_names == []
+    assert _visible_names(state) == set()
 
 
 def _external_part(

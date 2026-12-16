@@ -223,11 +223,7 @@ async def _run(
 
 def _assert_no_error(events: list[BaseEvent]) -> None:
     errors = [
-        e
-        for e in events
-        if e.event_type
-        in (ExecutionEventType.ERROR_OCCURRED, ExecutionEventType.LLM_PROVIDER_ERROR)
-        or e.error_code
+        e for e in events if e.event_type == ExecutionEventType.ERROR_OCCURRED or e.error_code
     ]
     assert not errors, [(e.author, e.error_code, e.error_message) for e in errors]
 

@@ -48,7 +48,7 @@ from domyn.agents.core import (
     Part,
     ToolAction,
 )
-from domyn.agents.llm import BaseLLMProvider, LLMMessage, LLMResponse, StructuredOutputType
+from domyn.agents.llm import BaseLLMProvider, LLMMessage, LLMResponse
 from domyn.agents.planner_strategy import ToolUsePlannerStrategy
 from domyn.agents.runner import RunnerTransport
 from domyn.agents.tools import DelegateTool, FunctionTool
@@ -99,7 +99,6 @@ class _MockLLMProvider(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
     _responses: list[LLMResponse]
     _call: int = 0
 

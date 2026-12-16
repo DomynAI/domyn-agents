@@ -513,7 +513,7 @@ async def test_multiline_param_description():
 
 
 # ---------------------------------------------------------------------------
-# Testinvocation_json_schema
+# tool_definition
 # ---------------------------------------------------------------------------
 
 
@@ -531,45 +531,21 @@ async def _mcp_tool_with_schema(
     return tool
 
 
-def test_fallback_schema_when_not_loaded():
-    """Accessing invocation_json_schema before initialize() returns a fallback schema."""
-    tool = MCPTool(tool_name="unloaded", server_url="https://mcp.example.com")
-    schema = tool.invocation_json_schema
-    assert schema["properties"]["name"] == {"const": "unloaded", "type": "string"}
-    assert schema["properties"]["arguments"] == {}
-    assert schema["required"] == ["arguments"]
-    assert schema["description"] == "unloaded"
+def _parameters(tool: Any) -> dict[str, Any]:
+    return tool.tool_definition["function"]["parameters"]
 
 
 @pytest.mark.asyncio
-async def test_top_level_keys():
-    """Schema has 'properties', 'required', and 'description' at the top level."""
-    tool = await _mcp_tool_with_schema(
-        "my_tool",
-        "My tool description",
-        {
-            "properties": {"x": {"type": "string", "description": "A param"}},
-            "required": ["x"],
-        },
-    )
-    schema = tool.invocation_json_schema
-
-    assert set(schema.keys()) == {"properties", "required", "description"}
-
-
-@pytest.mark.asyncio
-async def test_name_property_matches_function_tool_format():
-    """The 'name' property uses {"const": <tool_name>, "type": "string"}."""
+async def test_name_and_description():
     tool = await _mcp_tool_with_schema("search", "Search.", {"properties": {}})
-    schema = tool.invocation_json_schema
+    function = tool.tool_definition["function"]
 
-    assert schema["properties"]["name"] == {"const": "search", "type": "string"}
-    assert schema["description"] == "Search."
+    assert function["name"] == "search"
+    assert function["description"] == "Search."
 
 
 @pytest.mark.asyncio
-async def test_arguments_property_contains_properties_and_required():
-    """The 'arguments' property has nested 'properties' and 'required' keys."""
+async def test_parameters_contain_properties_and_required():
     tool = await _mcp_tool_with_schema(
         "calc",
         "Calculator",
@@ -581,39 +557,27 @@ async def test_arguments_property_contains_properties_and_required():
             "required": ["a", "b"],
         },
     )
-    schema = tool.invocation_json_schema
+    parameters = _parameters(tool)
 
-    args = schema["properties"]["arguments"]
-    assert "properties" in args
-    assert "required" in args
-    assert "description" not in args
-    assert args["required"] == ["a", "b"]
-    assert set(args["properties"].keys()) == {"a", "b"}
+    assert "description" not in parameters
+    assert parameters["required"] == ["a", "b"]
+    assert set(parameters["properties"].keys()) == {"a", "b"}
 
 
 @pytest.mark.asyncio
-async def test_description_from_schema():
-    """Top-level 'description' reflects the tool description."""
-    tool = await _mcp_tool_with_schema("t", "My desc", {"properties": {}})
-    assert tool.invocation_json_schema["description"] == "My desc"
-
-
-@pytest.mark.asyncio
-async def test_description_defaults_to_empty_string():
-    """When description is None, it falls through as None from get_tool_schema."""
+async def test_without_a_description_it_is_the_tools_name():
     tool = await _mcp_tool_with_schema("t", None, {"properties": {}})
-    # None description → napoleon is None → napoleon_desc is None → falls back to tool.description (None)
-    assert tool.invocation_json_schema["description"] is None
+    assert tool.tool_definition["function"]["description"] == "t"
 
 
 # ---------------------------------------------------------------------------
-# MCPTool.invocation_json_schema structural parity with FunctionTool.invocation_json_schema
+# MCPTool.tool_definition parity with FunctionTool.tool_definition
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_simple_string_param():
-    """Single string param produces the same shape as FunctionTool."""
+    """Single string param produces the same definition as FunctionTool."""
     from domyn.agents.tools import FunctionTool
 
     def greet(name: str) -> str:
@@ -628,7 +592,6 @@ async def test_simple_string_param():
         return f"Hello, {name}"
 
     ft = FunctionTool(func=greet)
-    ft_schema = ft.invocation_json_schema
 
     mcp_tool = await _mcp_tool_with_schema(
         "greet",
@@ -638,25 +601,8 @@ async def test_simple_string_param():
             "required": ["name"],
         },
     )
-    mcp_schema = mcp_tool.invocation_json_schema
 
-    # Top-level structure
-    assert set(ft_schema.keys()) == set(mcp_schema.keys())
-    assert ft_schema["required"] == mcp_schema["required"]
-    assert ft_schema["description"] == mcp_schema["description"]
-
-    # Name constant
-    assert ft_schema["properties"]["name"] == mcp_schema["properties"]["name"]
-
-    # Arguments envelope
-    ft_args = ft_schema["properties"]["arguments"]
-    mcp_args = mcp_schema["properties"]["arguments"]
-    assert set(ft_args.keys()) == set(mcp_args.keys())
-    assert set(ft_args.keys()).issuperset({"properties", "required"})
-    assert ft_args["required"] == mcp_args["required"]
-
-    # Param schemas
-    assert ft_args["properties"]["name"] == mcp_args["properties"]["name"]
+    assert ft.tool_definition == mcp_tool.tool_definition
 
 
 @pytest.mark.asyncio
@@ -678,7 +624,6 @@ async def test_multiple_typed_params():
         return ""
 
     ft = FunctionTool(func=search)
-    ft_schema = ft.invocation_json_schema
 
     docstring = (
         "Search items.\n\n"
@@ -701,28 +646,21 @@ async def test_multiple_typed_params():
             "required": ["query", "limit", "verbose"],
         },
     )
-    mcp_schema = mcp_tool.invocation_json_schema
 
-    ft_args = ft_schema["properties"]["arguments"]
-    mcp_args = mcp_schema["properties"]["arguments"]
-
-    # Same param names
-    assert set(ft_args["properties"].keys()) == set(mcp_args["properties"].keys())
-
-    # Each param schema matches
+    ft_parameters, mcp_parameters = _parameters(ft), _parameters(mcp_tool)
     for param_name in ["query", "limit", "verbose"]:
-        assert ft_args["properties"][param_name] == mcp_args["properties"][param_name], (
-            f"Mismatch on param '{param_name}': "
-            f"FunctionTool={ft_args['properties'][param_name]} vs "
-            f"MCPTool={mcp_args['properties'][param_name]}"
-        )
-    assert ft_args["required"] == mcp_args["required"] == ["query", "limit", "verbose"]
-    assert ft_schema["description"] == mcp_schema["description"] == "Search items."
+        assert ft_parameters["properties"][param_name] == mcp_parameters["properties"][param_name]
+    assert ft_parameters["required"] == mcp_parameters["required"] == ["query", "limit", "verbose"]
+    assert (
+        ft.tool_definition["function"]["description"]
+        == mcp_tool.tool_definition["function"]["description"]
+        == "Search items."
+    )
 
 
 @pytest.mark.asyncio
 async def test_no_params_tool():
-    """A tool with zero params produces matching schemas."""
+    """A tool with zero params produces matching definitions."""
     from domyn.agents.tools import FunctionTool
 
     def ping() -> str:
@@ -730,15 +668,9 @@ async def test_no_params_tool():
         return "pong"
 
     ft = FunctionTool(func=ping)
-    ft_schema = ft.invocation_json_schema
-
     mcp_tool = await _mcp_tool_with_schema("ping", "Ping the server.", {"properties": {}})
-    mcp_schema = mcp_tool.invocation_json_schema
 
-    assert ft_schema["properties"]["name"] == mcp_schema["properties"]["name"]
-    assert ft_schema["required"] == mcp_schema["required"]
-    assert ft_schema["properties"]["arguments"]["properties"] == {}
-    assert mcp_schema["properties"]["arguments"]["properties"] == {}
+    assert ft.tool_definition == mcp_tool.tool_definition
 
 
 @pytest.mark.asyncio
@@ -758,7 +690,6 @@ async def test_array_param():
         return ""
 
     ft = FunctionTool(func=tag)
-    ft_args = ft.invocation_json_schema["properties"]["arguments"]
 
     mcp_tool = await _mcp_tool_with_schema(
         "tag",
@@ -773,9 +704,8 @@ async def test_array_param():
             "required": ["items"],
         },
     )
-    mcp_args = mcp_tool.invocation_json_schema["properties"]["arguments"]
 
-    assert ft_args["properties"] == mcp_args["properties"]
+    assert _parameters(ft)["properties"] == _parameters(mcp_tool)["properties"]
 
 
 @pytest.mark.asyncio
@@ -795,7 +725,6 @@ async def test_object_param():
         return ""
 
     ft = FunctionTool(func=configure)
-    ft_args = ft.invocation_json_schema["properties"]["arguments"]
 
     mcp_tool = await _mcp_tool_with_schema(
         "configure",
@@ -810,14 +739,13 @@ async def test_object_param():
             "required": ["options"],
         },
     )
-    mcp_args = mcp_tool.invocation_json_schema["properties"]["arguments"]
 
-    assert ft_args == mcp_args
+    assert _parameters(ft) == _parameters(mcp_tool)
 
 
 @pytest.mark.asyncio
 async def test_napoleon_enriched_schema_matches_function_tool():
-    """Full round-trip: get_tool_schema with napoleon → invocation_json_schema matches FunctionTool."""
+    """Full round-trip: get_tool_schema with napoleon → tool_definition matches FunctionTool."""
     from domyn.agents.tools import FunctionTool
 
     def calculate(a: int, b: int) -> int:
@@ -833,7 +761,6 @@ async def test_napoleon_enriched_schema_matches_function_tool():
         return a + b
 
     ft = FunctionTool(func=calculate)
-    ft_schema = ft.invocation_json_schema
 
     # Use the same napoleon docstring so get_tool_schema enriches the schema
     docstring = (
@@ -855,9 +782,8 @@ async def test_napoleon_enriched_schema_matches_function_tool():
             "required": ["a", "b"],
         },
     )
-    mcp_schema = mcp_tool.invocation_json_schema
 
-    assert ft_schema == mcp_schema
+    assert ft.tool_definition == mcp_tool.tool_definition
 
 
 # ---------------------------------------------------------------------------
@@ -1018,18 +944,6 @@ def test_tool_definition_before_discovery_falls_back_to_the_base():
         "properties": {},
         "required": [],
     }
-
-
-@pytest.mark.asyncio
-async def test_the_react_path_carries_the_nested_structure_too():
-    """Re-rooted under `arguments`, a #/$defs pointer could never resolve there."""
-    tool = await _gmail_tool()
-
-    arguments = tool.invocation_json_schema["properties"]["arguments"]
-    items = arguments["properties"]["attachments"]["items"]
-
-    assert "$ref" not in _keys_anywhere(arguments)
-    assert items["required"] == ["content"]
 
 
 @pytest.mark.asyncio
