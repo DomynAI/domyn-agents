@@ -1,7 +1,7 @@
 """FrameworkAdapter Protocol — abstracts the runtime that executes agent logic."""
 
 from collections.abc import Awaitable, Callable
-from typing import Protocol
+from typing import Any, Protocol
 
 from domyn.agents.core import BaseEvent
 
@@ -29,8 +29,15 @@ class FrameworkAdapter(Protocol):
         event: BaseEvent,
         emit: EmitFn,
         emit_priority: EmitPriorityFn,
+        *,
+        run_config: dict[str, Any] | None = None,
     ) -> None:
         """Handle one ``AGENT_START`` or ``TOOL_FEEDBACK`` event.
+
+        *run_config* is what the sender forwarded for the turn, beside the event
+        (``RelayMessage.run_config``): the turn's ``run_config``. ``AgentServer``
+        passes it only when there is one, so an adapter written before the
+        argument keeps working with every channel that forwards none.
 
         Must fire-and-forget (return promptly after scheduling the work) so that
         ``AgentServer`` can continue processing other inbound events while this

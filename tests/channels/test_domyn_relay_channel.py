@@ -128,7 +128,8 @@ async def test_receive_yields_agent_start(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(websockets, "connect", lambda *a, **kw: _FakeConnect(ws))
 
     results: list[tuple[str, BaseEvent]] = []
-    async for conv_id, ev in channel.receive():
+    async for conv_id, message in channel.receive():
+        ev = message.payload
         results.append((conv_id, ev))
         await channel.close()  # stop after first event
 
@@ -136,6 +137,33 @@ async def test_receive_yields_agent_start(monkeypatch: pytest.MonkeyPatch) -> No
     conv_id, ev = results[0]
     assert conv_id == "my-conv"
     assert ev.event_type == ExecutionEventType.AGENT_START
+
+
+@pytest.mark.asyncio
+async def test_receive_yields_the_run_config_the_delegating_agent_forwarded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The envelope's run_config reaches the server beside the event, not inside it."""
+    event = _agent_start_event("my-conv")
+    frame = RelayMessage(payload=event, run_config={"push_token": "t"}).model_dump_json(
+        exclude_none=True
+    )
+    ws = _MockWS([frame, _relay_frame(_agent_start_event("other-conv"))])
+    channel = DomynRelayChannel("wss://relay.example.com/relay/v1/ws", {})
+
+    import websockets
+
+    monkeypatch.setattr(websockets, "connect", lambda *a, **kw: _FakeConnect(ws))
+
+    received: list[RelayMessage] = []
+    async for _conv_id, message in channel.receive():
+        received.append(message)
+        if len(received) == 2:
+            await channel.close()
+
+    assert received[0].payload.event_id == event.event_id
+    assert received[0].run_config == {"push_token": "t"}
+    assert received[1].run_config is None
 
 
 @pytest.mark.asyncio
@@ -159,7 +187,8 @@ async def test_receive_yields_tool_feedback(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(websockets, "connect", lambda *a, **kw: _FakeConnect(ws))
 
     results: list[tuple[str, BaseEvent]] = []
-    async for conv_id, ev in channel.receive():
+    async for conv_id, message in channel.receive():
+        ev = message.payload
         results.append((conv_id, ev))
         await channel.close()
 
@@ -187,7 +216,8 @@ async def test_receive_ignores_non_routable(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(websockets, "connect", lambda *a, **kw: _FakeConnect(ws))
 
     results: list[tuple[str, BaseEvent]] = []
-    async for conv_id, ev in channel.receive():
+    async for conv_id, message in channel.receive():
+        ev = message.payload
         results.append((conv_id, ev))
         await channel.close()
 
@@ -207,7 +237,8 @@ async def test_receive_skips_malformed_frame(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(websockets, "connect", lambda *a, **kw: _FakeConnect(ws))
 
     results: list[tuple[str, BaseEvent]] = []
-    async for conv_id, ev in channel.receive():
+    async for conv_id, message in channel.receive():
+        ev = message.payload
         results.append((conv_id, ev))
         await channel.close()
 
@@ -288,7 +319,8 @@ async def test_receive_sends_last_event_id_on_reconnect(monkeypatch: pytest.Monk
     channel = DomynRelayChannel("wss://x/relay/v1/ws", {"api-key": "k"})
 
     results: list[tuple[str, BaseEvent]] = []
-    async for conv_id, ev in channel.receive():
+    async for conv_id, message in channel.receive():
+        ev = message.payload
         results.append((conv_id, ev))
         if len(connect.headers_per_call) >= 2:
             await channel.close()
@@ -327,7 +359,8 @@ async def test_receive_advances_cursor_on_non_routable_events(
 
     channel = DomynRelayChannel("wss://x/relay/v1/ws", {})
 
-    async for _conv_id, _ev in channel.receive():
+    async for _conv_id, message in channel.receive():
+        _ev = message.payload
         await channel.close()  # stop as soon as anything is yielded (ev2)
 
     assert connect.headers_per_call[1]["last-event-id"] == non_routable.event_id
@@ -360,7 +393,8 @@ async def test_receive_does_not_reprocess_stale_replay_after_cancel_race(
     channel = DomynRelayChannel("wss://x/relay/v1/ws", {})
 
     results: list[tuple[str, BaseEvent]] = []
-    async for conv_id, ev in channel.receive():
+    async for conv_id, message in channel.receive():
+        ev = message.payload
         results.append((conv_id, ev))
         await channel.close()
 
@@ -443,7 +477,8 @@ async def test_receive_loads_persisted_cursor_and_sends_it_on_first_connect(
         "wss://x/relay/v1/ws", {"api-key": "k"}, cursor_store=store, cursor_key="chan-1"
     )
 
-    async for _conv_id, _ev in channel.receive():
+    async for _conv_id, message in channel.receive():
+        _ev = message.payload
         await channel.close()
 
     assert connect.headers_per_call[0]["last-event-id"] == "evt-from-previous-process"
@@ -461,7 +496,8 @@ async def test_receive_persists_cursor_as_events_arrive(monkeypatch: pytest.Monk
 
     channel = DomynRelayChannel("wss://x/relay/v1/ws", {}, cursor_store=store, cursor_key="chan-1")
 
-    async for _conv_id, _ev in channel.receive():
+    async for _conv_id, message in channel.receive():
+        _ev = message.payload
         await channel.close()
 
     assert store.data["chan-1"] == ev.event_id

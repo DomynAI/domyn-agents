@@ -110,8 +110,14 @@ class LangGraphAdapter:
         event: BaseEvent,
         emit: EmitFn,
         emit_priority: EmitPriorityFn,
+        *,
+        run_config: dict[str, Any] | None = None,
     ) -> None:
-        """Schedule execution of one AGENT_START event."""
+        """Schedule execution of one AGENT_START event.
+
+        *run_config* is accepted for the ``FrameworkAdapter`` contract and not used
+        yet: nothing hands it to the graph.
+        """
         request_id = event.event_id or ""
         if not request_id:
             logger.warning("LangGraphAdapter.invoke: AGENT_START has no event_id; skipping")

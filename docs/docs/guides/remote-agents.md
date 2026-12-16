@@ -166,7 +166,7 @@ Whatever reads `outbox` plays the remote runner: it answers each `AGENT_START` b
 | `transport` | transport | required | See [Transports](#transports). In YAML, a mapping with a `type`. Without one, the agent fails when it is called. |
 | `tools` | list of tools | `[]` | Tools the remote agent may ask the caller to run. A function tool listed here is run by the caller, and its result is sent back to the remote agent. |
 | `invocation_parameters` | JSON Schema | `{"task": string}` | The arguments the main agent's model passes when it calls this agent, in place of the default `task`. They reach the remote agent as the parameters of its `AGENT_START`. |
-| `visibility` | `isolated` \| `scoped` \| `trusted` \| `global` | `isolated` | Whether the caller's `run_config` (user id, tokens and other request data) is sent to the remote agent. Only `trusted` and `global` send it, beside the event rather than inside it. |
+| `visibility` | `isolated` \| `scoped` \| `trusted` \| `global` | `isolated` | Whether the caller's `run_config` (user id, tokens and other request data) is sent to the remote agent. Only `trusted` and `global` send it, beside the event rather than inside it. An agent served with `domyn connect` runs the turn with it as its own `run_config`: see [What the served agent receives](#what-the-served-agent-receives). |
 | `context_visibility` | `ContextVisibility` | `STANDARD` | What history the agent sees, as for [any agent](orchestration.md). |
 | `handoff_scope` | `HandoffScope` | `EXPLICIT` | Which agents it may hand off to, as for [any agent](orchestration.md). |
 | `hooks` | list of hooks | `[]` | [Hooks](hooks.md) with the `pre_agent_call`, `post_agent_call` and `on_agent_event` triggers. |
@@ -228,6 +228,19 @@ These are refused, before anything is served:
 With `domyn serve --channel multi`, each `relay` entry gets an agent of its own in the same way, and the other channels share the first relay entry's.
 
 The Hermes gateway plugin is not served by `domyn serve` or `domyn connect`, and takes no `--target`: it reads `DOMYN_SPACE_ID`, `DOMYN_CHANNEL_ID` and `DOMYN_API_KEY` from the gateway's environment and serves that one channel. Serving several spaces from one gateway is not supported for now: run one gateway per space.
+
+### What the served agent receives
+
+An `Agent` served this way runs each turn with the `run_config` the caller forwarded, the whole of what it sent: a `DelegateAgent` with `visibility: trusted` or `global` sends it, on the turn's start and on the answer to an approval question. A tool reads it by declaring a `run_config` parameter, which the model never sees, and hooks read it from the context, as in any turn:
+
+```python
+def notify(message: str, run_config: dict) -> str:
+    """Send a push notification to the user."""
+    token = run_config.get("push_token")
+    ...
+```
+
+It is not stored with the conversation and is not in any event the agent sends back. A caller that sends none (`isolated` or `scoped`) gives the turn an empty `run_config`. A LangGraph graph is not given it.
 
 ### LangGraph graphs
 

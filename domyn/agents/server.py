@@ -4,7 +4,8 @@
 
   1. Calls ``auth.authenticate(event)`` on every inbound event (when auth is configured).
   2. Optionally normalises the event with an ``InboundNormalizer``.
-  3. Dispatches ``AGENT_START`` and ``TOOL_FEEDBACK`` events to ``adapter.invoke()``.
+  3. Dispatches ``AGENT_START`` and ``TOOL_FEEDBACK`` events to ``adapter.invoke()``,
+     with the ``run_config`` the channel received beside the event, if any.
   4. Routes ``TOOL_END`` / ``TOOL_ERROR`` to ``adapter.on_tool_response()``.
   5. Routes ``AGENT_END`` cancel signals to ``adapter.on_cancel()``.
 
@@ -36,8 +37,9 @@ Example
 """
 
 import asyncio
+from typing import Any
 
-from domyn.agents.core import BaseEvent, ExecutionEventType
+from domyn.agents.core import BaseEvent, ExecutionEventType, RelayMessage
 from domyn.agents.interfaces import (
     ChannelAuthenticator,
     EmitFn,
@@ -93,8 +95,15 @@ class AgentServer:
         * anything else                       → ignored
         """
         try:
-            async for conv_id, event in self._channel.receive():
-                await self._dispatch(conv_id, event)
+            async for conv_id, received in self._channel.receive():
+                # A channel written before ``RelayMessage`` was what it yields gives
+                # the bare event: read as a message with no run_config.
+                message = (
+                    received
+                    if isinstance(received, RelayMessage)
+                    else RelayMessage(payload=received)
+                )
+                await self._dispatch(conv_id, message.payload, message.run_config)
         except asyncio.CancelledError:
             logger.info("AgentServer: serve loop cancelled")
         finally:
@@ -112,7 +121,9 @@ class AgentServer:
     # channel: the agent asked, the human answered, and the answer went nowhere.
     _TURN_STARTING = (ExecutionEventType.AGENT_START, ExecutionEventType.TOOL_FEEDBACK)
 
-    async def _dispatch(self, conv_id: str, event: BaseEvent) -> None:
+    async def _dispatch(
+        self, conv_id: str, event: BaseEvent, run_config: dict[str, Any] | None = None
+    ) -> None:
         et = event.event_type
 
         if et in self._TURN_STARTING:
@@ -132,8 +143,14 @@ class AgentServer:
             # Fire and forget — concurrency is managed inside the adapter.
             # Store the reference in a local var to satisfy RUF006; the task
             # is intentionally detached (the adapter tracks it internally).
+            # The run_config goes as an argument only when there is one, so an
+            # adapter written before it was keeps working with every channel that
+            # forwards none (all but the relay's).
+            invoke_kwargs: dict[str, Any] = (
+                {"run_config": run_config} if run_config is not None else {}
+            )
             _task = asyncio.create_task(
-                self._adapter.invoke(normalised, emit, emit_priority),
+                self._adapter.invoke(normalised, emit, emit_priority, **invoke_kwargs),
                 name=f"agent-server:invoke:{normalised.event_id or conv_id}",
             )
             del _task  # fire-and-forget by design

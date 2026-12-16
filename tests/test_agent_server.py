@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from domyn.agents.core import BaseEvent, ExecutionEventType, ToolAction
+from domyn.agents.core import BaseEvent, ExecutionEventType, RelayMessage, ToolAction
 from domyn.agents.server import AgentServer
 
 # ---------------------------------------------------------------------------
@@ -259,3 +259,73 @@ async def test_normalizer_failure_drops_only_that_event() -> None:
     await asyncio.sleep(0.05)
     assert adapter.invoked == []
     assert adapter.closed
+
+
+class _MessageChannel(_MockChannel):
+    """A channel yielding ``RelayMessage``s, as the relay's does."""
+
+    def __init__(self, messages: list[RelayMessage]) -> None:
+        super().__init__([])
+        self._messages = messages
+
+    async def receive(self) -> AsyncGenerator[tuple[str, RelayMessage], None]:  # type: ignore[override]
+        for message in self._messages:
+            yield message.payload.conversation_id or "conv-1", message
+
+
+class _RunConfigAdapter(_MockAdapter):
+    def __init__(self) -> None:
+        super().__init__()
+        self.run_configs: list[dict[str, Any] | None] = []
+
+    async def invoke(  # type: ignore[override]
+        self,
+        event: BaseEvent,
+        emit: Any,
+        emit_priority: Any,
+        *,
+        run_config: dict[str, Any] | None = None,
+    ) -> None:
+        self.invoked.append(event)
+        self.run_configs.append(run_config)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event_type", [ExecutionEventType.AGENT_START, ExecutionEventType.TOOL_FEEDBACK]
+)
+async def test_the_run_config_beside_the_event_reaches_the_turn(event_type) -> None:
+    event = _event(event_type)
+    channel = _MessageChannel([RelayMessage(payload=event, run_config={"push_token": "t"})])
+    adapter = _RunConfigAdapter()
+
+    await AgentServer(channel=channel, adapter=adapter).serve()  # type: ignore[arg-type]
+    await asyncio.sleep(0.05)
+
+    assert adapter.invoked == [event]
+    assert adapter.run_configs == [{"push_token": "t"}]
+
+
+@pytest.mark.asyncio
+async def test_an_adapter_without_run_config_still_gets_a_message_that_carries_none() -> None:
+    event = _event(ExecutionEventType.AGENT_START)
+    channel = _MessageChannel([RelayMessage(payload=event)])
+    adapter = _MockAdapter()  # its invoke() takes no run_config
+
+    await AgentServer(channel=channel, adapter=adapter).serve()  # type: ignore[arg-type]
+    await asyncio.sleep(0.05)
+
+    assert adapter.invoked == [event]
+
+
+@pytest.mark.asyncio
+async def test_a_message_routes_tool_results_and_cancels_by_its_event() -> None:
+    end = _event(ExecutionEventType.TOOL_END)
+    cancel = _event(ExecutionEventType.AGENT_END)
+    channel = _MessageChannel([RelayMessage(payload=end), RelayMessage(payload=cancel)])
+    adapter = _MockAdapter()
+
+    await AgentServer(channel=channel, adapter=adapter).serve()  # type: ignore[arg-type]
+
+    assert adapter.tool_responses == [end]
+    assert adapter.cancelled == [cancel]

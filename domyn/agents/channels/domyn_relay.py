@@ -10,8 +10,10 @@ Owns:
      the ``last-event-id`` resume cursor so the relay only replays events after it.
   2. Starts a drain task for the current connection.
   3. Parses each inbound frame as a ``RelayMessage`` / ``BaseEvent``.
-  4. Yields ``(conversation_id, event)`` for every routable event type
-     (AGENT_START, TOOL_FEEDBACK, TOOL_END, TOOL_ERROR, AGENT_END).
+  4. Yields ``(conversation_id, message)`` for every routable event type
+     (AGENT_START, TOOL_FEEDBACK, TOOL_END, TOOL_ERROR, AGENT_END), the
+     ``RelayMessage`` whole: its ``run_config`` is what a delegating agent whose
+     visibility grants it forwarded for the turn.
   5. On disconnect, cancels the drain task and reconnects.
 
 ``send_event`` is best-effort (``put_nowait``; drops when the queue is full).
@@ -49,7 +51,7 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 from domyn.agents.channels.cursor_store import InMemoryCursorStore
-from domyn.agents.core import BaseEvent, ExecutionEventType, parse_relay_frame
+from domyn.agents.core import BaseEvent, ExecutionEventType, RelayMessage, parse_relay_message
 from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.integrations.utils import SeenWindow, resume_headers
 from domyn.agents.interfaces import CursorStore
@@ -164,7 +166,7 @@ class DomynRelayChannel:
         await self._advance_cursor(event.event_id)
         await self._outbound.put(event.model_dump_json())
 
-    async def receive(self) -> AsyncGenerator[tuple[str, BaseEvent], None]:
+    async def receive(self) -> AsyncGenerator[tuple[str, RelayMessage], None]:
         """Connect to the relay, yield inbound events, reconnect on disconnect."""
         try:
             import websockets  # websockets is a core dependency; this guard is defensive
@@ -188,13 +190,14 @@ class DomynRelayChannel:
                     drain_task = asyncio.create_task(self._drain_loop(ws), name="relay-ws-drain")
                     try:
                         async for raw in ws:
-                            event = parse_relay_frame(raw)
-                            if event is None:
+                            message = parse_relay_message(raw)
+                            if message is None:
                                 logger.debug(
                                     "DomynRelayChannel: dropping unparseable frame %.200s",
                                     str(raw)[:200],
                                 )
                                 continue
+                            event = message.payload
                             if not self._seen.is_new(event.event_id):
                                 logger.debug(
                                     "DomynRelayChannel: dropping duplicate/own event %s",
@@ -212,7 +215,7 @@ class DomynRelayChannel:
                                 )
                                 continue
                             conv_id = event.conversation_id or event.event_id or ""
-                            yield conv_id, event
+                            yield conv_id, message
                     finally:
                         drain_task.cancel()
                         with contextlib.suppress(asyncio.CancelledError, Exception):

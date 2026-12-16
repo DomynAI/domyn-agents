@@ -101,7 +101,7 @@ from domyn.agents.channels._approvals import (
 from domyn.agents.channels._parts import extract_file, extract_text
 from domyn.agents.channels._progress import DONE, STOPPED, WAITING, Progress, StatusMessage
 from domyn.agents.channels._voice import as_transcriber, transcribe_voice
-from domyn.agents.core import BaseEvent, ExecutionEventType, File, FileType, Part
+from domyn.agents.core import BaseEvent, ExecutionEventType, File, FileType, Part, RelayMessage
 from domyn.agents.core.user_agent import http_client
 from domyn.agents.logger import get_logger
 
@@ -177,7 +177,7 @@ class SlackChannel:
         """Send agent response to Slack (guaranteed)."""
         await self._maybe_send(conversation_id, event)
 
-    async def receive(self) -> AsyncGenerator[tuple[str, BaseEvent], None]:
+    async def receive(self) -> AsyncGenerator[tuple[str, RelayMessage], None]:
         """Start Slack Socket Mode handler and yield AGENT_START per message."""
         from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
         from slack_bolt.async_app import AsyncApp
@@ -202,8 +202,8 @@ class SlackChannel:
         try:
             while not self._stop.is_set():
                 try:
-                    item = await asyncio.wait_for(self._queue.get(), timeout=1.0)
-                    yield item
+                    conversation_id, event = await asyncio.wait_for(self._queue.get(), timeout=1.0)
+                    yield conversation_id, RelayMessage(payload=event)
                 except TimeoutError:
                     continue
                 except asyncio.CancelledError:

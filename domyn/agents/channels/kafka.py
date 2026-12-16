@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
-from domyn.agents.core import BaseEvent, ExecutionEventType, Part
+from domyn.agents.core import BaseEvent, ExecutionEventType, Part, RelayMessage
 from domyn.agents.logger import get_logger
 
 logger = get_logger()
@@ -159,7 +159,7 @@ class KafkaChannel:
         """The same as ``send_event``: every write waits for the broker."""
         await self._send(conversation_id, event)
 
-    async def receive(self) -> AsyncGenerator[tuple[str, BaseEvent], None]:
+    async def receive(self) -> AsyncGenerator[tuple[str, RelayMessage], None]:
         """Yield one event per message, holding back while ``max_in_flight`` turns run."""
         from aiokafka import AIOKafkaConsumer
 
@@ -195,7 +195,7 @@ class KafkaChannel:
                     await self._done(tp, message.offset)
                     self._slots.release()
                     if read is not None:
-                        yield read
+                        yield read[0], RelayMessage(payload=read[1])
                     continue
 
                 conversation_id, event = read
@@ -204,7 +204,7 @@ class KafkaChannel:
                     f"KafkaChannel: {event.event_type.value} conv={conversation_id} "
                     f"{tp.topic}[{tp.partition}]@{message.offset}"
                 )
-                yield conversation_id, event
+                yield conversation_id, RelayMessage(payload=event)
         except Exception as exc:
             if not self._stopping:
                 raise

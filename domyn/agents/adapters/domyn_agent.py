@@ -194,10 +194,14 @@ class DomynAgentAdapter:
         event: BaseEvent,
         emit: EmitFn,
         emit_priority: EmitPriorityFn,
+        *,
+        run_config: dict[str, Any] | None = None,
     ) -> None:
         """Schedule execution of one AGENT_START event.
 
-        Returns immediately after creating the asyncio.Task.
+        Returns immediately after creating the asyncio.Task. *run_config* is the
+        turn's: what the delegating agent forwarded beside the event, read by the
+        tools and hooks that ask for it, as in any other turn, and never stored.
         """
         request_id = event.event_id or ""
         if not request_id:
@@ -225,7 +229,9 @@ class DomynAgentAdapter:
         conversation_id = event.conversation_id or request_id
 
         async def _run_body() -> None:
-            await self._run_agent(event, request_id, conversation_id, emit, emit_priority)
+            await self._run_agent(
+                event, request_id, conversation_id, emit, emit_priority, run_config
+            )
 
         spawn_invocation(
             request_id=request_id,
@@ -298,6 +304,7 @@ class DomynAgentAdapter:
         conversation_id: str,
         emit: EmitFn,
         emit_priority: EmitPriorityFn,
+        run_config: dict[str, Any] | None = None,
     ) -> None:
         """Run the Runner for one invocation and forward events to the channel."""
         done: BaseEvent
@@ -309,6 +316,7 @@ class DomynAgentAdapter:
                 user_input=_as_runner_input(agent_start),
                 root=self._root,
                 conversation_id=conversation_id,
+                run_config=dict(run_config or {}),
             ):
                 # Track whether the runner itself emitted a terminal event so we
                 # skip the synthetic AGENT_END below.

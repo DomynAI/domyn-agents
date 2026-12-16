@@ -156,7 +156,7 @@ async def receive_one(
             return SimpleNamespace(file_path=TG_FILE_URL if served else None)
 
     with patch("telegram.Bot", FakeBot):
-        return [item async for item in channel.receive()]
+        return [(conv, message.payload) async for conv, message in channel.receive()]
 
 
 class TestTelegram:

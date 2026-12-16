@@ -115,7 +115,8 @@ def _channel(**kwargs: Any) -> Any:
 
 
 async def _next(stream: AsyncGenerator[Any, None], timeout: float = 1.0) -> Any:
-    return await asyncio.wait_for(stream.__anext__(), timeout)
+    conversation_id, message = await asyncio.wait_for(stream.__anext__(), timeout)
+    return conversation_id, message.payload
 
 
 def _event(kind: ExecutionEventType, **kwargs: Any) -> BaseEvent:

@@ -97,7 +97,8 @@ async def _next(channel: TelegramChannel, updates: list[Any]) -> Any:
     FakeBot.updates.put_nowait(updates)
     stream = channel.receive()
     try:
-        return await asyncio.wait_for(stream.__anext__(), 1.0)
+        conversation_id, message = await asyncio.wait_for(stream.__anext__(), 1.0)
+        return conversation_id, message.payload
     finally:
         await channel.close()
         FakeBot.updates.put_nowait([])
