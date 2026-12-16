@@ -29,7 +29,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 
 class ResourceError(ValueError):
@@ -110,7 +117,9 @@ class Resource(BaseModel, ABC):
             "renaming an agent must not move its files."
         ),
     )
-    type: str
+    type: ClassVar[str]
+    """The tag a configuration names the type by. A property of the class, not of
+    the instance: each type sets it, and the class registers under it."""
     read_only: bool = False
     """Enforced by the resource, not by the bundles bound to it: its file-store view
     refuses to write, and its mount view says so (``MountSpec.read_only``) to
@@ -121,14 +130,31 @@ class Resource(BaseModel, ABC):
     """Whether :meth:`materialize` gives a local directory. Read at load time, where
     an execution bundle bound to a resource without one is refused."""
 
-    @classmethod
-    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
-        # After the model is built, so `model_fields` is populated — see
-        # SkillSource.__pydantic_init_subclass__ for why it is read here.
-        super().__pydantic_init_subclass__(**kwargs)
-        tag = getattr(cls.model_fields.get("type"), "default", None)
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # The class's own tag only: a subclass that sets none must not register
+        # again under its parent's and replace it.
+        tag = cls.__dict__.get("type")
         if isinstance(tag, str) and tag:
             Resource._registry[tag] = cls
+
+    @model_validator(mode="before")
+    @classmethod
+    def _take_type(cls, data: Any) -> Any:
+        """A configuration's mapping names its type; the class already is one. The
+        key is taken out, so ``extra="forbid"`` still refuses every other key the
+        type does not have, and one naming another type is refused."""
+        if not isinstance(data, dict) or "type" not in data:
+            return data
+        given, own = data["type"], getattr(cls, "type", None)
+        if given != own:
+            raise ValueError(f"type {given!r} is not {cls.__name__}'s ({own!r})")
+        return {key: value for key, value in data.items() if key != "type"}
+
+    @model_serializer(mode="wrap")
+    def _with_type(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Dumped with its ``type``, so what ``model_dump`` writes loads back."""
+        return {"id": self.id, "type": self.type, **handler(self)}
 
     # -- load time ---------------------------------------------------------
 

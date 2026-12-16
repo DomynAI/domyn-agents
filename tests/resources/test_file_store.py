@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+from typing import ClassVar
 
 import pytest
 
@@ -12,7 +13,7 @@ from domyn.agents.resources import Resource, ResourceEntry, ResourceError
 class Recording(Resource):
     """A type that checks nothing and records every path it is given."""
 
-    type: str = "test_recording"
+    type: ClassVar[str] = "test_recording"
 
     def model_post_init(self, context: object) -> None:
         self._given: builtins.list[str] = []

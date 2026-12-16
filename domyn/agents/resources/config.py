@@ -94,10 +94,12 @@ def _refuse_duplicate(resource_id: str, parsed: ParsedResources, index: int) -> 
         )
 
 
-def check_agent_names(declared: Mapping[str, Resource], agent_names: Iterable[str]) -> None:
+def check_agent_names(resource_ids: Iterable[str], agent_names: Iterable[str]) -> None:
     """Rule 1, second half: an application may key the files of an agent with no
-    resource by its name, so the two namespaces must not meet."""
-    clashing = sorted(set(declared) & set(agent_names))
+    resource by its name, so the two namespaces must not meet. The ids of resources
+    skipped for an unknown type count too: their type may be known tomorrow, and the
+    configuration should not start failing then."""
+    clashing = sorted(set(resource_ids) & set(agent_names))
     if clashing:
         raise ResourceError(
             f"Resource id {', '.join(repr(c) for c in clashing)} is also an agent's name: "
