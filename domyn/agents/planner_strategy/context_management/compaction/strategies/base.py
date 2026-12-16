@@ -1,5 +1,6 @@
 """What every compaction strategy is: the replaceable part of compaction."""
 
+import builtins
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
@@ -24,15 +25,50 @@ if TYPE_CHECKING:
 class CompactionStrategy(ABC, BaseModel):
     """A way of making the conversation fit the window.
 
-    A new one is this class and a registration (``compaction_strategy``): it builds
-    itself from the configuration (``from_config``), and offers the model tools
-    (``model_tools``) and changes to a request (``prepare_request``) through hooks the
-    compactor calls for every strategy, so nothing else names it.
+    A new one is a subclass that sets ``type``, the name configuration gives it, which
+    registers it (``named`` finds it): it builds itself from the configuration (``from_config``), and offers
+    the model tools (``model_tools``) and changes to a request (``prepare_request``)
+    through hooks the compactor calls for every strategy, so nothing else names it.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     type: ClassVar[str] = "abstract"
+
+    # `builtins.type`: in this body `type` is the name above.
+    _registry: ClassVar[dict[str, builtins.type["CompactionStrategy"]]] = {}
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        # Only a class that sets `type` itself: one that inherits it (a subclass of
+        # `agentic` written to change one method) would take its parent's name.
+        super().__pydantic_init_subclass__(**kwargs)
+        name = cls.__dict__.get("type")
+        if isinstance(name, str) and name:
+            CompactionStrategy._registry[name] = cls
+
+    @staticmethod
+    def named(name: str) -> builtins.type["CompactionStrategy"]:
+        """The strategy registered under ``name``.
+
+        An unknown name **raises**: silently falling back to `noop` would give
+        someone who mistyped a line of configuration the illusion of an active
+        compaction.
+        """
+        # A strategy is registered when its module is imported: the built-in ones are
+        # imported here, as they import this module. A new built-in goes in this list.
+        from domyn.agents.planner_strategy.context_management.compaction.strategies import (  # noqa: F401
+            agentic,
+            noop,
+            prune_only,
+            two_phase,
+        )
+
+        try:
+            return CompactionStrategy._registry[name]
+        except KeyError:
+            known = ", ".join(sorted(CompactionStrategy._registry))
+            raise ValueError(f"unknown compaction strategy {name!r}; known: {known}") from None
 
     acts: ClassVar[bool] = True
     """Whether this strategy can change anything.

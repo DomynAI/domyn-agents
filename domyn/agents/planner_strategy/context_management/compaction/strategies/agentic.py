@@ -123,12 +123,9 @@ class AgenticCompaction(CompactionStrategy):
         own keys aside: ``two_phase`` when it names none, or an unknown one, or an
         ``agentic`` one (a subclass included), with a warning for those two, as for the
         strategy itself. No ``config``: a block setting nothing, the default fallback."""
-        # The configuration and the registry name every strategy, this one included.
+        # The configuration names every strategy, this one included.
         from domyn.agents.planner_strategy.context_management.compaction.config import (
             CompactionConfig,
-        )
-        from domyn.agents.planner_strategy.context_management.compaction.strategies.registry import (
-            strategy_class,
         )
 
         if config is None:
@@ -137,7 +134,7 @@ class AgenticCompaction(CompactionStrategy):
         fallback: type[CompactionStrategy] = TwoPhaseCompaction
         if config.fallback is not None:
             try:
-                fallback = strategy_class(config.fallback)
+                fallback = CompactionStrategy.named(config.fallback)
             except ValueError as exc:
                 # The error names the configured strategy and the known ones: no content.
                 get_logger().warning(f"{exc}; using `two_phase` as the fallback instead")

@@ -75,9 +75,6 @@ from domyn.agents.planner_strategy.context_management.compaction.strategies.comp
 from domyn.agents.planner_strategy.context_management.compaction.strategies.prune_only import (
     PruneOnlyCompaction,
 )
-from domyn.agents.planner_strategy.context_management.compaction.strategies.registry import (
-    STRATEGIES,
-)
 from domyn.agents.planner_strategy.context_management.compaction.strategies.two_phase import (
     TwoPhaseCompaction,
 )
@@ -1221,10 +1218,10 @@ class TestConfiguration:
     def test_an_agentic_subclass_as_fallback_is_two_phase(
         self, monkeypatch: pytest.MonkeyPatch, strategy: str, fallback: str
     ) -> None:
+        monkeypatch.setattr(CompactionStrategy, "_registry", dict(CompactionStrategy._registry))
+
         class MyAgentic(AgenticCompaction):
             type: ClassVar[str] = "my_agentic"
-
-        monkeypatch.setitem(STRATEGIES, "my_agentic", MyAgentic)
 
         built = build_compactor(CompactionConfig(strategy=strategy, fallback=fallback)).strategy
 
@@ -1285,10 +1282,8 @@ class TestAStrategyOfItsOwn:
     else names it."""
 
     @pytest.mark.asyncio
-    async def test_it_builds_itself_and_shapes_every_request(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setitem(STRATEGIES, "marks", _Marks)
+    async def test_it_builds_itself_and_shapes_every_request(self) -> None:
+        """``_Marks`` is registered by its class alone, defined above."""
         provider = _Script(replies=[*_first_turn()])
 
         await _turn(

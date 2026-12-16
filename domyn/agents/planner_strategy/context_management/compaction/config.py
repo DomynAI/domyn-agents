@@ -7,8 +7,8 @@ from pydantic import BaseModel, Field, model_validator
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
-from domyn.agents.planner_strategy.context_management.compaction.strategies.registry import (
-    strategy_class,
+from domyn.agents.planner_strategy.context_management.compaction.strategies.base import (
+    CompactionStrategy,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.summarizer import (
     SummaryReasoning,
@@ -111,11 +111,11 @@ def build_compactor(config: CompactionConfig) -> Compactor:
     from working, and the warning is what gets it fixed.
     """
     try:
-        strategy = strategy_class(config.strategy)
+        strategy = CompactionStrategy.named(config.strategy)
     except ValueError as exc:
         # The error names the configured strategy and the known ones: configuration, no content.
         get_logger().warning(f"{exc}; using the default compaction strategy instead")
-        strategy = strategy_class(CompactionConfig().strategy)
+        strategy = CompactionStrategy.named(CompactionConfig().strategy)
 
     # Built field by field rather than from a dict of overrides: `**kwargs` into a
     # model whose first field is a bool defeats type checking on every other one.

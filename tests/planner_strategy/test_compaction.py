@@ -13,7 +13,7 @@ Three groups, in order of how much getting them wrong costs:
 import json
 import re
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -61,10 +61,6 @@ from domyn.agents.planner_strategy.context_management.compaction.strategies.noop
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.prune_only import (
     PruneOnlyCompaction,
-)
-from domyn.agents.planner_strategy.context_management.compaction.strategies.registry import (
-    compaction_strategy,
-    strategy_class,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.splitter import (
     TokenBudgetSplitter,
@@ -454,11 +450,13 @@ class TestReplacingTheStrategy:
     by name, is invoked and its result arrives intact."""
 
     @pytest.mark.asyncio
-    async def test_a_foreign_strategy_is_invoked(self) -> None:
+    async def test_a_foreign_strategy_is_invoked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(CompactionStrategy, "_registry", dict(CompactionStrategy._registry))
         called: list[bool] = []
 
-        @compaction_strategy("test_only")
         class TestOnly(CompactionStrategy):
+            type: ClassVar[str] = "test_only"
+
             async def compact(self, messages, **kwargs):  # type: ignore[no-untyped-def]
                 called.append(True)
                 return CompactionOutcome(
@@ -468,7 +466,8 @@ class TestReplacingTheStrategy:
                 )
 
         compactor = Compactor(
-            strategy=strategy_class("test_only")(), policy=CompactionPolicy(reserve_tokens=1)
+            strategy=CompactionStrategy.named("test_only")(),
+            policy=CompactionPolicy(reserve_tokens=1),
         )
         plan = compactor.assess(_conversation(3), _Agent(10))
         outcome = await compactor.apply(_conversation(3), plan)
@@ -481,11 +480,22 @@ class TestReplacingTheStrategy:
         """Falling back to `noop` would give someone who mistyped a line of
         configuration the illusion of an active compaction."""
         with pytest.raises(ValueError, match="unknown compaction strategy"):
-            strategy_class("does_not_exist")
+            CompactionStrategy.named("does_not_exist")
 
     def test_the_shipped_strategies_are_registered(self) -> None:
-        assert isinstance(strategy_class("noop")(), NoOpCompaction)
-        assert isinstance(strategy_class("prune_only")(), PruneOnlyCompaction)
+        assert isinstance(CompactionStrategy.named("noop")(), NoOpCompaction)
+        assert isinstance(CompactionStrategy.named("prune_only")(), PruneOnlyCompaction)
+
+    def test_a_subclass_that_sets_no_name_takes_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A subclass written to change one method inherits its parent's ``type``: it
+        must not take the parent's name."""
+        monkeypatch.setattr(CompactionStrategy, "_registry", dict(CompactionStrategy._registry))
+
+        class QuieterNoOp(NoOpCompaction):
+            pass
+
+        assert CompactionStrategy.named("noop") is NoOpCompaction
+        assert QuieterNoOp not in CompactionStrategy._registry.values()
 
 
 class TestTheThreshold:
