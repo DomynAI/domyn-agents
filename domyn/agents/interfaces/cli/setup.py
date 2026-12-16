@@ -731,7 +731,7 @@ def _choose_provider(console: Console, theme: Theme, current: str) -> str:
     chosen = _select(
         console,
         theme,
-        "Select a model provider:",
+        "Select a model provider",
         options,
         current=current,
         descriptions=_PROVIDER_BLURB,
