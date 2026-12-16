@@ -15,36 +15,50 @@ domyn run          # the first run downloads about 4 GB, then starts the server
 
 ## What setup asks
 
-Nothing beyond the usual. Choosing `local` skips the URL, the API key, the model name and the context window: they belong to the machine the session runs on, not to the configuration. Setup checks that Domyn Edge fits the memory this machine has, and prints how much context it will use. It downloads nothing and starts nothing.
+Choosing `local` skips the URL, the API key, the model name and the image check. Instead, setup suggests a quant and a context window for the memory this machine has, and asks whether to use them:
 
-If the machine is too small, setup says how much memory Domyn Edge needs and takes you back to the choice of provider. On a machine it cannot run on at all (an Intel Mac, or a Linux that uses musl, such as Alpine) the option is shown as unavailable, with the reason.
+```text
+Recommended for this machine: q8_0, 256k context, about 19.5 GiB of memory (3.9 GiB download).
+Use the recommended setup?
+```
 
-The configuration it writes has no machine-specific value, so a project made with it works on another machine after [`domyn export`](configuration.md) and `domyn setup --import`:
+Enter takes the suggestion. Answer no to choose instead: first the quant (`q8_0`, or `bf16`, the lossless one, twice the size), each shown with its download size and the memory it needs from the smallest context to the largest; then the context window, as a number of tokens from 16384 to 262144, opened on the largest that fits the quant chosen. A context over the estimate is still accepted, with a warning: the estimate is cautious, and the server is the one that finds out. When nothing is estimated to fit, setup says so and asks the quant and the context directly. Setup downloads nothing and starts nothing. On a machine it cannot run on at all (an Intel Mac, or a Linux that uses musl, such as Alpine) the provider is shown as unavailable, with the reason.
+
+The choice is written to the configuration, so the same configuration runs the same model with the same context on every machine, and a project made with it does too after [`domyn export`](configuration.md) and `domyn setup --import`:
 
 ```yaml
 llm_providers:
   - name: default_provider
     type: local
     model_name: domyn-edge
+    quant: q8_0             # q8_0, or bf16: the lossless one, twice the size
+    context_window: 262144  # from 16384 to 262144 tokens
     generation_params:
       max_tokens: 16000
 ```
 
+Both keys are required, and a value the model does not have is refused when the configuration loads. To change them, run `domyn setup` again (or `/model` in a session), or edit the file.
+
 ## The first `domyn run`
 
-`domyn run` looks for a server it started earlier and uses it. If there is none it:
+`domyn run` starts the quant and context the configuration names, and nothing else. It looks for a server it started earlier first (see below). If there is none it:
 
-1. checks again that Domyn Edge fits, before downloading anything (a project imported from a bigger machine is checked here);
-2. finds llama.cpp, or downloads the build domyn pins, checking its checksum;
-3. chooses the largest context that fits the memory free right now, from 256k tokens down to 16k, and stores the cache in a smaller form above 64k tokens;
-4. downloads the model (3.9 GiB), checking its checksum, and resumes if the download was cut;
-5. starts the server and waits until it answers.
+1. finds llama.cpp, or downloads the build domyn pins, checking its checksum;
+2. compares the estimate with the memory llama.cpp reports, and warns when it may not fit: it starts anyway, since only the server can tell;
+3. downloads the model (3.9 GiB for `q8_0`), checking its checksum, and resumes if the download was cut;
+4. starts the server with exactly that context (above 64k tokens the cache is stored in a smaller form) and waits until it answers.
+
+If the server does not start, the error says why, with the end of its log, and suggests `domyn setup` to choose a smaller quant or context window.
 
 Whenever a download is needed, an interactive session says what and how large, and asks once. A session nobody can answer (`run-headless`, `serve`, `connect`, or a pipe) stops instead, naming the two ways forward: run `domyn engine install` first, or pass `--allow-local-download` (or set `DOMYN_ALLOW_LOCAL_DOWNLOAD=1`).
 
 ## It stays running
 
-The server is shared by every session and every project on the machine, and it is **left running when a session ends**, so the next one starts at once. When a session ends it says so:
+The server is shared by every session and every project on the machine, and it is **left running when a session ends**, so the next one starts at once.
+
+A session uses a running server when it runs the same quant with at least the context the configuration asks for. With a larger context it is used, with a warning: it holds more memory than this configuration needs, and the session still uses the window its own configuration declares. A server running another quant, or a smaller context, is not used: the session stops and says what runs and what was asked for, and `domyn engine stop` ends it (and any session using it) so the next run starts the right one.
+
+When a session ends it says the server is still running:
 
 ```text
 Domyn Edge is still running on port 19003 (256k context, about 19.5 GiB; it unloads after 15 min idle). Stop it with: domyn engine stop
@@ -58,8 +72,8 @@ To stop it when a command ends, give `--stop-local-engine` (or `DOMYN_STOP_LOCAL
 
 | Command | What it does |
 |---|---|
-| `domyn engine install` | Downloads llama.cpp and the model that fit this machine. Starts nothing, asks nothing. |
-| `domyn engine start` | Starts the server, or finds it running, and leaves it up. |
+| `domyn engine install` | Downloads llama.cpp and the model: `--quant`, else the one suggested for this machine. Starts nothing, asks nothing. |
+| `domyn engine start` | Starts the server with `--quant` and `--context` (else the suggestion for this machine), or finds it running, and leaves it up. |
 | `domyn engine status` | Shows whether it runs, its port, quant and context, what is installed and where the log is. |
 | `domyn engine stop` | Stops the server. |
 | `domyn engine remove` | Stops it and deletes llama.cpp and the model. `--keep-model` keeps the 4 GB file; `--yes` skips the question. |
@@ -79,7 +93,7 @@ Everything the local model keeps is in your home folder's `~/.domyn`, shared by 
 ## Requirements and limits
 
 - **Machines.** macOS on Apple Silicon (Metal), Linux (x64 and arm64, glibc) and Windows (x64 and arm64). Linux and Windows use the GPU through Vulkan when one is found, and the CPU otherwise; set `DOMYN_LOCAL_ENGINE_VARIANT` to `cpu` or `vulkan` to choose. CUDA builds are not used yet.
-- **Memory.** About 8 GiB free for the smallest setup (16k tokens of context), and about 20 GiB for the full 256k. The context grows with the memory there is.
+- **Memory.** About 6 GiB for the smallest setup (`q8_0`, 16k tokens of context), and about 20 GiB for the full 256k, plus room for the rest of the machine. Setup shows the estimate of every option.
 - **Ports.** The server uses the first free port from 19000 to 19099, on the loopback only. It asks for no key, so other users of the same machine can reach it: do not use it on a machine you share with people you do not trust.
 - **The log.** If the server does not start, the error names `~/.domyn/engines/domyn-edge.log`.
 

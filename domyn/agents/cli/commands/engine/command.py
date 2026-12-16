@@ -19,7 +19,13 @@ from domyn.agents.interfaces.cli.local_engine import (
     running_hint,
 )
 from domyn.agents.interfaces.cli.prompt import interactive_terminal, read_line
-from domyn.agents.llm.engines import DownloadNotAllowedError, LocalEngine, LocalEngineError, human
+from domyn.agents.llm.engines import (
+    DoesNotFitError,
+    DownloadNotAllowedError,
+    LocalEngine,
+    LocalEngineError,
+    human,
+)
 
 console = Console()
 engine_app = typer.Typer(
@@ -35,6 +41,11 @@ QuantOption = typer.Option(
     "--quant",
     help="Which file of the model to use (default: the best one that fits this machine)",
 )
+ContextOption = typer.Option(
+    None,
+    "--context",
+    help="The context window, in tokens (default: the largest that fits this machine)",
+)
 
 
 def _fail(theme: Theme, error: Exception) -> typer.Exit:
@@ -42,9 +53,9 @@ def _fail(theme: Theme, error: Exception) -> typer.Exit:
     return typer.Exit(1)
 
 
-def _notice(theme: Theme):  # type: ignore[no-untyped-def]
+def _notice(theme: Theme, style: str = "meta"):  # type: ignore[no-untyped-def]
     def say(message: str) -> None:
-        console.print(f"  {message}", style=theme.style("meta"), highlight=False, markup=False)
+        console.print(f"  {message}", style=theme.style(style), highlight=False, markup=False)
 
     return say
 
@@ -55,6 +66,8 @@ def install_command(quant: str | None = QuantOption) -> None:
     theme = Theme.build(allow_animation=False)
     engine = LocalEngine()
     try:
+        if quant is None:
+            quant = engine.check_fits().file.quant
         with _Downloads(console) as downloads:
             file = engine.install(on_notice=_notice(theme), on_progress=downloads, quant=quant)
     except LocalEngineError as exc:
@@ -74,13 +87,24 @@ def start_command(
         False, "--allow-local-download", envvar=ALLOW_DOWNLOAD_ENV, help=ALLOW_DOWNLOAD_HELP
     ),
     quant: str | None = QuantOption,
+    context: int | None = ContextOption,
 ) -> None:
     """Start the server (or find it running) and leave it up."""
     theme = Theme.build(allow_animation=False)
     engine = LocalEngine()
     try:
+        if quant is None or context is None:
+            # What was not given is the recommendation for this machine.
+            try:
+                plan = engine.check_fits(quant)
+            except DoesNotFitError as exc:
+                raise DoesNotFitError(
+                    f"{exc} Pass --quant and --context to run one anyway."
+                ) from exc
+            quant = quant or plan.file.quant
+            context = context or plan.context
         if not allow_download and interactive_terminal():
-            pending = _pending_or_none(engine)
+            pending = _pending_or_none(engine, quant)
             if pending:
                 names = " and ".join(f"{item.what} ({human(item.size)})" for item in pending)
                 answer = read_line(console, f"  Download {names} now? [Y/n]: ").strip().lower()
@@ -89,10 +113,12 @@ def start_command(
                 allow_download = True
         with _Downloads(console) as downloads:
             running = engine.ensure_running(
+                quant=quant,
+                context=context,
                 allow_download=allow_download,
                 on_notice=_notice(theme),
+                on_warning=_notice(theme, "warning"),
                 on_progress=downloads,
-                quant=quant,
             )
     except LocalEngineError as exc:
         raise _fail(theme, exc) from exc

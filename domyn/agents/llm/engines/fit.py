@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from domyn.agents.llm.engines.manifest import GIB, Model, ModelFile
 
-CONTEXT_STEPS = (262144, 131072, 65536, 32768, 16384)
+CONTEXT_STEPS = (256 * 1024, 128 * 1024, 64 * 1024, 32 * 1024, 16 * 1024)
 """Contexts tried, largest first. A step below the model's ``min_context`` is never used."""
 
 HEADROOM_FLOOR = 2 * GIB

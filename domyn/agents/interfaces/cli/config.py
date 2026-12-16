@@ -132,8 +132,9 @@ PROVIDER_HINTS: dict[str, dict[str, str]] = {
 }
 
 LOCAL_PROVIDER = "local"
-"""The provider type that runs its model on this machine. Its configuration names no URL,
-key or context window: what a machine decides is decided when the session starts."""
+"""The provider type that runs its model on this machine. Its configuration names the
+quant and the context window chosen in setup, so it runs the same on every machine, and
+no URL or key: the port is settled when the session starts."""
 
 # Providers whose endpoint we cannot guess.
 REQUIRES_URL = ("domyn", "vllm")
@@ -248,6 +249,9 @@ class ProviderConfig(BaseModel):
     configuration_id: str | None = None
     """Configuration to take the model from; the space's last released one when empty. ``domyn`` only."""
     api_key_env: str | None = None
+    quant: str | None = None
+    """Which file of Domyn Edge runs (``q8_0``, ``bf16``). Only the ``local`` provider reads
+    it, with ``context_window``: both chosen in setup from the options that fit."""
     vision: bool = False
     """Whether the model reads images, which is what mounts ``read_image`` with the
     ``files`` bundle. Found by setup, which sends the provider a small image
@@ -1460,9 +1464,12 @@ def configuration_v1_dict_from(
             provider_dict["space_id"] = provider.space_id
         if provider.configuration_id:
             provider_dict["configuration_id"] = provider.configuration_id
+    if provider.type == LOCAL_PROVIDER and provider.quant:
+        provider_dict["quant"] = provider.quant
     # Written only when declared: left out, the provider is asked at session
-    # start (`apply_context_window`), which a written default would prevent.
-    if provider.context_window is not None and provider.type != LOCAL_PROVIDER:
+    # start (`apply_context_window`), which a written default would prevent. For
+    # `local` it is the context the server is started with.
+    if provider.context_window is not None:
         provider_dict["context_window"] = provider.context_window
     if not provider.send_reasoning:
         provider_dict["send_reasoning"] = False
@@ -2052,6 +2059,7 @@ def current_settings_from(
         url=provider_dict.get("url"),
         space_id=provider_dict.get("space_id"),
         configuration_id=provider_dict.get("configuration_id"),
+        quant=provider_dict.get("quant"),
         max_tokens=max_tokens,
         context_window=provider_dict.get("context_window"),
         send_reasoning=provider_dict.get("send_reasoning", True),

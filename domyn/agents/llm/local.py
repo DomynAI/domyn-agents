@@ -1,9 +1,11 @@
 """Domyn Edge on this machine, behind the same OpenAI-compatible API as any vLLM server.
 
 ``type: local`` in a configuration means "run the model yourself": the provider owns a
-llama.cpp server that ``LocalEngine`` finds, installs or starts. The configuration holds
-no URL, key, path or context: they belong to the machine it runs on, and are settled by
-``prepare()`` when a session starts.
+llama.cpp server that ``LocalEngine`` finds, installs or starts. The configuration names
+the quant and the context window (``domyn setup`` suggests them from the machine's
+memory), so it runs the same model the same way on every machine; it holds no URL, key
+or path, which belong to the machine and are settled by ``prepare()`` when a session
+starts.
 
 Building the object costs nothing, like ``LocalTranscriber``: nothing is downloaded and
 nothing started until ``prepare()``. A request made before it fails with a message
@@ -14,7 +16,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Callable
 from typing import Any, ClassVar
 
-from pydantic import Field, PrivateAttr
+from pydantic import Field, PrivateAttr, field_validator
 
 from domyn.agents.llm.base import (
     LLMMessage,
@@ -29,6 +31,7 @@ from domyn.agents.llm.engines import (
     LocalEngineError,
     RunningServer,
 )
+from domyn.agents.llm.engines.manifest import load_model
 from domyn.agents.llm.vllm import VLLMProvider
 
 
@@ -42,6 +45,15 @@ class LocalProvider(VLLMProvider):
         description="Set by `prepare()` from the running server; not part of a configuration",
     )
     api_key: str | None = Field(default=None, description="The local server checks none")
+    quant: str = Field(..., description="Which file of the model to run (`q8_0`, `bf16`)")
+    context_window: int = Field(
+        ...,
+        gt=0,
+        description=(
+            "The context the server runs with: chosen in `domyn setup`, never fitted at "
+            "start, so the configuration runs the same everywhere"
+        ),
+    )
 
     # llama.cpp's server speaks the vLLM wire format. What differs is the chat template:
     # Domyn-Edge's accepts a system message only at the start, so every system message is
@@ -50,6 +62,26 @@ class LocalProvider(VLLMProvider):
     reads_server_props: ClassVar[bool] = True
 
     _server: RunningServer | None = PrivateAttr(default=None)
+
+    @field_validator("quant")
+    @classmethod
+    def _known_quant(cls, quant: str) -> str:
+        model = load_model()
+        if model.file_for(quant) is None:
+            known = ", ".join(file.quant for file in model.files)
+            raise ValueError(f"Domyn Edge has no {quant!r} quant (it has: {known})")
+        return quant
+
+    @field_validator("context_window")
+    @classmethod
+    def _context_in_range(cls, context: int) -> int:
+        model = load_model()
+        if not model.min_context <= context <= model.max_context:
+            raise ValueError(
+                f"Domyn Edge takes a context window from {model.min_context} to "
+                f"{model.max_context} tokens, not {context}"
+            )
+        return context
 
     @property
     def server(self) -> RunningServer | None:
@@ -62,28 +94,30 @@ class LocalProvider(VLLMProvider):
         allow_download: bool = False,
         confirm: Callable[[list[Download]], bool] | None = None,
         on_notice: Callable[[str], None] | None = None,
+        on_warning: Callable[[str], None] | None = None,
         on_progress: Callable[[str, int, int], None] | None = None,
         engine: LocalEngine | None = None,
     ) -> RunningServer:
-        """Find or start the server and bind to it.
+        """Find or start the server running ``quant`` with ``context_window``, and bind to it.
 
         Runs the engine in a thread: it downloads, waits on a process and takes a file
-        lock. Raises ``LocalEngineError`` (``DoesNotFitError``, ``DownloadNotAllowedError``)
-        with a message for the person."""
+        lock. Raises ``LocalEngineError`` (``ServerMismatchError``,
+        ``DownloadNotAllowedError``, a ``ServerError`` that failed to start) with a message
+        for the person. A running server with a larger context is used, and the window
+        stays the configuration's: the session compacts as it would anywhere else."""
         engine = engine or LocalEngine()
         running = await asyncio.to_thread(
             engine.ensure_running,
+            quant=self.quant,
+            context=self.context_window,
             allow_download=allow_download,
             confirm=confirm,
             on_notice=on_notice,
+            on_warning=on_warning,
             on_progress=on_progress,
         )
         self._server = running
         self.url = running.url
-        if running.context > 0:
-            # The window the server runs with: a declaration, never an assumption. Assigning
-            # it also lowers `max_tokens` to its share of the window.
-            self.context_window = running.context
         return running
 
     def _require_server(self) -> None:
@@ -132,8 +166,11 @@ class LocalProvider(VLLMProvider):
     @classmethod
     def from_config(cls, config: dict[str, Any]) -> "LocalProvider":
         model_name = config.get("model_name") or ENGINE_NAME
+        # Left out when missing, so the error is pydantic's "field required" naming it.
+        chosen = {key: config[key] for key in ("quant", "context_window") if key in config}
         return cls(
             model_name=model_name,
+            **chosen,
             generation_params=config.get("generation_params")
             or {"temperature": 0.7, "max_tokens": 2000},
             name=config.get("name") or model_name,

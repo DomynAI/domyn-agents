@@ -1,4 +1,5 @@
-"""``LocalEngine``: finding or installing the server, fitting, starting it, sharing it.
+"""``LocalEngine``: finding or installing the server, starting it with the quant and
+context it is given, sharing it.
 
 Driven with a fake ``llama-server`` (``fake_llama.py``) and a one-line model file, so the
 real lifecycle runs — a process is started, outlives the call, is found by the next
@@ -9,17 +10,19 @@ hand (``plans/edge``), never by the suite.
 import contextlib
 import dataclasses
 import hashlib
+import json
 import sys
 import threading
+import urllib.request
 from pathlib import Path
 
 import pytest
 
 from domyn.agents.llm.engines import (
-    DoesNotFitError,
     DownloadNotAllowedError,
     LocalEngine,
     LocalEngineError,
+    ServerMismatchError,
 )
 from domyn.agents.llm.engines import local_engine as le
 from domyn.agents.llm.engines import server as srv
@@ -33,10 +36,13 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the fake server
 
 MODEL_BYTES = b"gguf"
 MAC = Hardware("macos", "arm64", False, 64 * GIB, "metal")
+SMALL = 16384
+"""The model's smallest context, what most tests run."""
+RUN = {"quant": "q8_0", "context": SMALL}
 
 
 def _tiny_model():
-    file = ModelFile(
+    q8 = ModelFile(
         name="domyn-edge-q8_0.gguf",
         quant="q8_0",
         size=len(MODEL_BYTES),
@@ -45,7 +51,9 @@ def _tiny_model():
         auto=True,
         evaluated=True,
     )
-    return dataclasses.replace(load_model(), files=(file,))
+    # Never on disk in these tests: a quant other than the running one.
+    bf16 = dataclasses.replace(q8, name="domyn-edge-bf16.gguf", quant="bf16", auto=False)
+    return dataclasses.replace(load_model(), files=(q8, bf16))
 
 
 @pytest.fixture
@@ -77,7 +85,7 @@ class TestStartingTheServer:
     def test_it_is_started_detached_recorded_and_answers(self, engine: LocalEngine) -> None:
         notices: list[str] = []
 
-        running = engine.ensure_running(on_notice=notices.append)
+        running = engine.ensure_running(**RUN, on_notice=notices.append)
 
         assert running.started_here and running.alias == "domyn-edge"
         assert running.port in free_port_range()
@@ -87,16 +95,17 @@ class TestStartingTheServer:
         assert srv.healthy(running.port)
         assert any("stays running" in note for note in notices)
 
-    def test_the_context_is_the_precise_fit_of_what_llama_cpp_reports_it_can_use(
-        self, engine: LocalEngine
-    ) -> None:
-        running = engine.ensure_running()
+    def test_it_runs_exactly_the_quant_and_context_it_is_given(self, engine: LocalEngine) -> None:
+        # The fake machine has room for far more: nothing is fitted at start.
+        running = engine.ensure_running(quant="q8_0", context=65536)
 
-        expected = fit(engine.model, 20000 * MIB)
-        assert expected is not None and running.context == expected.context
+        assert (running.quant, running.context) == ("q8_0", 65536)
         state = srv.read_state(engine.state_file)
-        assert state is not None and state.kv_type == expected.kv_type
+        assert state is not None and (state.context, state.kv_type) == (65536, "f16")
         assert (state.build, state.variant, state.quant) == (13304, "metal", "q8_0")
+        with urllib.request.urlopen(f"http://127.0.0.1:{running.port}/props") as response:
+            props = json.load(response)
+        assert props["default_generation_settings"]["n_ctx"] == 65536  # what the server says
 
     def test_the_command_has_the_flags_the_plan_says(self, engine: LocalEngine) -> None:
         plan = fit(engine.model, 20000 * MIB)
@@ -108,6 +117,7 @@ class TestStartingTheServer:
             "--alias domyn-edge", "--host 127.0.0.1", "--port 19050", f"-c {plan.context}",
             "-np 1", "-fa on", "--jinja", "--sleep-idle-seconds 900", "--no-webui",
             "--no-slots", "--temp 1", "--top-p 0.95", "--top-k 20", "--min-p 0", "-ngl 99",
+            "--fit off",
         ):  # fmt: skip
             assert flag in joined
         assert "--api-key" not in joined
@@ -117,7 +127,7 @@ class TestStartingTheServer:
     def test_a_second_engine_finds_the_server_the_first_left_running(
         self, engine: LocalEngine, tmp_path: Path
     ) -> None:
-        first = engine.ensure_running()
+        first = engine.ensure_running(**RUN)
         again = LocalEngine(
             engines_dir=engine.engines_dir,
             models_dir=engine.models_dir,
@@ -126,26 +136,26 @@ class TestStartingTheServer:
             ports=free_port_range(),
         )
 
-        second = again.ensure_running()
+        second = again.ensure_running(**RUN)
 
         assert not second.started_here
         assert (second.pid, second.port, second.context) == (first.pid, first.port, first.context)
 
     def test_reuse_needs_no_download_fit_or_engine(self, engine: LocalEngine) -> None:
-        engine.ensure_running()
+        engine.ensure_running(**RUN)
         # Everything a start would need is gone, and a running server is still found.
         for path in (engine.engines_dir / "llama.cpp", engine.models_dir):
             import shutil
 
             shutil.rmtree(path)
-        assert engine.pending() == []
-        assert engine.ensure_running().started_here is False
+        assert engine.pending("q8_0") == []
+        assert engine.ensure_running(**RUN).started_here is False
 
     def test_two_starts_at_once_load_the_model_once(self, engine: LocalEngine) -> None:
         results: list[le.RunningServer] = []
 
         def start() -> None:
-            results.append(engine.ensure_running())
+            results.append(engine.ensure_running(**RUN))
 
         threads = [threading.Thread(target=start) for _ in range(3)]
         for thread in threads:
@@ -157,10 +167,10 @@ class TestStartingTheServer:
         assert len({r.pid for r in results}) == 1
 
     def test_a_server_that_died_is_started_again(self, engine: LocalEngine) -> None:
-        first = engine.ensure_running()
+        first = engine.ensure_running(**RUN)
         srv.terminate(first.pid, grace=5)
 
-        second = engine.ensure_running()
+        second = engine.ensure_running(**RUN)
 
         assert second.started_here and second.pid != first.pid
 
@@ -180,7 +190,7 @@ class TestStartingTheServer:
             while not srv.healthy(port) and __import__("time").monotonic() < deadline:
                 __import__("time").sleep(0.05)
 
-            running = engine.ensure_running()
+            running = engine.ensure_running(**RUN)
 
             assert running.started_here and running.port != port
         finally:
@@ -196,8 +206,8 @@ class TestStartingTheServer:
 
         monkeypatch.setattr(engine, "command", crashing)
 
-        with pytest.raises(LocalEngineError, match=r"exited while starting.*\.log"):
-            engine.ensure_running()
+        with pytest.raises(LocalEngineError, match=r"exited while starting.*\.log.*domyn setup"):
+            engine.ensure_running(**RUN)
 
         assert srv.read_state(engine.state_file) is None
 
@@ -227,77 +237,129 @@ class TestTheServerHasToAnswer:
         monkeypatch.setattr(srv, "spawn", spawn)
 
         with pytest.raises(srv.ServerError) as raised:
-            engine.ensure_running()
+            engine.ensure_running(**RUN)
 
         message = str(raised.value)
         assert "Compute error." in message and "ran out of memory" in message
         assert str(engine.log_file) in message
+        assert message.endswith(le.SETUP_HINT)
         assert srv.read_state(engine.state_file) is None
         assert started and not srv.pid_alive(started[0])
 
     def test_a_running_server_that_stopped_answering_is_stopped(
         self, engine: LocalEngine, answers: Path
     ) -> None:
-        first = engine.ensure_running()
+        first = engine.ensure_running(**RUN)
         answers.write_text("error", encoding="utf-8")
 
         with pytest.raises(
             srv.ServerError, match=r"running Domyn Edge server was stopped.*Compute error"
         ):
-            engine.ensure_running()
+            engine.ensure_running(**RUN)
 
         assert not srv.pid_alive(first.pid)
         assert srv.read_state(engine.state_file) is None
         answers.unlink()
-        second = engine.ensure_running()
+        second = engine.ensure_running(**RUN)
         assert second.started_here and second.pid != first.pid
 
     def test_a_running_server_too_busy_to_answer_in_time_is_still_used(
         self, engine: LocalEngine, answers: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # One slot: another session's long answer keeps a healthy server from answering.
-        first = engine.ensure_running()
+        first = engine.ensure_running(**RUN)
         answers.write_text("hang", encoding="utf-8")
         real_check = srv.check_answers
         monkeypatch.setattr(
             srv, "check_answers", lambda port, alias, log: real_check(port, alias, log, 0.3)
         )
 
-        again = engine.ensure_running()
+        again = engine.ensure_running(**RUN)
 
         assert not again.started_here and again.pid == first.pid
         assert srv.pid_alive(first.pid)
 
 
-class TestWhatDoesNotFit:
-    def test_a_small_machine_is_told_how_much_is_needed_and_to_choose_another_provider(
+class TestSharingTheServer:
+    """A running server is used when it runs the quant asked for with at least the context
+    asked for; a larger context is said, as it holds more memory than this configuration
+    needs. Anything else is refused and left running: another session may be using it."""
+
+    def test_the_same_quant_and_context_is_used_quietly(self, engine: LocalEngine) -> None:
+        first = engine.ensure_running(**RUN)
+        warnings: list[str] = []
+
+        again = engine.ensure_running(**RUN, on_warning=warnings.append)
+
+        assert not again.started_here and again.pid == first.pid
+        assert warnings == []
+
+    def test_a_larger_context_is_used_and_said(self, engine: LocalEngine) -> None:
+        first = engine.ensure_running(quant="q8_0", context=32768)
+        warnings: list[str] = []
+
+        again = engine.ensure_running(**RUN, on_warning=warnings.append)
+
+        assert not again.started_here and again.pid == first.pid
+        assert again.context == 32768
+        assert len(warnings) == 1
+        assert "running with 32k context" in warnings[0] and "asks for 16k" in warnings[0]
+        assert "GiB of memory instead of" in warnings[0]
+        assert "domyn engine stop" in warnings[0]
+
+    @pytest.mark.parametrize(
+        ("quant", "context"), [("q8_0", 32768), ("bf16", SMALL)], ids=["smaller", "quant"]
+    )
+    def test_anything_else_is_refused_and_left_running(
+        self, engine: LocalEngine, quant: str, context: int
+    ) -> None:
+        first = engine.ensure_running(**RUN)
+
+        with pytest.raises(ServerMismatchError) as raised:
+            engine.ensure_running(quant=quant, context=context)
+
+        message = str(raised.value)
+        assert "already running with q8_0, 16k context" in message
+        assert f"asks for {quant}, {context // 1024}k context" in message
+        assert "domyn engine stop" in message
+        assert srv.pid_alive(first.pid) and engine.current() is not None
+
+
+class TestWhatMayNotFit:
+    def test_too_little_memory_warns_and_starts_anyway(self, engine: LocalEngine) -> None:
+        # The OS says plenty; llama.cpp says almost nothing is free. Only llama.cpp decides.
+        write_fake_llama(
+            engine._engine_root(engine._asset()) / "llama-b13304" / "llama-server",
+            memory_mib=300,
+        )
+        warnings: list[str] = []
+
+        running = engine.ensure_running(**RUN, on_warning=warnings.append)
+
+        assert running.started_here and running.context == SMALL
+        assert len(warnings) == 1
+        assert "needs about" in warnings[0] and "Starting anyway" in warnings[0]
+        assert "domyn setup" in warnings[0]
+
+    def test_enough_memory_warns_nothing(self, engine: LocalEngine) -> None:
+        warnings: list[str] = []
+        engine.ensure_running(**RUN, on_warning=warnings.append)
+        assert warnings == []
+
+    def test_an_unknown_quant_or_a_context_out_of_range_is_refused_before_anything(
         self, engine: LocalEngine
     ) -> None:
-        engine._hardware = Hardware("macos", "arm64", False, 4 * GIB, "metal")
-        engine.model = load_model()
-
-        with pytest.raises(DoesNotFitError, match=r"needs about .* GiB.*domyn setup") as raised:
-            engine.ensure_running()
-
-        assert raised.value.needed and raised.value.available
-        assert raised.value.needed > raised.value.available
-        assert srv.read_state(engine.state_file) is None
+        with pytest.raises(LocalEngineError, match=r"no 'q2' quant \(it has: q8_0, bf16\)"):
+            engine.ensure_running(quant="q2", context=SMALL)
+        with pytest.raises(LocalEngineError, match="from 16384 to 262144 tokens, not 1024"):
+            engine.ensure_running(quant="q8_0", context=1024)
+        assert engine.current() is None
 
     def test_memory_that_cannot_be_read_is_said_not_guessed(self, engine: LocalEngine) -> None:
         engine._hardware = Hardware("macos", "arm64", False, 0, "metal")
         with pytest.raises(LocalEngineError, match="Could not read how much memory"):
             engine.check_fits()
-
-    def test_the_precise_fit_can_refuse_what_the_coarse_one_allowed(
-        self, engine: LocalEngine, tmp_path: Path
-    ) -> None:
-        # The OS says plenty; llama.cpp says almost nothing is free.
-        write_fake_llama(
-            engine._engine_root(engine._asset()) / "llama-b13304" / "llama-server",
-            memory_mib=300,
-        )
-        with pytest.raises(DoesNotFitError, match="free for it right now"):
-            engine.ensure_running()
+        assert engine.recommend() is None
 
     def test_an_unsupported_machine_is_a_clear_error(self, tmp_path: Path, monkeypatch) -> None:
         from domyn.agents.llm.engines import hardware
@@ -307,6 +369,32 @@ class TestWhatDoesNotFit:
         bare = LocalEngine(engines_dir=tmp_path / "e", models_dir=tmp_path / "m")
         with pytest.raises(LocalEngineError, match="Intel Macs"):
             bare.check_fits()
+
+
+class TestWhatSetupSuggests:
+    def test_the_recommendation_is_the_fit_for_the_memory(self, engine: LocalEngine) -> None:
+        expected = fit(engine.model, MAC.coarse_budget)
+        plan = engine.recommend()
+        assert plan is not None and expected is not None
+        assert (plan.file, plan.context) == (expected.file, expected.context)
+
+    def test_a_quant_can_be_given_and_gets_the_best_context_for_it(
+        self, engine: LocalEngine
+    ) -> None:
+        plan = engine.recommend("bf16")
+        assert plan is not None and plan.file.quant == "bf16"
+
+    def test_a_small_machine_has_no_recommendation_and_is_told_what_it_needs(
+        self, engine: LocalEngine
+    ) -> None:
+        engine._hardware = Hardware("macos", "arm64", False, 4 * GIB, "metal")
+        engine.model = load_model()
+
+        assert engine.recommend() is None
+        with pytest.raises(le.DoesNotFitError, match=r"needs about .* GiB") as raised:
+            engine.check_fits()
+        assert raised.value.needed and raised.value.available
+        assert raised.value.needed > raised.value.available
 
 
 class TestDownloads:
@@ -322,13 +410,13 @@ class TestDownloads:
         )
 
     def test_what_a_start_would_download_is_named_with_sizes(self, bare: LocalEngine) -> None:
-        pending = bare.pending()
+        pending = bare.pending("q8_0")
         assert [item.what.split()[0] for item in pending] == ["llama.cpp", "Domyn"]
         assert pending[0].size == bare._asset().size
 
     def test_nothing_is_downloaded_unless_someone_said_so(self, bare: LocalEngine) -> None:
         with pytest.raises(DownloadNotAllowedError) as raised:
-            bare.ensure_running()
+            bare.ensure_running(**RUN)
 
         message = str(raised.value)
         assert "domyn engine install" in message and "--allow-local-download" in message
@@ -343,7 +431,7 @@ class TestDownloads:
             return False
 
         with pytest.raises(DownloadNotAllowedError, match="was not downloaded"):
-            bare.ensure_running(confirm=refuse)
+            bare.ensure_running(**RUN, confirm=refuse)
         assert len(asked) == 1 and len(asked[0]) == 2
 
     def test_a_confirmation_that_says_yes_goes_on_to_download(
@@ -358,13 +446,13 @@ class TestDownloads:
         monkeypatch.setattr(le, "download", fake_download)
 
         with pytest.raises(LocalEngineError, match="stopped for the test"):
-            bare.ensure_running(confirm=lambda pending: True)
+            bare.ensure_running(**RUN, confirm=lambda pending: True)
 
         assert downloaded and "ggml-org/llama.cpp" in downloaded[0]
 
     def test_a_missing_model_alone_is_what_is_asked_for(self, engine: LocalEngine) -> None:
         engine.model_path(engine.model.files[0]).unlink()
-        assert [item.what for item in engine.pending()] == ["Domyn Edge (q8_0)"]
+        assert [item.what for item in engine.pending("q8_0")] == ["Domyn Edge (q8_0)"]
 
     def test_install_fetches_and_starts_nothing(
         self, bare: LocalEngine, monkeypatch: pytest.MonkeyPatch
@@ -381,7 +469,7 @@ class TestDownloads:
         monkeypatch.setattr(le, "download", fake_download)
         monkeypatch.setattr(le, "extract_archive", fake_extract)
 
-        file = bare.install()
+        file = bare.install(quant="q8_0")
 
         assert file.quant == "q8_0" and bare._model_present(file)
         assert bare.installed_engine() is not None
@@ -410,7 +498,7 @@ class TestADownloadedBinaryThatCannotRun:
         monkeypatch.setattr(le, "extract_archive", fake_extract)
 
         with pytest.raises(LocalEngineError, match=r"cannot run on this machine.*libgomp1"):
-            bare.install()
+            bare.install(quant="q8_0")
 
     def test_a_binary_that_runs_passes(self, engine: LocalEngine) -> None:
         binary = engine.installed_engine()
@@ -442,7 +530,7 @@ class TestTheEngineOnPath:
 class TestStatusStopRemove:
     def test_status_says_what_runs_and_what_is_installed(self, engine: LocalEngine) -> None:
         assert not engine.status().running
-        engine.ensure_running()
+        engine.ensure_running(**RUN)
 
         status = engine.status()
 
@@ -451,7 +539,7 @@ class TestStatusStopRemove:
         assert status.models == ["domyn-edge-q8_0"]
 
     def test_stop_ends_the_server_and_forgets_it(self, engine: LocalEngine) -> None:
-        running = engine.ensure_running()
+        running = engine.ensure_running(**RUN)
 
         assert engine.stop() is True
 
@@ -486,7 +574,7 @@ class TestStatusStopRemove:
             srv.terminate(pid, grace=5)
 
     def test_remove_stops_and_deletes_the_engine_and_the_model(self, engine: LocalEngine) -> None:
-        running = engine.ensure_running()
+        running = engine.ensure_running(**RUN)
 
         removed = engine.remove()
 

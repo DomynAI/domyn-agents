@@ -24,11 +24,12 @@ from domyn.agents.interfaces.cli.local_engine import (
 )
 from domyn.agents.llm import LocalProvider
 from domyn.agents.llm.engines import (
-    DoesNotFitError,
     Download,
     DownloadNotAllowedError,
     LocalEngine,
+    LocalEngineError,
     RunningServer,
+    ServerMismatchError,
 )
 from domyn.agents.llm.engines import server as srv
 from tests.cli.test_repl_session import _agent
@@ -49,13 +50,15 @@ class _Engine:
 
     def __init__(self, pending: list[Download] | None = None, *, stopped: bool = True) -> None:
         self._pending = pending or []
+        self.asked_for: list[str] = []
         self.stops = 0
         self._stopped = stopped
         self.model = LocalEngine().model
         self.state: srv.ServerState | None = None
 
-    def pending(self) -> list[Download]:
-        return self._pending
+    def pending(self, quant: str) -> list[Download]:
+        self.asked_for.append(quant)
+        return [item for item in self._pending if "Domyn" not in item.what or quant in item.what]
 
     def current(self) -> srv.ServerState | None:
         return self.state
@@ -70,9 +73,13 @@ def _console() -> tuple[Console, io.StringIO]:
     return Console(file=buffer, width=200), buffer
 
 
+def _local(quant: str = "q8_0", context: int = 65536) -> LocalProvider:
+    return LocalProvider(quant=quant, context_window=context)
+
+
 def _local_agent(**provider_args: Any) -> Any:
     agent = _agent()
-    agent.llm_provider = LocalProvider(**provider_args)
+    agent.llm_provider = _local(**provider_args)
     return agent
 
 
@@ -101,7 +108,7 @@ class TestFindingTheProviders:
         assert local_providers(root) == [sub.llm_provider]
 
     def test_one_provider_shared_by_two_agents_is_prepared_once(self) -> None:
-        shared = LocalProvider()
+        shared = _local()
         root, sub = _agent(), _agent()
         root.llm_provider = shared
         sub.llm_provider = shared
@@ -225,13 +232,64 @@ class TestPreparing:
 
         assert len(prepare_calls) == 1
 
-    def test_a_machine_too_small_is_not_asked_about_a_download_it_cannot_use(self) -> None:
-        class TooSmall(_Engine):
-            def pending(self) -> list[Download]:
-                raise DoesNotFitError("Domyn Edge needs about 8.0 GiB")
+    def test_a_question_the_engine_cannot_answer_asks_about_nothing(self) -> None:
+        class Failing(_Engine):
+            def pending(self, quant: str) -> list[Download]:
+                raise LocalEngineError("no llama.cpp build is pinned for this machine")
 
-        assert ui._pending_or_none(TooSmall()) == []  # type: ignore[arg-type]
+        assert ui._pending_or_none(Failing(), "q8_0") == []  # type: ignore[arg-type]
         # The start itself reports it, with what to do.
+
+    @pytest.mark.asyncio
+    async def test_the_downloads_asked_about_are_those_of_the_configurations_quants(
+        self, prepare_calls: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(ui, "interactive_terminal", lambda: True)
+        asked: list[str] = []
+        monkeypatch.setattr(
+            "domyn.agents.interfaces.cli.prompt.read_line",
+            lambda console, message, **_: asked.append(message) or "",
+        )
+        root, sub = _local_agent(), _local_agent(quant="bf16")
+        root.sub_agents = [sub]
+        engine = _Engine([*PENDING, Download("Domyn Edge (bf16)", 7_865_361_408)])
+        console, shown = _console()
+
+        await prepare_local_providers(root, console, THEME, LocalEnginePolicy(), engine=engine)  # type: ignore[arg-type]
+
+        assert engine.asked_for == ["q8_0", "bf16"]
+        assert len(asked) == 1  # once, the engine named once
+        text = " ".join(shown.getvalue().split())
+        assert text.count("llama.cpp b13304") == 1
+        assert "Domyn Edge (q8_0)" in text and "Domyn Edge (bf16)" in text
+
+    @pytest.mark.asyncio
+    async def test_what_the_engine_warns_about_is_printed_as_a_warning(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(ui, "interactive_terminal", lambda: False)
+
+        async def prepare(self: LocalProvider, **kwargs: Any) -> RunningServer:
+            kwargs["on_warning"]("Domyn Edge is already running with 256k context")
+            return _server(started_here=False)
+
+        monkeypatch.setattr(LocalProvider, "prepare", prepare)
+        console, _ = _console()
+        printed: list[tuple[str, Any]] = []
+        monkeypatch.setattr(
+            console, "print", lambda *text, style=None, **_: printed.append((*text, style))
+        )
+
+        await prepare_local_providers(
+            _local_agent(),
+            console,
+            THEME,
+            LocalEnginePolicy(),
+            engine=_Engine(),  # type: ignore[arg-type]
+        )
+
+        warning = ("  Domyn Edge is already running with 256k context", THEME.style("warning"))
+        assert warning in printed
 
 
 class TestTheLastLine:
@@ -334,11 +392,31 @@ class TestTheRunCommand:
         assert "engine" not in text
 
     @pytest.mark.asyncio
-    async def test_a_machine_that_cannot_run_it_ends_with_the_reason_and_closes_the_agent(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("error", "said"),
+        [
+            (
+                srv.ServerError(
+                    "the server exited while starting: out of memory. "
+                    "Run `domyn setup` to choose a smaller quant or context window."
+                ),
+                "domyn setup",
+            ),
+            (
+                ServerMismatchError(
+                    "Domyn Edge is already running with q8_0, 16k context, and this "
+                    "configuration asks for q8_0, 64k context."
+                ),
+                "already running with q8_0, 16k context",
+            ),
+        ],
+        ids=["failed start", "another server"],
+    )
+    async def test_a_server_that_cannot_serve_it_ends_with_the_reason_and_closes_the_agent(
+        self, error: Exception, said: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         async def refuse(self: LocalProvider, **_: Any) -> RunningServer:
-            raise DoesNotFitError("Domyn Edge needs about 8.0 GiB. Run `domyn setup`.")
+            raise error
 
         monkeypatch.setattr(LocalProvider, "prepare", refuse)
         agent = _local_agent()
@@ -352,7 +430,7 @@ class TestTheRunCommand:
         code, text, session = await self._start(agent, monkeypatch)
 
         assert code == 1 and session.await_count == 0
-        assert "needs about 8.0 GiB" in text and "domyn setup" in text
+        assert said in " ".join(text.split())
         assert closed == [agent]
 
     @pytest.mark.asyncio

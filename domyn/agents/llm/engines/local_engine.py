@@ -12,9 +12,16 @@ What it keeps, all under the machine's ``~/.domyn`` and never a project's folder
 * ``engines/domyn-edge.json`` and ``.log`` the running server, and what it wrote;
 * ``models/`` the GGUF files, one per quant.
 
+What to run is the caller's: a quant and a context, which ``domyn setup`` chose and the
+configuration names, so a configuration runs the same on every machine. Nothing here
+fits at start: ``recommend`` is what setup suggests, and a start
+whose estimate exceeds the memory only warns, since llama.cpp is the one that knows.
+
 One server per machine, shared and left running (see ``server``). A session that finds
-it uses it as it is: no fit, no download. Started or found, it has to answer one real
-request first (``server.check_answers``); one that fails is stopped.
+it uses it when it runs the same quant with at least the context asked for (a larger
+one with a warning, as it holds more memory than asked), and refuses any other. Started
+or found, it has to answer one real request first (``server.check_answers``); one that
+fails is stopped.
 """
 
 import os
@@ -29,7 +36,14 @@ from pathlib import Path
 
 from domyn.agents.llm.engines import server as srv
 from domyn.agents.llm.engines.errors import LocalEngineError
-from domyn.agents.llm.engines.fit import FitPlan, fit, smallest_requirement
+from domyn.agents.llm.engines.fit import (
+    FitPlan,
+    fit,
+    headroom,
+    kv_type_for,
+    need_bytes,
+    smallest_requirement,
+)
 from domyn.agents.llm.engines.hardware import (
     Hardware,
     UnsupportedPlatformError,
@@ -58,6 +72,9 @@ ENGINE_NAME = "domyn-edge"
 SERVER_BINARY = "llama-server"
 _BUILD = re.compile(r"build (\d+)")
 
+SETUP_HINT = "Run `domyn setup` to choose a smaller quant or context window."
+"""What to do when the quant and context a configuration names do not run here."""
+
 Notice = Callable[[str], None]
 Progress = Callable[[str, int, int], None]
 """``(what, bytes_done, bytes_total)``."""
@@ -72,6 +89,11 @@ class DoesNotFitError(LocalEngineError):
 
 class DownloadNotAllowedError(LocalEngineError):
     """Something has to be downloaded and nobody said it may be."""
+
+
+class ServerMismatchError(LocalEngineError):
+    """A server runs with another quant, or a smaller context, than the one asked for. It
+    is left running: it may be serving another session."""
 
 
 @dataclass(frozen=True)
@@ -210,18 +232,47 @@ class LocalEngine:
         root = self._engine_root(self._asset())
         return find_binary(root, SERVER_BINARY) if root.is_dir() else None
 
-    # -- the plan: what a start would download -----------------------------------------------
+    # -- what to run: suggested here, chosen in `domyn setup` ---------------------------------
 
-    def check_fits(self) -> FitPlan:
-        """Whether the smallest setup fits this machine, from the operating system alone.
+    def recommend(self, quant: str | None = None) -> FitPlan | None:
+        """The best quant and context for this machine (the best context for ``quant`` when
+        given), from the operating system alone, or ``None`` when nothing fits or the
+        memory cannot be read. What setup suggests."""
+        budget = self.hardware().coarse_budget
+        if budget <= 0:
+            return None
+        return fit(self.model, budget, quant=quant)
 
-        The coarse check ``domyn setup`` and the start of ``domyn run`` make before any
-        download. Raises ``DoesNotFitError`` saying what is needed and what there is."""
+    def plan(self, quant: str, context: int, budget: int = 0) -> FitPlan:
+        """How ``quant`` at ``context`` runs, and what it is estimated to need."""
+        file = self.model.file_for(quant)
+        if file is None:
+            known = ", ".join(f.quant for f in self.model.files)
+            raise LocalEngineError(f"Domyn Edge has no {quant!r} quant (it has: {known}).")
+        if not self.model.min_context <= context <= self.model.max_context:
+            raise LocalEngineError(
+                f"Domyn Edge takes a context window from {self.model.min_context} to "
+                f"{self.model.max_context} tokens, not {context}."
+            )
+        return FitPlan(
+            file,
+            context,
+            kv_type_for(self.model, context),
+            need_bytes(self.model, file, context),
+            budget,
+        )
+
+    def check_fits(self, quant: str | None = None) -> FitPlan:
+        """``recommend``, raising ``DoesNotFitError`` with what is needed and what there is.
+
+        For a caller with no quant and context of its own (``domyn engine``)."""
         hardware = self.hardware()
         self._require_memory(hardware)
-        plan = fit(self.model, hardware.coarse_budget)
+        if quant is not None:
+            self.plan(quant, self.model.min_context)  # an unknown quant is said as such
+        plan = self.recommend(quant)
         if plan is None:
-            needed = smallest_requirement(self.model)
+            needed = smallest_requirement(self.model, quant)
             raise DoesNotFitError(
                 f"Domyn Edge needs about {human(needed)} of memory and this machine has "
                 f"about {human(hardware.coarse_budget)} to give it.",
@@ -238,21 +289,21 @@ class LocalEngine:
                 "fits cannot be told."
             )
 
-    def pending_downloads(self, plan: FitPlan | None = None) -> list[Download]:
-        """What a start would download, given the coarse fit: the engine and the model."""
-        plan = plan or self.check_fits()
+    def pending_downloads(self, file: ModelFile) -> list[Download]:
+        """What a start of ``file`` would download: the engine and the model."""
         pending = []
         if self.installed_engine() is None:
             pending.append(Download(f"llama.cpp b{self.llama_cpp.build}", self._asset().size))
-        if not self._model_present(plan.file):
-            pending.append(Download(f"Domyn Edge ({plan.file.quant})", plan.file.size))
+        if not self._model_present(file):
+            pending.append(Download(f"Domyn Edge ({file.quant})", file.size))
         return pending
 
-    def pending(self) -> list[Download]:
-        """What a start would download right now: nothing when a server is running."""
+    def pending(self, quant: str) -> list[Download]:
+        """What a start of ``quant`` would download right now: nothing when a server is
+        running, which is used or refused as it is (``ensure_running``)."""
         if self.current() is not None:
             return []
-        return self.pending_downloads(self.check_fits())
+        return self.pending_downloads(self.plan(quant, self.model.min_context).file)
 
     # -- starting ---------------------------------------------------------------------------
 
@@ -274,23 +325,29 @@ class LocalEngine:
     def ensure_running(
         self,
         *,
+        quant: str,
+        context: int,
         allow_download: bool = False,
         confirm: Callable[[list[Download]], bool] | None = None,
         on_notice: Notice | None = None,
+        on_warning: Notice | None = None,
         on_progress: Progress | None = None,
-        quant: str | None = None,
-        max_context: int | None = None,
     ) -> RunningServer:
-        """The Domyn Edge server, started if it is not running.
+        """The Domyn Edge server running ``quant`` with at least ``context``, started if no
+        server is running.
 
-        Finds a running one first and uses it as it is. Otherwise: the coarse fit (before
-        anything is downloaded), the engine, the precise fit, the model, the process.
-        ``allow_download`` or a ``confirm`` that says yes lets it download; with neither,
-        it raises ``DownloadNotAllowedError`` naming what is missing."""
+        A running one is used when it runs ``quant`` with ``context`` or more (more is said
+        through ``on_warning``); any other raises ``ServerMismatchError``. Otherwise: the
+        engine, the model, the process, with a warning when the estimate exceeds the
+        memory. ``allow_download`` or a ``confirm`` that says yes lets it download; with
+        neither, it raises ``DownloadNotAllowedError`` naming what is missing."""
+        plan = self.plan(quant, context)
         notice = on_notice or (lambda _message: None)
+        warn = on_warning or (lambda _message: None)
         with srv.file_lock(self.lock_file):
             state = self.current()
             if state is not None:
+                self._accept(state, plan, warn)
                 # Answering /health is not answering requests: a server whose GPU ran out
                 # of memory while loading (at its start, or reloading after it slept)
                 # fails every one. It is stopped, so the next session starts a new one.
@@ -318,47 +375,57 @@ class LocalEngine:
                     pid=state.pid,
                 )
             return self._start(
+                plan,
                 allow_download=allow_download,
                 confirm=confirm,
                 notice=notice,
+                warn=warn,
                 progress=on_progress,
-                quant=quant,
-                max_context=max_context,
+            )
+
+    def _accept(self, state: srv.ServerState, plan: FitPlan, warn: Notice) -> None:
+        """Whether the running server serves ``plan``: the same quant with at least its
+        context. A larger context is used, and said, as it holds more memory than asked."""
+        asked = f"{plan.file.quant}, {plan.context // 1024}k context"
+        running = f"{state.quant}, {state.context // 1024}k context"
+        if state.quant != plan.file.quant or state.context < plan.context:
+            raise ServerMismatchError(
+                f"Domyn Edge is already running with {running}, and this configuration asks "
+                f"for {asked}. Stop it with `domyn engine stop` (ending any session using "
+                "it), then run again."
+            )
+        if state.context > plan.context:
+            held = need_bytes(self.model, plan.file, state.context)
+            warn(
+                f"Domyn Edge is already running with {state.context // 1024}k context; this "
+                f"configuration asks for {plan.context // 1024}k. Using it, but it holds about "
+                f"{human(held)} of memory instead of {human(plan.need_bytes)}. To run it at "
+                f"{plan.context // 1024}k: `domyn engine stop`, then run again."
             )
 
     def _start(
         self,
+        plan: FitPlan,
         *,
         allow_download: bool,
         confirm: Callable[[list[Download]], bool] | None,
         notice: Notice,
+        warn: Notice,
         progress: Progress | None,
-        quant: str | None,
-        max_context: int | None,
     ) -> RunningServer:
         hardware = self.hardware()
-        self._require_memory(hardware)
-        coarse = fit(self.model, hardware.coarse_budget, quant=quant, max_context=max_context)
-        if coarse is None:
-            needed = smallest_requirement(self.model, quant)
-            raise DoesNotFitError(
-                f"Domyn Edge needs about {human(needed)} of memory and this machine has "
-                f"about {human(hardware.coarse_budget)} to give it. Run `domyn setup` to "
-                "choose another model provider.",
-                needed=needed,
-                available=hardware.coarse_budget,
-            )
-
-        pending = self.pending_downloads(coarse)
+        pending = self.pending_downloads(plan.file)
         if pending:
             self._permit(pending, allow_download, confirm)
 
         binary = self._ensure_binary(notice, progress)
-        plan = self._precise_fit(binary, quant, max_context)
-        if plan is None:
-            raise DoesNotFitError(
-                "Domyn Edge does not fit in the memory free for it right now. "
-                "Close other programs, or run `domyn setup` to choose another model provider."
+        budget = self._budget(binary)
+        if budget > 0 and plan.need_bytes + headroom(budget) > budget:
+            warn(
+                f"Domyn Edge ({plan.file.quant}, {plan.context // 1024}k context) needs about "
+                f"{human(plan.need_bytes)} of memory and this machine has about "
+                f"{human(budget)} to give it. Starting anyway; if it is slow or fails, run "
+                "`domyn setup` to choose a smaller quant or context window."
             )
         path = self._ensure_model(plan.file, notice, progress)
         return self._launch(binary, plan, path, hardware, notice)
@@ -436,10 +503,9 @@ class LocalEngine:
                 f"{srv.explain_start_failure(detail)}"
             )
 
-    def _precise_fit(
-        self, binary: Path, quant: str | None, max_context: int | None
-    ) -> FitPlan | None:
-        """The fit from what llama.cpp itself reports it can use, falling back to the coarse one."""
+    def _budget(self, binary: Path) -> int:
+        """The memory llama.cpp itself reports it can use, else the coarse budget; ``0`` when
+        neither can be read. Only ever a warning: nothing is refused on it."""
         budget = None
         try:
             out = subprocess.run(
@@ -450,7 +516,7 @@ class LocalEngine:
             get_logger().debug("engine: --list-devices failed; using the coarse budget")
         if budget is None:
             budget = self.hardware().coarse_budget
-        return fit(self.model, budget, quant=quant, max_context=max_context)
+        return max(budget, 0)
 
     def _ensure_model(self, file: ModelFile, notice: Notice, progress: Progress | None) -> Path:
         path = self.model_path(file)
@@ -495,6 +561,9 @@ class LocalEngine:
             "--sleep-idle-seconds", str(srv.IDLE_SECONDS),
             "--no-webui",
             "--no-slots",
+            # On by default: it changes what was not given to fit the memory free now.
+            # What runs is what the configuration names, or the start fails and says so.
+            "--fit", "off",
             *plan.cache_flags,
         ]  # fmt: skip
         if hardware.uses_gpu:
@@ -521,9 +590,9 @@ class LocalEngine:
             # Nobody else knows of this server yet (its state is written below), so a
             # timeout here is not another session's request: it fails the start too.
             srv.check_answers(port, ENGINE_NAME, self.log_file)
-        except srv.ServerError:
+        except srv.ServerError as exc:
             srv.terminate(pid, grace=2.0)
-            raise
+            raise srv.ServerError(f"{exc} {SETUP_HINT}") from exc
         state = srv.ServerState(
             pid=pid,
             port=port,
@@ -553,28 +622,17 @@ class LocalEngine:
     def install(
         self,
         *,
+        quant: str,
         on_notice: Notice | None = None,
         on_progress: Progress | None = None,
-        quant: str | None = None,
     ) -> ModelFile:
-        """Download the engine and the model that fit, start nothing. Explicit: no prompt."""
+        """Download the engine and the ``quant`` file, start nothing. Explicit: no prompt."""
+        file = self.plan(quant, self.model.min_context).file
         notice = on_notice or (lambda _message: None)
         with srv.file_lock(self.lock_file):
-            hardware = self.hardware()
-            self._require_memory(hardware)
-            plan = fit(self.model, hardware.coarse_budget, quant=quant)
-            if plan is None:
-                needed = smallest_requirement(self.model, quant)
-                raise DoesNotFitError(
-                    f"Domyn Edge needs about {human(needed)} of memory and this machine has "
-                    f"about {human(hardware.coarse_budget)} to give it.",
-                    needed=needed,
-                    available=hardware.coarse_budget,
-                )
-            binary = self._ensure_binary(notice, on_progress)
-            precise = self._precise_fit(binary, quant, None) or plan
-            self._ensure_model(precise.file, notice, on_progress)
-            return precise.file
+            self._ensure_binary(notice, on_progress)
+            self._ensure_model(file, notice, on_progress)
+            return file
 
     # -- status, stop, remove -----------------------------------------------------------------
 

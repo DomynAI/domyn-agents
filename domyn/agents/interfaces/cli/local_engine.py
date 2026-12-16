@@ -139,7 +139,11 @@ async def prepare_local_providers(
     engine = engine or LocalEngine()
     allow = policy.allow_download
     if not allow and interactive_terminal():
-        pending = await asyncio.to_thread(_pending_or_none, engine)
+        pending: list[Download] = []
+        for quant in dict.fromkeys(provider.quant for provider in providers):
+            for item in await asyncio.to_thread(_pending_or_none, engine, quant):
+                if item not in pending:
+                    pending.append(item)
         if pending:
             if not _ask_to_download(console, theme, pending):
                 raise DownloadNotAllowedError(
@@ -151,6 +155,9 @@ async def prepare_local_providers(
     def notice(message: str) -> None:
         console.print(f"  {message}", style=theme.style("meta"), highlight=False, markup=False)
 
+    def warning(message: str) -> None:
+        console.print(f"  {message}", style=theme.style("warning"), highlight=False, markup=False)
+
     servers: list[RunningServer] = []
     with _Downloads(console) as downloads:
         for provider in providers:
@@ -158,6 +165,7 @@ async def prepare_local_providers(
                 await provider.prepare(
                     allow_download=allow,
                     on_notice=notice,
+                    on_warning=warning,
                     on_progress=downloads,
                     engine=engine,
                 )
@@ -165,11 +173,11 @@ async def prepare_local_providers(
     return servers
 
 
-def _pending_or_none(engine: LocalEngine) -> list[Download]:
-    """What would be downloaded, ``[]`` when nothing or when the question cannot be
-    answered here (a machine too small is reported by the start itself)."""
+def _pending_or_none(engine: LocalEngine, quant: str) -> list[Download]:
+    """What a start of ``quant`` would download, ``[]`` when nothing or when the question
+    cannot be answered here (the start itself reports why)."""
     try:
-        return engine.pending()
+        return engine.pending(quant)
     except LocalEngineError:
         return []
 

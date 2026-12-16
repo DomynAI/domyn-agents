@@ -13,6 +13,7 @@ from domyn.agents.llm.engines.local_engine import (
     EngineStatus,
     LocalEngine,
     RunningServer,
+    ServerMismatchError,
     human,
 )
 
@@ -25,5 +26,6 @@ __all__ = [
     "LocalEngine",
     "LocalEngineError",
     "RunningServer",
+    "ServerMismatchError",
     "human",
 ]

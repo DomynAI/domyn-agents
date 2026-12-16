@@ -103,6 +103,7 @@ from domyn.agents.interfaces.cli.select import multiselect, select
 from domyn.agents.llm import LLMProviderFactory
 from domyn.agents.llm.base import image_message
 from domyn.agents.llm.context_window import get_json, models_url, window_from_model_entry
+from domyn.agents.llm.engines.fit import FitPlan, headroom, need_bytes
 from domyn.agents.planner_strategy.context_management.compaction.config import CompactionConfig
 from domyn.agents.resources.source_entries import combine_sources, listed_sources
 from domyn.agents.skills.catalog import (
@@ -244,6 +245,11 @@ class _Draft:
     configuration_id: str = ""
     max_tokens: int = 0
     context_window: int | None = None
+    quant: str = ""
+    """Which file of Domyn Edge runs: the ``local`` provider only, with ``context_window``."""
+    local_custom: bool = False
+    """The recommended Domyn Edge setup was declined, or there is none: the quant and the
+    context are asked."""
     vision: bool = False
     """Whether the model took the image setup sent it (`_image_rejection`)."""
     decisions: DecisionsChoice | None = None
@@ -706,18 +712,6 @@ _DOMYN_UNAVAILABLE = (
 )
 
 
-def _local_unavailable() -> str | None:
-    """Why Domyn Edge cannot run on this machine at all, or ``None``: an Intel Mac, a
-    musl Linux. Whether it fits in the memory is asked later, by the step that follows."""
-    from domyn.agents.llm.engines.hardware import UnsupportedPlatformError, detect
-
-    try:
-        detect()
-    except UnsupportedPlatformError as exc:
-        return f"not available here: {exc}"
-    return None
-
-
 def _choose_provider(console: Console, theme: Theme, current: str) -> str:
     """Pick a provider, with arrow keys on a real terminal and numbers otherwise."""
     options = list(PROVIDER_HINTS)
@@ -726,8 +720,14 @@ def _choose_provider(console: Console, theme: Theme, current: str) -> str:
         # Found out here, not after the key was typed: without the SDK nothing of
         # this provider works, and the user has no way to know until it fails.
         disabled["domyn"] = _DOMYN_UNAVAILABLE
-    if (why_not := _local_unavailable()) is not None:
-        disabled[LOCAL_PROVIDER] = why_not
+    from domyn.agents.llm.engines.hardware import UnsupportedPlatformError, detect
+
+    try:
+        detect()
+    except UnsupportedPlatformError as exc:
+        # Domyn Edge cannot run on this machine at all (an Intel Mac, a musl Linux).
+        # What fits in the memory is suggested later, once it is chosen.
+        disabled[LOCAL_PROVIDER] = f"not available here: {exc}"
     chosen = _select(
         console,
         theme,
@@ -1910,7 +1910,11 @@ def _run_setup(
                         f"({'set' if resolve_api_key(d.provider) else 'missing'})",
                     ]
                     if d.provider.type != LOCAL_PROVIDER
-                    else ["runs on this machine (domyn engine)"]
+                    else [
+                        f"quant: {d.provider.quant}",
+                        f"context window: {(d.provider.context_window or 0) // 1024}k",
+                        "runs on this machine (domyn engine)",
+                    ]
                 ),
             ],
         )
@@ -2203,6 +2207,7 @@ def _run_setup(
             api_key_env=PROVIDER_HINTS.get(d.provider_type, {}).get("env", "LLM_API_KEY"),
             max_tokens=d.max_tokens,
             context_window=d.context_window,
+            quant=d.quant or None,
             # Not asked: a hand edit, kept across a change of model.
             send_reasoning=provider.send_reasoning,
         )
@@ -2267,32 +2272,14 @@ def _run_setup(
         # Domyn Edge does not read images, and nothing is running to ask yet.
         return bool(model) and kind != LOCAL_PROVIDER
 
-    def check_local(d: _Draft) -> None:
-        """Whether Domyn Edge fits this machine, from the operating system alone: nothing is
-        downloaded or started here, `domyn run` does that. When it does not, say why and
-        go back to the choice of provider."""
-        from domyn.agents.llm.engines import (
-            ENGINE_NAME,
-            LocalEngine,
-            LocalEngineError,
-            human,
-        )
+    def asks_local_custom(d: _Draft) -> bool:
+        return asks_local(d) and d.local_custom
 
-        try:
-            plan = LocalEngine().check_fits()
-        except LocalEngineError as exc:
-            console.print(
-                f"  {exc} Choose another model provider.",
-                style=theme.style("warning"),
-                highlight=False,
-                markup=False,
-            )
-            raise GoBack from exc
-        d.model_name = ENGINE_NAME
-        d.url = ""
-        d.context_window = None
+    def say_local_choice(plan: FitPlan) -> None:
+        from domyn.agents.llm.engines import human
+
         console.print(
-            f"  Domyn Edge will run on this machine ({plan.file.quant}, up to "
+            f"  Domyn Edge will run on this machine ({plan.file.quant}, "
             f"{plan.context // 1024}k context, about {human(plan.need_bytes)}). "
             "It is downloaded on the first `domyn run`, and stays running after it ends: "
             "`domyn engine stop` ends it.",
@@ -2300,6 +2287,132 @@ def _run_setup(
             highlight=False,
             markup=False,
         )
+
+    def propose_local(d: _Draft) -> None:
+        """The quant and context suggested for this machine's memory, from the operating
+        system alone: accepted, they are written; declined, or when there is none, the next
+        two steps ask. Nothing is downloaded or started here."""
+        from domyn.agents.llm.engines import ENGINE_NAME, LocalEngine, human
+
+        engine = LocalEngine()
+        recommended = engine.recommend()
+        d.model_name = ENGINE_NAME
+        d.url = ""
+        if recommended is None:
+            budget = engine.hardware().coarse_budget
+            if budget > 0:
+                console.print(
+                    "  None of the options is estimated to fit in the memory this machine has "
+                    f"for it (about {human(budget)}): choose a quant and a context window; "
+                    "it may run slowly or not start.",
+                    style=theme.style("warning"),
+                    highlight=False,
+                    markup=False,
+                )
+            d.local_custom = True  # The user will have to choose a custom quant and context window, there is no suggested setup
+            return
+        console.print(
+            f"  Recommended for this machine: {recommended.file.quant}, "
+            f"{recommended.context // 1024}k context, about {human(recommended.need_bytes)} "
+            f"of memory ({human(recommended.file.size)} download).",
+            style=theme.style("meta"),
+            highlight=False,
+            markup=False,
+        )
+        answer = _select(
+            console,
+            theme,
+            "Use the recommended setup?",
+            ["yes", "no"],
+            current="yes",
+            aliases={"y": "yes", "n": "no"},
+            max_tries=3,
+        )
+        if answer is None:
+            raise KeyboardInterrupt
+        d.local_custom = answer == "no"
+        if not d.local_custom:
+            d.quant = recommended.file.quant
+            d.context_window = recommended.context
+            say_local_choice(recommended)
+
+    def choose_local_quant(d: _Draft) -> None:
+        from domyn.agents.llm.engines import LocalEngine, human
+
+        engine = LocalEngine()
+        model = engine.model
+        descriptions = {
+            file.quant: (
+                f"{human(file.size)} download, about "
+                f"{human(need_bytes(model, file, model.min_context))} of memory at "
+                f"{model.min_context // 1024}k tokens to "
+                f"{human(need_bytes(model, file, model.max_context))} at "
+                f"{model.max_context // 1024}k"
+            )
+            for file in model.files
+        }
+        recommended = engine.recommend()
+        current = d.provider.quant or (recommended.file.quant if recommended else None)
+        chosen = _select(
+            console,
+            theme,
+            "Domyn Edge quant",
+            list(descriptions),
+            current=current,
+            descriptions=descriptions,
+        )
+        if chosen is None:
+            raise KeyboardInterrupt
+        d.quant = chosen
+
+    def ask_local_context(d: _Draft) -> None:
+        from domyn.agents.llm.engines import LocalEngine, LocalEngineError, human
+
+        engine = LocalEngine()
+        model = engine.model
+        if d.provider.context_window and d.provider.quant == d.quant:
+            prefill = d.provider.context_window
+        else:
+            # The largest context that fits with the quant just chosen.
+            recommended = engine.recommend(d.quant)
+            prefill = recommended.context if recommended else model.min_context
+        budget = max(engine.hardware().coarse_budget, 0)
+        while True:
+            raw = _ask(
+                console,
+                theme,
+                f"Context window (tokens, {model.min_context} to {model.max_context})",
+                str(prefill),
+            )
+            try:
+                plan = engine.plan(quant=d.quant, context=int(raw), budget=budget)
+            except ValueError:
+                console.print(
+                    f"  Not a number: {raw!r} — try again",
+                    style=theme.style("warning"),
+                    highlight=False,
+                )
+                continue
+            except LocalEngineError as exc:
+                console.print(
+                    f"  {exc} Try again.",
+                    style=theme.style("warning"),
+                    highlight=False,
+                    markup=False,
+                )
+                continue
+            break
+        d.context_window = plan.context
+        if budget > 0 and plan.need_bytes + headroom(budget) > budget:
+            console.print(
+                f"  {plan.file.quant} with {plan.context} tokens of context needs about "
+                f"{human(plan.need_bytes)} of memory, more than this machine has for it "
+                f"(about {human(budget)}): it may run slowly or not start.",
+                style=theme.style("warning"),
+                highlight=False,
+                markup=False,
+            )
+        say_local_choice(plan)
 
     model_steps = [
         _Step("keep model", keep_model, lambda d: ask_keep_model),
@@ -2313,7 +2426,9 @@ def _run_setup(
         _Step("space id", ask_space_id, asks_domyn),
         _Step("configuration id", ask_configuration_id, asks_domyn),
         _Step("api key", lambda d: _ensure_api_key(console, theme, endpoint_key(d)), asks_key),
-        _Step("local model", check_local, asks_local),
+        _Step("local model", propose_local, asks_local),
+        _Step("local quant", choose_local_quant, asks_local_custom),
+        _Step("local context", ask_local_context, asks_local_custom),
         _Step("model", choose_model, asks_key),
         _Step("max tokens", ask_max_tokens, asks_model),
         _Step("context window", ask_context_window, asks_context_window),

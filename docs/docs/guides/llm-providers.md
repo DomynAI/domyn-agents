@@ -16,7 +16,7 @@ An LLM provider connects an agent to a model. Every `Agent` has one (`llm_provid
 | `openai` | `OpenAIProvider` | OpenAI Responses API | `https://api.openai.com/v1/responses` | `OPENAI_API_KEY` |
 | `anthropic` | `AnthropicProvider` | Anthropic Messages API | `https://api.anthropic.com/v1/messages` | `ANTHROPIC_API_KEY` |
 | `vllm` | `VLLMProvider` | OpenAI Chat Completions, as served by vLLM | none, `url` is required | none |
-| `local` | `LocalProvider` | Domyn Edge on this machine: a llama.cpp server `domyn run` finds or starts, behind the vLLM wire format. See [Run Domyn Edge on this machine](../cli/local-model.md) | none, set when the session starts | none |
+| `local` | `LocalProvider` | Domyn Edge on this machine: a llama.cpp server `domyn run` finds or starts, behind the vLLM wire format, with the `quant` and `context_window` the configuration names (both required). See [Run Domyn Edge on this machine](../cli/local-model.md) | none, set when the session starts | none |
 | `cerebras` | `CerebrasProvider` | Cerebras Chat Completions | `https://api.cerebras.ai/v1/chat/completions` | `CEREBRAS_API_KEY` |
 | `open_router` | `OpenRouterProvider` | OpenRouter Chat Completions | `https://openrouter.ai/api/v1/chat/completions` | `OPENROUTER_API_KEY` |
 | `custom` | `CustomLLMProvider` | Any OpenAI-compatible Chat Completions endpoint | none, `url` is required | none |

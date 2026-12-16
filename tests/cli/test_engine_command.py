@@ -14,6 +14,7 @@ from domyn.agents.llm.engines import (
     Download,
     DownloadNotAllowedError,
     EngineStatus,
+    LocalEngine,
     RunningServer,
 )
 from domyn.agents.llm.engines import server as srv
@@ -37,6 +38,8 @@ class FakeEngine:
     running: bool = False
     pending_items: ClassVar[list[Download]] = []
     fail: Exception | None = None
+    too_small: bool = False
+    warn: str = ""
 
     def __init__(self) -> None:
         self.model = load_model()
@@ -51,15 +54,30 @@ class FakeEngine:
     def current(self) -> srv.ServerState | None:
         return STATE if type(self).running else None
 
-    def pending(self) -> list[Download]:
+    def pending(self, quant: str) -> list[Download]:
         return type(self).pending_items
+
+    def check_fits(self, quant: str | None = None) -> Any:
+        if type(self).too_small:
+            raise DoesNotFitError("Domyn Edge needs about 8.0 GiB of memory")
+        return self.plan(quant or "q8_0", 131072)
+
+    def plan(self, quant: str, context: int) -> Any:
+        return LocalEngine(model=self.model).plan(quant, context)
 
     def install(self, **kwargs: Any) -> Any:
         self._record("install", quant=kwargs.get("quant"))
         return self.model.files[0]
 
     def ensure_running(self, **kwargs: Any) -> RunningServer:
-        self._record("start", allow=kwargs["allow_download"], quant=kwargs.get("quant"))
+        self._record(
+            "start",
+            allow=kwargs["allow_download"],
+            quant=kwargs["quant"],
+            context=kwargs["context"],
+        )
+        if kwargs["on_warning"] and type(self).warn:
+            kwargs["on_warning"](type(self).warn)
         return RunningServer(
             url="u", port=19003, alias="domyn-edge", context=262144, quant="q8_0",
             started_here=not type(self).running, pid=42,
@@ -92,6 +110,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> type[FakeEngine]:
     FakeEngine.running = False
     FakeEngine.pending_items = []
     FakeEngine.fail = None
+    FakeEngine.too_small = False
+    FakeEngine.warn = ""
     monkeypatch.setattr(engine_command, "LocalEngine", FakeEngine)
     monkeypatch.setattr(ui, "LocalEngine", FakeEngine, raising=False)
     monkeypatch.setattr(engine_command, "interactive_terminal", lambda: False)
@@ -107,7 +127,7 @@ class TestInstall:
         result = runner.invoke(engine_app, ["install"])
 
         assert result.exit_code == 0
-        assert fake.calls == [("install", {"quant": None})]
+        assert fake.calls == [("install", {"quant": "q8_0"})]  # the recommendation
         assert f"Domyn Edge (q8_0) is installed in {FAKE_HOME / 'models'}" in _out(result)
 
     def test_a_quant_can_be_named(self, fake: type[FakeEngine]) -> None:
@@ -115,11 +135,12 @@ class TestInstall:
         assert fake.calls == [("install", {"quant": "bf16"})]
 
     def test_a_machine_too_small_exits_one_with_the_reason(self, fake: type[FakeEngine]) -> None:
-        fake.fail = DoesNotFitError("Domyn Edge needs about 8.0 GiB of memory")
+        fake.too_small = True
 
         result = runner.invoke(engine_app, ["install"])
 
         assert result.exit_code == 1 and "needs about 8.0 GiB" in result.output
+        assert fake.calls == []
 
 
 class TestStart:
@@ -127,8 +148,37 @@ class TestStart:
         result = runner.invoke(engine_app, ["start", "--allow-local-download"])
 
         assert result.exit_code == 0
-        assert fake.calls == [("start", {"allow": True, "quant": None})]
+        # Neither given: the recommendation for this machine.
+        assert fake.calls == [("start", {"allow": True, "quant": "q8_0", "context": 131072})]
         assert "started on port 19003 (q8_0, 256k context)" in _out(result)
+
+    def test_the_quant_and_the_context_can_be_named(self, fake: type[FakeEngine]) -> None:
+        runner.invoke(engine_app, ["start", "--quant", "bf16", "--context", "32768"])
+        assert fake.calls[0][1] | {"allow": None} == {
+            "allow": None,
+            "quant": "bf16",
+            "context": 32768,
+        }
+
+    def test_a_machine_too_small_says_how_to_run_one_anyway(self, fake: type[FakeEngine]) -> None:
+        fake.too_small = True
+
+        result = runner.invoke(engine_app, ["start"])
+
+        assert result.exit_code == 1 and fake.calls == []
+        assert "needs about 8.0 GiB" in _out(result)
+        assert "Pass --quant and --context to run one anyway" in _out(result)
+
+    def test_both_given_need_no_recommendation(self, fake: type[FakeEngine]) -> None:
+        fake.too_small = True
+
+        result = runner.invoke(engine_app, ["start", "--quant", "q8_0", "--context", "16384"])
+
+        assert result.exit_code == 0 and fake.calls[0][1]["context"] == 16384
+
+    def test_what_the_engine_warns_about_is_said(self, fake: type[FakeEngine]) -> None:
+        fake.warn = "Domyn Edge is already running with 256k context"
+        assert fake.warn in _out(runner.invoke(engine_app, ["start"]))
 
     def test_a_running_server_is_said_to_be_found(self, fake: type[FakeEngine]) -> None:
         fake.running = True
