@@ -130,12 +130,12 @@ class TestPreparing:
         monkeypatch.setattr(ui, "interactive_terminal", lambda: False)
         console, _ = _console()
 
+        monkeypatch.setattr(ui, "LocalEngine", lambda: _Engine())
         servers = await prepare_local_providers(
             _local_agent(),
             console,
             THEME,
             LocalEnginePolicy(allow_download=True),
-            engine=_Engine(),  # type: ignore[arg-type]
         )
 
         assert [s.port for s in servers] == [19003]
@@ -148,12 +148,12 @@ class TestPreparing:
         monkeypatch.setattr(ui, "interactive_terminal", lambda: False)
         console, _ = _console()
 
+        monkeypatch.setattr(ui, "LocalEngine", lambda: _Engine(PENDING))
         await prepare_local_providers(
             _local_agent(),
             console,
             THEME,
             LocalEnginePolicy(),
-            engine=_Engine(PENDING),  # type: ignore[arg-type]
         )
 
         assert prepare_calls[0]["allow_download"] is False
@@ -177,12 +177,12 @@ class TestPreparing:
         monkeypatch.setattr("domyn.agents.interfaces.cli.prompt.read_line", read_line)
         console, shown = _console()
 
+        monkeypatch.setattr(ui, "LocalEngine", lambda: _Engine(PENDING))
         await prepare_local_providers(
             _local_agent(),
             console,
             THEME,
             LocalEnginePolicy(),
-            engine=_Engine(PENDING),  # type: ignore[arg-type]
         )
 
         assert len(asked) == 1 and "Download now? [Y/n]" in asked[0]
@@ -199,13 +199,13 @@ class TestPreparing:
         monkeypatch.setattr("domyn.agents.interfaces.cli.prompt.read_line", lambda *a, **k: answer)
         console, _ = _console()
 
+        monkeypatch.setattr(ui, "LocalEngine", lambda: _Engine(PENDING))
         with pytest.raises(DownloadNotAllowedError, match="domyn setup"):
             await prepare_local_providers(
                 _local_agent(),
                 console,
                 THEME,
                 LocalEnginePolicy(),
-                engine=_Engine(PENDING),  # type: ignore[arg-type]
             )
 
         assert prepare_calls == []
@@ -222,12 +222,12 @@ class TestPreparing:
         monkeypatch.setattr("domyn.agents.interfaces.cli.prompt.read_line", never)
         console, _ = _console()
 
+        monkeypatch.setattr(ui, "LocalEngine", lambda: _Engine([]))
         await prepare_local_providers(
             _local_agent(),
             console,
             THEME,
             LocalEnginePolicy(),
-            engine=_Engine([]),  # type: ignore[arg-type]
         )
 
         assert len(prepare_calls) == 1
@@ -255,7 +255,8 @@ class TestPreparing:
         engine = _Engine([*PENDING, Download("Domyn Edge (bf16)", 7_865_361_408)])
         console, shown = _console()
 
-        await prepare_local_providers(root, console, THEME, LocalEnginePolicy(), engine=engine)  # type: ignore[arg-type]
+        monkeypatch.setattr(ui, "LocalEngine", lambda: engine)
+        await prepare_local_providers(root, console, THEME, LocalEnginePolicy())
 
         assert engine.asked_for == ["q8_0", "bf16"]
         assert len(asked) == 1  # once, the engine named once
@@ -280,12 +281,12 @@ class TestPreparing:
             console, "print", lambda *text, style=None, **_: printed.append((*text, style))
         )
 
+        monkeypatch.setattr(ui, "LocalEngine", lambda: _Engine())
         await prepare_local_providers(
             _local_agent(),
             console,
             THEME,
             LocalEnginePolicy(),
-            engine=_Engine(),  # type: ignore[arg-type]
         )
 
         warning = ("  Domyn Edge is already running with 256k context", THEME.style("warning"))
@@ -293,7 +294,9 @@ class TestPreparing:
 
 
 class TestTheLastLine:
-    def test_a_server_left_running_says_where_and_how_to_stop_it(self) -> None:
+    def test_a_server_left_running_says_where_and_how_to_stop_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         console, shown = _console()
         engine = _Engine()
         engine.state = srv.ServerState(
@@ -301,7 +304,8 @@ class TestTheLastLine:
             kv_type="q8_0", variant="metal", model_path="/m", idle_seconds=900, started_at=0.0,
         )  # fmt: skip
 
-        stopped_or_hint(console, THEME, [_server()], LocalEnginePolicy(), engine=engine)  # type: ignore[arg-type]
+        monkeypatch.setattr(ui, "LocalEngine", lambda: engine)
+        stopped_or_hint(console, THEME, [_server()], LocalEnginePolicy())
 
         text = " ".join(shown.getvalue().split())
         assert "still running on port 19003" in text
@@ -312,37 +316,41 @@ class TestTheLastLine:
     def test_a_hint_without_a_record_still_says_how_to_stop(self) -> None:
         assert "domyn engine stop" in running_hint(_Engine())  # type: ignore[arg-type]
 
-    def test_the_stop_flag_stops_a_server_this_session_started(self) -> None:
+    def test_the_stop_flag_stops_a_server_this_session_started(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         console, shown = _console()
         engine = _Engine()
+        monkeypatch.setattr(ui, "LocalEngine", lambda: engine)
 
         stopped_or_hint(
-            console, THEME, [_server(started_here=True)], LocalEnginePolicy(stop_on_exit=True),
-            engine=engine,  # type: ignore[arg-type]
-        )  # fmt: skip
+            console, THEME, [_server(started_here=True)], LocalEnginePolicy(stop_on_exit=True)
+        )
 
         assert engine.stops == 1
         assert "Domyn Edge stopped." in shown.getvalue()
 
-    def test_the_stop_flag_leaves_a_server_it_did_not_start_alone(self) -> None:
+    def test_the_stop_flag_leaves_a_server_it_did_not_start_alone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         console, shown = _console()
         engine = _Engine()
+        monkeypatch.setattr(ui, "LocalEngine", lambda: engine)
 
         stopped_or_hint(
-            console, THEME, [_server(started_here=False)], LocalEnginePolicy(stop_on_exit=True),
-            engine=engine,  # type: ignore[arg-type]
-        )  # fmt: skip
+            console, THEME, [_server(started_here=False)], LocalEnginePolicy(stop_on_exit=True)
+        )
 
         assert engine.stops == 0
         assert "already running, so it was left running" in " ".join(shown.getvalue().split())
 
-    def test_a_server_that_was_gone_by_then_is_said_so(self) -> None:
+    def test_a_server_that_was_gone_by_then_is_said_so(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         console, shown = _console()
+        monkeypatch.setattr(ui, "LocalEngine", lambda: _Engine(stopped=False))
 
-        stopped_or_hint(
-            console, THEME, [_server()], LocalEnginePolicy(stop_on_exit=True),
-            engine=_Engine(stopped=False),  # type: ignore[arg-type]
-        )  # fmt: skip
+        stopped_or_hint(console, THEME, [_server()], LocalEnginePolicy(stop_on_exit=True))
 
         assert "no longer running" in shown.getvalue()
 

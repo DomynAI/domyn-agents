@@ -104,39 +104,18 @@ class _Downloads:
         self._progress.update(task, completed=done, total=total)
 
 
-def _describe(pending: list[Download]) -> str:
-    return " and ".join(f"{item.what} ({human(item.size)})" for item in pending)
-
-
-def _ask_to_download(console: Console, theme: Theme, pending: list[Download]) -> bool:
-    """One yes/no question, asked in the line editor every question of the CLI uses."""
-    from domyn.agents.interfaces.cli.prompt import read_line
-
-    console.print(
-        f"  Domyn Edge runs on this machine and needs to download {_describe(pending)}. "
-        "This happens once.",
-        style=theme.style("meta"),
-        highlight=False,
-        markup=False,
-    )
-    answer = read_line(console, "  Download now? [Y/n]: ").strip().lower()
-    return answer in ("", "y", "yes")
-
-
 async def prepare_local_providers(
     agent: Any,
     console: Console,
     theme: Theme,
     policy: LocalEnginePolicy,
-    *,
-    engine: LocalEngine | None = None,
 ) -> list[RunningServer]:
     """Prepare every local provider of ``agent``: find or start the server, download
     first when allowed. Raises ``LocalEngineError`` with what the person should do."""
     providers = local_providers(agent)
     if not providers:
         return []
-    engine = engine or LocalEngine()
+    engine = LocalEngine()
     allow = policy.allow_download
     if not allow and interactive_terminal():
         pending: list[Download] = []
@@ -145,7 +124,19 @@ async def prepare_local_providers(
                 if item not in pending:
                     pending.append(item)
         if pending:
-            if not _ask_to_download(console, theme, pending):
+            # One yes/no question, in the line editor every question of the CLI uses.
+            from domyn.agents.interfaces.cli.prompt import read_line
+
+            described = " and ".join(f"{item.what} ({human(item.size)})" for item in pending)
+            console.print(
+                f"  Domyn Edge runs on this machine and needs to download {described}. "
+                "This happens once.",
+                style=theme.style("meta"),
+                highlight=False,
+                markup=False,
+            )
+            answer = read_line(console, "  Download now? [Y/n]: ").strip().lower()
+            if answer not in ("", "y", "yes"):
                 raise DownloadNotAllowedError(
                     "Domyn Edge was not downloaded. Run `domyn setup` to choose another "
                     "model provider."
@@ -187,13 +178,11 @@ def stopped_or_hint(
     theme: Theme,
     servers: list[RunningServer],
     policy: LocalEnginePolicy,
-    *,
-    engine: LocalEngine | None = None,
 ) -> None:
     """The last line about the local server: stopped, left alone, or still running."""
     if not servers:
         return
-    engine = engine or LocalEngine()
+    engine = LocalEngine()
     style = theme.style("meta")
     if policy.stop_on_exit:
         if any(server.started_here for server in servers):
