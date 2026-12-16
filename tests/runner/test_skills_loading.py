@@ -679,10 +679,6 @@ class TestWhichTaskEachHalfSees:
 
         sub.planner = MagicMock()
         sub.planner.execute = sub_planner
-        # The runner reads planner.context_manager.prompting.stop_action.name when
-        # it converts a sub-agent's RESPONSE into an AGENT_END; a bare mock hands
-        # it a MagicMock where a str is required.
-        sub.planner.context_manager = None
 
         await _run(runner, main, _user_input("what is your refund policy?"), "skills_task_split")
 

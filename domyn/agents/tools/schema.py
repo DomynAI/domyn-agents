@@ -6,7 +6,8 @@ into a schema, :func:`python_type_str_to_python_type` into a Python type, and
 
 An MCP tool arrives with a JSON Schema instead. :func:`inline_schema_refs` replaces each
 local ``$ref`` with its definition once, when the tool is loaded: on vLLM the schema reaches
-the model as text, where ``#/$defs/...`` resolves to nothing. :func:`as_tool_parameters` then adapts a copy to what the hosted providers accept.
+the model as text, where ``#/$defs/...`` resolves to nothing. :func:`as_tool_parameters`
+then adapts a copy to what the hosted providers accept.
 """
 
 import re

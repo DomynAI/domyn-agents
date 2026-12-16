@@ -5277,8 +5277,9 @@ class Runner:
         ``ToolUsePlannerStrategy`` and ``ToolUseWithThoughtPlannerStrategy`` both
         ``return`` immediately after yielding it, so ``asend()`` raises
         ``StopAsyncIteration`` and the turn ends anyway. Calling ``execute()`` again
-        works for any planner, and it costs nothing: the planner rebuilds its messages from ``context``,
-        which is why appending to a history is all it takes to be read.
+        works for any planner, and it costs nothing: the planner rebuilds its
+        messages from ``context``, which is why appending to a history is all it
+        takes to be read.
         """
         return state.current_agent.execute(
             context, **self._execute_kwargs(state, state.current_agent)
