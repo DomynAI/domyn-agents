@@ -10,6 +10,7 @@ import asyncio
 import threading
 import time
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -157,7 +158,7 @@ class TestTheBaseClassDefault:
         """
 
         class OldStyleSource(SkillSource):
-            type: str = "old_style"
+            type: ClassVar[str] = "old_style"
 
             async def index(self, query: SkillQuery) -> SkillIndex:
                 return SkillIndex()

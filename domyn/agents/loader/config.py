@@ -1297,7 +1297,7 @@ def _bind_resource_source(
         raise ResourceError(
             f"Agent {agent_config.get('name')!r}: invalid {key} source: {exc}"
         ) from exc
-    tag = source_class.model_fields["type"].default
+    tag = source_class.type
     if isinstance(source, dict) and source.get("type") == tag:
         if not source.get("resource"):
             raise ResourceError(

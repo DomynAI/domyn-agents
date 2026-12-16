@@ -10,7 +10,7 @@ declares no skills is called.
 """
 
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
 import pytest
@@ -50,7 +50,7 @@ USER = "test_user"
 class CountingSource(SkillSource):
     """Counts loads. One per turn is the contract; more is the regression."""
 
-    type: str = "counting_load"
+    type: ClassVar[str] = "counting_load"
     calls: int = 0
     seen_tasks: list[str | None] = Field(default_factory=list)
 
@@ -72,7 +72,7 @@ class CountingSource(SkillSource):
 class DeadSource(SkillSource):
     """A source that is down, and counts how often it is asked."""
 
-    type: str = "dead_load"
+    type: ClassVar[str] = "dead_load"
     calls: int = 0
 
     async def load(self, query: SkillQuery) -> LoadedSkills:
@@ -95,7 +95,7 @@ class UnavailableRequiredSource(SkillSource):
     have declared it — that is ``DeadSource``, and it must still degrade.
     """
 
-    type: str = "unavailable_required_load"
+    type: ClassVar[str] = "unavailable_required_load"
     enforcement: str = "required"
 
     async def load(self, query: SkillQuery) -> LoadedSkills:
@@ -123,7 +123,7 @@ class UnavailableRequiredSource(SkillSource):
 class InlineFetchSource(SkillSource):
     """Index-only up front, like any source whose bodies cost a round trip."""
 
-    type: str = "inline_fetch_load"
+    type: ClassVar[str] = "inline_fetch_load"
     fetches: int = 0
 
     async def load(self, query: SkillQuery) -> LoadedSkills:
@@ -635,7 +635,7 @@ class TestWhichTaskEachHalfSees:
         selector_tasks: list[str | None] = []
 
         class RecordingSelector(SkillSelector):
-            type: str = "recording_task"
+            type: ClassVar[str] = "recording_task"
 
             async def select(self, index: SkillIndex, query: SkillQuery) -> Selection:
                 selector_tasks.append(query.task)

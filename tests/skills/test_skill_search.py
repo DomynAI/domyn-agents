@@ -8,7 +8,7 @@ ends in a word search, never in a broken turn.
 
 import asyncio
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from pydantic import PrivateAttr
@@ -322,7 +322,7 @@ class TestASourceMaySearchItself:
     @pytest.mark.asyncio
     async def test_its_answer_is_used(self) -> None:
         class SearchingSource(SkillSource):
-            type: str = "searching"
+            type: ClassVar[str] = "searching"
 
             async def index(self, query: SkillQuery) -> SkillIndex:
                 return SkillIndex(skills=[])

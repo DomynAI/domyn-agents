@@ -2157,7 +2157,7 @@ def _skills_summary(skills: Any, *, absent: str) -> str:
     source_type = str(source["type"])
     if source_type == "resource":
         return f"resource: {', '.join(source_resource_ids(source)) or '(none)'}"
-    if source_type != LocalDirSkillSource.model_fields["type"].default:
+    if source_type != LocalDirSkillSource.type:
         return source_type
     paths = ", ".join(str(p) for p in source.get("paths") or [])
     return f"{source_type}: {paths}" if paths else f"{source_type} (no paths)"
@@ -2868,10 +2868,7 @@ def takes_extra_skills(raw: dict[str, Any]) -> bool:
     if not isinstance(skills, dict):
         return True
     source = skills.get("source")
-    return (
-        isinstance(source, dict)
-        and source.get("type") == LocalDirSkillSource.model_fields["type"].default
-    )
+    return isinstance(source, dict) and source.get("type") == LocalDirSkillSource.type
 
 
 LOCAL_SKILLS_DIRS: tuple[Path, ...] = (Path(".domyn/skills"), Path(".agents/skills"))

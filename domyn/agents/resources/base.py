@@ -29,14 +29,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    SerializerFunctionWrapHandler,
-    model_serializer,
-    model_validator,
-)
+from pydantic import ConfigDict, Field
+
+from domyn.agents.core.tagged import TaggedModel
 
 
 class ResourceError(ValueError):
@@ -103,7 +98,7 @@ def relative_path(path: str) -> str:
     return "" if normalized == "." else normalized
 
 
-class Resource(BaseModel, ABC):
+class Resource(TaggedModel, ABC):
     """Base class of every resource type."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
@@ -117,9 +112,6 @@ class Resource(BaseModel, ABC):
             "renaming an agent must not move its files."
         ),
     )
-    type: ClassVar[str]
-    """The tag a configuration names the type by. A property of the class, not of
-    the instance: each type sets it, and the class registers under it."""
     read_only: bool = False
     """Enforced by the resource, not by the bundles bound to it: its file-store view
     refuses to write, and its mount view says so (``MountSpec.read_only``) to
@@ -129,32 +121,6 @@ class Resource(BaseModel, ABC):
     mountable: ClassVar[bool] = False
     """Whether :meth:`materialize` gives a local directory. Read at load time, where
     an execution bundle bound to a resource without one is refused."""
-
-    def __init_subclass__(cls, **kwargs: Any) -> None:
-        super().__init_subclass__(**kwargs)
-        # The class's own tag only: a subclass that sets none must not register
-        # again under its parent's and replace it.
-        tag = cls.__dict__.get("type")
-        if isinstance(tag, str) and tag:
-            Resource._registry[tag] = cls
-
-    @model_validator(mode="before")
-    @classmethod
-    def _take_type(cls, data: Any) -> Any:
-        """A configuration's mapping names its type; the class already is one. The
-        key is taken out, so ``extra="forbid"`` still refuses every other key the
-        type does not have, and one naming another type is refused."""
-        if not isinstance(data, dict) or "type" not in data:
-            return data
-        given, own = data["type"], getattr(cls, "type", None)
-        if given != own:
-            raise ValueError(f"type {given!r} is not {cls.__name__}'s ({own!r})")
-        return {key: value for key, value in data.items() if key != "type"}
-
-    @model_serializer(mode="wrap")
-    def _with_type(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """Dumped with its ``type``, so what ``model_dump`` writes loads back."""
-        return {"id": self.id, "type": self.type, **handler(self)}
 
     # -- load time ---------------------------------------------------------
 

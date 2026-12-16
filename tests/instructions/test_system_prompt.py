@@ -7,7 +7,7 @@ the planner as ``instruction=``; both prompt builders render it in place of
 
 # No `from __future__ import annotations`: builds real agents.
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
 import pytest
@@ -140,7 +140,7 @@ class TestTheAgentHandsItToThePlanner:
     @pytest.mark.asyncio
     async def test_a_failing_source_degrades_to_none(self) -> None:
         class Broken(InMemoryInstructionsSource):
-            type: str = "broken_for_test"
+            type: ClassVar[str] = "broken_for_test"
 
             async def load(self) -> AgentInstructions:
                 raise OSError("down")

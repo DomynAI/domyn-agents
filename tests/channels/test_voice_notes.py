@@ -7,7 +7,7 @@ longer has (`uri`, renamed `file_id`) and so never reached the agent at all.
 import asyncio
 import logging
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import patch
 
 import httpx
@@ -24,7 +24,7 @@ AUDIO_URL = "https://files.test/voice/file_7.oga"
 
 
 class FakeTranscriber(Transcriber):
-    type: str = "fake-voice-test"
+    type: ClassVar[str] = "fake-voice-test"
     text: str = "Domani alle dieci."
     fail: bool = False
     calls: list[tuple[bytes, str | None]] = Field(default_factory=list)

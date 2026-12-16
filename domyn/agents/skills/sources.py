@@ -34,6 +34,7 @@ from pydantic import (
     model_validator,
 )
 
+from domyn.agents.core.tagged import TaggedModel
 from domyn.agents.logger import get_logger
 from domyn.agents.resources.base import Resource, ResourceError, relative_path
 from domyn.agents.skills.external_files import resolve_external_files
@@ -59,7 +60,7 @@ class SkillNotFoundError(LookupError):
     """A skill was requested that the source cannot provide."""
 
 
-class SkillSource(BaseModel, ABC):
+class SkillSource(TaggedModel, ABC):
     """Base class for skill sources.
 
     Subclasses self-register by their ``type`` tag, matching the pattern already
@@ -70,19 +71,6 @@ class SkillSource(BaseModel, ABC):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     _registry: ClassVar[dict[str, type[SkillSource]]] = {}
-
-    type: str
-
-    @classmethod
-    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
-        # Pydantic calls this *after* the model is built, so `model_fields` is
-        # populated. Reading the default there works regardless of whether the
-        # annotation is a plain str, a Literal, or a string (PEP 563).
-        super().__pydantic_init_subclass__(**kwargs)
-        field = cls.model_fields.get("type")
-        tag = getattr(field, "default", None)
-        if isinstance(tag, str) and tag:
-            SkillSource._registry[tag] = cls
 
     @abstractmethod
     async def index(self, query: SkillQuery) -> SkillIndex:
@@ -176,8 +164,8 @@ class InMemorySkillSource(SkillSource):
     filesystem, no server and no configuration file.
     """
 
-    type: str = "memory"
-    skills: dict[str, str] = {}
+    type: ClassVar[str] = "memory"
+    skills: dict[str, str] = Field(default_factory=dict)
 
     async def load(self, query: SkillQuery) -> LoadedSkills:
         descriptors: list[SkillDescriptor] = []
@@ -214,8 +202,8 @@ class LocalDirSkillSource(SkillSource):
     than by a separate rule.
     """
 
-    type: str = "local_dir"
-    paths: list[Path] = []
+    type: ClassVar[str] = "local_dir"
+    paths: list[Path] = Field(default_factory=list)
 
     async def load(self, query: SkillQuery) -> LoadedSkills:
         """One pass over every configured directory: descriptors and bodies.
@@ -398,7 +386,7 @@ class ResourceSkillSource(SkillSource):
     ``.md`` directly under ``path`` is one, any other folder a group.
     """
 
-    type: str = "resource"
+    type: ClassVar[str] = "resource"
     resource: list[ResourceRef] = Field(
         description="Resource ids, or {id, path} entries, in order (earlier wins)"
     )

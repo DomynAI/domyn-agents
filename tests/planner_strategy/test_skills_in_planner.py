@@ -11,6 +11,7 @@ Both tool-use planners are parametrized. They run one loop now, but
 for long, and a change applied to one and not the other shipped as a bug.
 """
 
+from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -44,7 +45,7 @@ PAYLOAD = (
 class TripwireSource(SkillSource):
     """Records any access. The planner must make none of its own."""
 
-    type: str = "tripwire"
+    type: ClassVar[str] = "tripwire"
     calls: int = 0
 
     async def index(self, query: SkillQuery) -> SkillIndex:
