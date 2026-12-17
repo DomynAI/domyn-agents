@@ -10,7 +10,7 @@ What it keeps, all under the machine's ``~/.domyn`` and never a project's folder
 
 * ``engines/llama.cpp/<build>-<variant>/`` the llama.cpp build it downloaded;
 * ``engines/domyn-edge.json`` and ``.log`` the running server, and what it wrote;
-* ``models/`` the GGUF files, one per quant.
+* ``models/`` the GGUF files, one per quant, each with a ``.sha256`` marker beside it.
 
 What to run is the caller's: a quant and a context, which ``domyn setup`` chose and the
 configuration names, so a configuration runs the same on every machine. Nothing here
@@ -199,9 +199,21 @@ class LocalEngine:
     def model_path(self, file: ModelFile) -> Path:
         return self.model_dir(file) / file.name
 
-    def _model_present(self, file: ModelFile) -> bool:
+    def model_marker(self, file: ModelFile) -> Path:
+        """Beside the model, the sha256 it was found to have: written once the file is known
+        to be the one ``model.json`` pins, so a start never hashes gigabytes again."""
         path = self.model_path(file)
-        return path.is_file() and path.stat().st_size == file.size
+        return path.with_name(path.name + ".sha256")
+
+    def _model_present(self, file: ModelFile) -> bool:
+        """Whether the file ``model.json`` pins is on disk: the right size, and the checksum
+        its marker records. A marker with another checksum, or none, is not the file this
+        release pins (a new revision may keep the size), so it is downloaded again."""
+        path = self.model_path(file)
+        if not path.is_file() or path.stat().st_size != file.size:
+            return False
+        marker = self.model_marker(file)
+        return marker.is_file() and marker.read_text(encoding="utf-8").strip() == file.sha256
 
     def installed_engine(self) -> Path | None:
         """The ``llama-server`` to use, or ``None`` when one has to be installed.
@@ -495,6 +507,8 @@ class LocalEngine:
             )
         except TransferError as exc:
             raise LocalEngineError(str(exc)) from exc
+        # download() checked the checksum: the marker says so to every later start.
+        self.model_marker(file).write_text(file.sha256, encoding="utf-8")
         return path
 
     def command(

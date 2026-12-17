@@ -69,6 +69,7 @@ def engine(tmp_path: Path) -> LocalEngine:
     model = built.model_path(built.model.files[0])
     model.parent.mkdir(parents=True)
     model.write_bytes(MODEL_BYTES)
+    built.model_marker(built.model.files[0]).write_text(built.model.files[0].sha256)
     return built
 
 
@@ -462,6 +463,74 @@ class TestDownloads:
         assert bare.installed_engine() is not None
         assert bare.current() is None
         assert not (bare.engines_dir / "downloads" / bare._asset().name).exists()
+        assert bare.model_marker(file).read_text() == file.sha256
+
+
+class TestTheModelIsKnownByItsChecksum:
+    """The size says nothing of a new revision that keeps it: the checksum does, recorded
+    in a marker beside the file once a download has checked it, so a start hashes nothing."""
+
+    NEW_BYTES = b"GGUF"
+    """Another model of the same size: what a new revision of the same quant may be."""
+
+    def _new_revision(self, engine: LocalEngine) -> ModelFile:
+        """``model.json`` of a later release: the same file name and size, another sha256."""
+        old = engine.model.files[0]
+        new = dataclasses.replace(old, sha256=hashlib.sha256(self.NEW_BYTES).hexdigest())
+        engine.model = dataclasses.replace(engine.model, files=(new, *engine.model.files[1:]))
+        return new
+
+    def test_a_marker_with_the_pinned_checksum_is_the_model(self, engine: LocalEngine) -> None:
+        assert engine._model_present(engine.model.files[0])
+
+    def test_a_model_without_a_marker_is_downloaded_again(self, engine: LocalEngine) -> None:
+        engine.model_marker(engine.model.files[0]).unlink()
+
+        assert not engine._model_present(engine.model.files[0])
+        assert [item.what for item in engine.pending("q8_0")] == ["Domyn Edge (q8_0)"]
+        with pytest.raises(DownloadNotAllowedError):
+            engine.ensure_running(**RUN)
+
+    def test_a_new_revision_of_the_same_size_is_downloaded_once_allowed(
+        self, engine: LocalEngine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        new = self._new_revision(engine)
+
+        assert not engine._model_present(new)
+        assert [item.what for item in engine.pending("q8_0")] == ["Domyn Edge (q8_0)"]
+        with pytest.raises(DownloadNotAllowedError):
+            engine.ensure_running(**RUN)
+
+        downloaded: list[Path] = []
+
+        def fake_download(url: str, destination: Path, **_: object) -> Path:
+            downloaded.append(destination)
+            destination.write_bytes(self.NEW_BYTES)
+            return destination
+
+        monkeypatch.setattr(le, "download", fake_download)
+        engine.ensure_running(**RUN, allow_download=True)
+
+        assert downloaded == [engine.model_path(new)]
+        assert engine.model_marker(new).read_text() == new.sha256
+
+    @pytest.mark.parametrize("marker", ["0" * 64, None], ids=["stale", "missing"])
+    def test_a_right_file_without_its_marker_is_marked_again_without_fetching(
+        self, engine: LocalEngine, marker: str | None
+    ) -> None:
+        """The process died between the download and the marker, or the model came from a
+        version without markers: the real ``download()`` finds the file already right and
+        returns without asking the network."""
+        file = engine.model.files[0]
+        if marker is None:
+            engine.model_marker(file).unlink()
+        else:
+            engine.model_marker(file).write_text(marker)
+
+        engine.ensure_running(**RUN, allow_download=True)
+
+        assert engine.model_path(file).read_bytes() == MODEL_BYTES
+        assert engine.model_marker(file).read_text() == file.sha256
 
 
 class TestADownloadedBinaryThatCannotRun:

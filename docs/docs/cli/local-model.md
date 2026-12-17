@@ -47,7 +47,7 @@ Both keys are required, and a value the model does not have is refused when the 
 
 1. finds llama.cpp, or downloads the build domyn pins, checking its checksum;
 2. compares the estimate with the memory llama.cpp reports, and warns when it may not fit: it starts anyway, since only the server can tell;
-3. downloads the model (3.9 GiB for `q8_0`), checking its checksum, and resumes if the download was cut;
+3. downloads the model (3.9 GiB for `q8_0`), checking its checksum, and resumes if the download was cut. A model already downloaded is used as it is; it is downloaded again when a domyn update pins another file, or when domyn has no record of the checksum it checked (a model downloaded by an earlier version). In that last case a file that is already right is checked and kept, not fetched again;
 4. starts the server with exactly that context (the cache is stored in a smaller form, `q8_0`) and waits until it answers.
 
 If the server does not start, the error says why, with the end of its log, and suggests `domyn setup` to choose a smaller quant or context window.
