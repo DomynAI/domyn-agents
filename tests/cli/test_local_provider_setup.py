@@ -62,7 +62,7 @@ def _run(
 class TestChoosingIt:
     def test_it_is_a_provider_in_the_menu_after_the_others(self) -> None:
         assert list(cfg.PROVIDER_HINTS)[-1] == "local"
-        assert setup._PROVIDER_BLURB["local"] == "run Domyn Edge on this machine"
+        assert setup._PROVIDER_BLURB["local"] == "run Domyn Edge on this machine (beta model)"
 
     def test_enter_takes_the_recommendation_and_writes_it(
         self, theme: Theme, tmp_path: Path

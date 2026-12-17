@@ -703,7 +703,7 @@ _PROVIDER_BLURB = {
     "open_router": "many models behind one key",
     "cerebras": "Cerebras inference",
     "vllm": "your own vLLM deployment",
-    "local": "run Domyn Edge on this machine",
+    "local": "run Domyn Edge on this machine (beta model)",
 }
 
 
