@@ -810,7 +810,7 @@ def _batch_results_in_call_order(events: list[BaseEvent]) -> list[BaseEvent]:
 
 # The header `get_context` writes in front of a result the runner recorded, whose
 # ids all have one shape (`Runner._ensure_event_identifiers`).
-_RUNNER_EVENT_ID_HEADER = EVENT_ID_HEADER_FMT.format(event_id=f"event_{uuid.UUID(int=0)}") + "\n"
+_RUNNER_EVENT_ID_HEADER = EVENT_ID_HEADER_FMT.format(event_id=str(uuid.UUID(int=0))) + "\n"
 
 # Of what a cut result keeps, the share taken from its start. Less than half: the
 # end is where tools put what matters most — the last error, the "and N more",

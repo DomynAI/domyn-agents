@@ -4742,7 +4742,7 @@ class Runner:
         context: InteractionContext | None = None,
     ) -> BaseEvent:
         """Fill event identifiers from runner/context when missing."""
-        event.event_id = event.event_id or f"event_{uuid.uuid4()}"
+        event.event_id = event.event_id or str(uuid.uuid4())
         event.conversation_id = event.conversation_id or state.conversation_id
         event.interaction_id = (
             event.interaction_id or getattr(context, "interaction_id", None) or state.interaction_id

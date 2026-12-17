@@ -83,7 +83,7 @@ def is_valid_source_id_format(source_id: str) -> bool:
     """Return ``True`` when *source_id* has identifier shape.
 
     Accepts anything alphanumeric plus ``-`` and ``_``, length >= 4. Real
-    event_ids (``event_<uuid>`` or bare UUID) match. Test-fixture event_ids
+    event_ids (UUIDs) match. Test-fixture event_ids
     like ``evt-123`` match. English phrases, bracketed expressions, and
     formatted markers do not match.
     """
