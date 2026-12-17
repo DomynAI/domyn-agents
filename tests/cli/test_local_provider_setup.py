@@ -190,7 +190,7 @@ class TestAMachineThatCannotRunIt:
         assert "[16384]" in text  # the smallest context, as nothing fits
         assert result is not None
         provider = result["llm_providers"][0]
-        assert (provider["quant"], provider["context_window"]) == ("q8_0", 16384)
+        assert (provider["quant"], provider["context_window"]) == ("q4_k_m", 16384)
 
     def test_why_an_unsupported_platform_cannot_choose_it(
         self, theme: Theme, monkeypatch: pytest.MonkeyPatch

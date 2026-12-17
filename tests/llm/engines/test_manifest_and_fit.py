@@ -55,7 +55,7 @@ class TestThePinnedFiles:
 
     def test_the_files_come_least_quantized_first(self) -> None:
         model = load_model()
-        assert [file.quant for file in model.files] == ["bf16", "q8_0"]
+        assert [file.quant for file in model.files] == ["bf16", "q8_0", "q4_k_m"]
         assert model.file_for("nope") is None
 
     def test_the_json_is_what_the_update_script_writes(self) -> None:
@@ -72,7 +72,8 @@ class TestWhatFits:
     @pytest.mark.parametrize(
         ("ram_gib", "expected"),
         [
-            (12, None),
+            (8, None),
+            (12, ("q4_k_m", 65536)),
             (16, ("q8_0", 65536)),
             (18, ("q8_0", 65536)),
             (24, ("bf16", 65536)),
@@ -120,7 +121,8 @@ class TestWhatFits:
         assert fitting.fit(self.model, 10 * GIB, quant="bf16") is None
 
     def test_the_estimate_grows_with_the_context(self) -> None:
-        file = self.model.files[-1]
+        file = self.model.file_for("q8_0")
+        assert file is not None
         needs = [fitting.need_bytes(self.model, file, c) for c in (16384, 65536, 262144)]
         assert needs == sorted(needs)
         # The model card, q8_0 weights and a q8_0 cache: ~20 GiB at 256k.
