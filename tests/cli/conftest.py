@@ -307,3 +307,21 @@ def domyn_provider_selectable(
     from domyn.agents.interfaces.cli import setup
 
     monkeypatch.setattr(setup, "sdk_installed", lambda: True)
+
+
+@pytest.fixture(autouse=True)
+def _serve_env_does_not_leak(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_serve_relay` writes the CLI values into `os.environ` directly.
+
+    Setting each name through `monkeypatch` first makes it restore the original
+    state afterwards, so a value written by one test never reaches the next one
+    that runs in the same xdist worker.
+    """
+    for name in (
+        "DOMYN_CHANNEL_ID",
+        "DOMYN_SPACE_ID",
+        "DOMYN_CONFIGURATION_ID",
+        "DOMYN_BASE_URL",
+    ):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)

@@ -405,6 +405,127 @@ class TestHostedApisThatCannotBeAsked:
         assert await cw.resolve_context_window(provider) is None
 
 
+LLAMA_URL = "http://llama.test:19000/v1/chat/completions"
+LLAMA_MODELS = "http://llama.test:19000/v1/models"
+LLAMA_PROPS = "http://llama.test:19000/props"
+
+# What llama-server answers, recorded from build 12977: `/v1/models` carries the window
+# the model was trained for, not the one the server runs with; `/props` has that one.
+LLAMA_LISTING = {
+    "object": "list",
+    "data": [
+        {
+            "id": "domyn-edge",
+            "object": "model",
+            "owned_by": "llamacpp",
+            "meta": {"n_ctx_train": 262144, "n_vocab": 151936},
+        }
+    ],
+}
+
+
+def _llama_props(n_ctx: int) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "default_generation_settings": {"id": 0, "n_ctx": n_ctx, "params": {}},
+            "total_slots": 1,
+            "is_sleeping": False,
+        },
+    )
+
+
+class TestALlamaCppServer:
+    """llama-server states the window it runs with in ``/props``, not in ``/models``."""
+
+    @pytest.mark.parametrize(
+        ("endpoint", "props"),
+        [
+            ("http://h:8080/v1/chat/completions", "http://h:8080/props"),
+            ("http://h:8080/v1/chat/completions/", "http://h:8080/props"),
+            ("http://h:8080/chat/completions", "http://h:8080/props"),
+            ("https://h/proxy/v1/completions", "https://h/proxy/props"),
+            ("http://h:8080/api", None),
+            (None, None),
+        ],
+    )
+    def test_props_sits_at_the_servers_root(self, endpoint: str | None, props: str | None) -> None:
+        assert cw.props_url(endpoint) == props
+
+    @pytest.mark.parametrize(
+        ("props", "window"),
+        [
+            ({"default_generation_settings": {"n_ctx": 65536}}, 65536),
+            ({"default_generation_settings": {"n_ctx": 0}}, None),
+            ({"default_generation_settings": {"n_ctx": True}}, None),
+            ({"default_generation_settings": {}}, None),
+            ({"n_ctx": 4096}, None),
+            ([1, 2], None),
+        ],
+    )
+    def test_only_the_shape_llama_cpp_sends_is_read(
+        self, props: object, window: int | None
+    ) -> None:
+        assert cw.window_from_props(props) == window
+
+    @pytest.mark.asyncio
+    @respx.mock
+    @pytest.mark.parametrize("provider_class", [VLLMProvider, CustomLLMProvider])
+    async def test_the_window_comes_from_props_when_models_states_none(
+        self, provider_class: type
+    ) -> None:
+        respx.get(LLAMA_MODELS).mock(return_value=httpx.Response(200, json=LLAMA_LISTING))
+        props = respx.get(LLAMA_PROPS).mock(return_value=_llama_props(65536))
+        provider = provider_class(model_name="domyn-edge", url=LLAMA_URL)
+
+        assert await cw.resolve_context_window(provider) == 65536
+        assert provider.context_window == 65536
+        assert props.called
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_a_window_models_states_is_taken_without_asking_props(self) -> None:
+        respx.get("http://vllm2.test/v1/models").mock(
+            return_value=_listing({"id": "m", "max_model_len": 8192})
+        )
+        props = respx.get("http://vllm2.test/props")
+        provider = VLLMProvider(model_name="m", url="http://vllm2.test/v1/chat/completions")
+
+        assert await cw.resolve_context_window(provider) == 8192
+        assert not props.called
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_props_is_asked_when_models_cannot_be_read(self) -> None:
+        respx.get("http://llama2.test/v1/models").mock(return_value=httpx.Response(404))
+        respx.get("http://llama2.test/props").mock(return_value=_llama_props(16384))
+        provider = VLLMProvider(model_name="m", url="http://llama2.test/v1/chat/completions")
+
+        assert await cw.resolve_context_window(provider) == 16384
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_a_server_with_no_props_leaves_it_unknown(self) -> None:
+        """vLLM has no ``/props``: a 404 there is the ordinary "not reported"."""
+        respx.get("http://vllm3.test/v1/models").mock(
+            return_value=_listing({"id": "m", "object": "model"})
+        )
+        respx.get("http://vllm3.test/props").mock(return_value=httpx.Response(404))
+        provider = VLLMProvider(model_name="m", url="http://vllm3.test/v1/chat/completions")
+
+        assert await cw.resolve_context_window(provider) is None
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_a_hosted_api_is_never_asked_for_props(self) -> None:
+        respx.get("https://api.openai.com/v1/models").mock(return_value=_listing())
+        props = respx.get("https://api.openai.com/props")
+        provider = OpenAIProvider(model_name="gpt-from-the-future", api_key="k")
+
+        assert await cw.resolve_context_window(provider) is None
+        assert not props.called
+
+
 class TestTheShippedCatalogue:
     def test_every_provider_that_reads_one_finds_windows_in_it(self) -> None:
         """What a refresh may change is the numbers, never whether a provider has any."""

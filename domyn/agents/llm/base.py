@@ -31,7 +31,9 @@ from domyn.agents.hooks.function_hook import FunctionHook
 from domyn.agents.llm.context_window import (
     deployment_key,
     models_url,
+    props_url,
     window_from_models_listing,
+    window_from_server_props,
 )
 from domyn.agents.logger import get_logger, url_origin
 
@@ -285,6 +287,32 @@ async def raise_for_status(logger: Any, response: httpx.Response, provider: str)
         ) from None
 
 
+def hoist_system_messages(messages: list[LLMMessage]) -> list[LLMMessage]:
+    """``messages`` with every system message merged into one at the top.
+
+    For a provider whose chat template accepts a system message only first (Domyn-Edge's
+    raises ``System message must be at the beginning``): the planners append a nudge or
+    a notice as a ``system`` message in the middle of a conversation, which most servers
+    take and some templates refuse. The texts are joined in the order they appeared with a
+    blank line between; everything else keeps its order. Returned as it came when there is
+    nothing to move (no system message, or only one and it is first), and untouched
+    (whole) when a system message carries something other than text, which cannot be
+    joined without losing it.
+    """
+    system = [m for m in messages if m.role == "system"]
+    if not system or (len(system) == 1 and messages[0].role == "system"):
+        return messages
+    if any(not isinstance(m.content, str) for m in system):
+        return messages
+    merged = LLMMessage(
+        role="system",
+        content="\n\n".join(str(m.content) for m in system if m.content),
+        source_event_id=system[0].source_event_id,
+        part=system[0].part,
+    )
+    return [merged, *(m for m in messages if m.role != "system")]
+
+
 _VLLM_ENGINE_TOO_LONG = r"decoder prompt \(length \d+\)[^.]*maximum model length"
 """vLLM's engine, for a prompt that got past the "maximum context length" check —
 multimodal tokens, or exactly the window's length: "The decoder prompt (length M) …
@@ -295,13 +323,15 @@ compaction shortens."""
 
 _CONTEXT_OVERFLOW = re.compile(
     r"maximum context length|context_length_exceeded|contextwindowexceeded"
-    rf"|exceeds the context window|prompt is too long|{_VLLM_ENGINE_TOO_LONG}",
+    rf"|exceeds the context window|prompt is too long|{_VLLM_ENGINE_TOO_LONG}"
+    r"|exceeds the available context size|exceed_context_size_error",
     re.IGNORECASE,
 )
 """How providers word "the prompt does not fit": vLLM and OpenRouter ("maximum
 context length is N tokens"), vLLM's engine (`_VLLM_ENGINE_TOO_LONG`), the LiteLLM
 gateway (``ContextWindowExceededError``), OpenAI (``context_length_exceeded``,
-"exceeds the context window"), Anthropic ("prompt is too long")."""
+"exceeds the context window"), Anthropic ("prompt is too long"), llama.cpp's server
+("request (M tokens) exceeds the available context size (N tokens)")."""
 
 
 def _rejection_body(error: BaseException) -> str | None:
@@ -370,6 +400,7 @@ _CONTEXT_LIMIT = (
     re.compile(r"prompt is too long: \d+ tokens > (\d+) maximum", re.IGNORECASE),
     re.compile(rf"{_VLLM_ENGINE_TOO_LONG} of (\d+)", re.IGNORECASE),
     re.compile(r"Max Input Tokens=(\d+)", re.IGNORECASE),
+    re.compile(r"exceeds the available context size \((\d+) tokens\)", re.IGNORECASE),
 )
 """Where a rejection states the window: vLLM, OpenAI and the OpenAI-compatible
 family ("maximum context length is N tokens", also through the LiteLLM gateway;
@@ -679,6 +710,11 @@ class BaseLLMProvider(BaseModel, ABC):
         sent: the API does not take it, or ``send_reasoning`` is off."""
         return self.reasoning_content_key if self.send_reasoning else None
 
+    reads_server_props: ClassVar[bool] = False
+    """Whether a window the ``/models`` listing does not state is asked of the server's
+    ``/props`` (llama.cpp's). Only for endpoints someone runs themselves: a hosted API
+    has no such route, and asking would send it a request for nothing."""
+
     context_window_catalog: ClassVar[str | None] = None
     """The models.dev provider whose catalogue knows this provider's windows by model
     id. Only for hosted APIs: on a self-hosted endpoint the window is how the server was
@@ -983,12 +1019,32 @@ class BaseLLMProvider(BaseModel, ABC):
         LiteLLM proxies, OpenRouter and Cerebras serve. May raise on a failed request;
         ``resolve_context_window`` reads any failure as "not reported".
         """
-        url = models_url(getattr(self, "url", None))
+        endpoint = getattr(self, "url", None)
+        url = models_url(endpoint)
         if url is None:
             return None
-        return await window_from_models_listing(
-            url, self._context_window_headers(), self.model_name
-        )
+        headers = self._context_window_headers()
+        failure: Exception | None = None
+        window: int | None = None
+        try:
+            window = await window_from_models_listing(url, headers, self.model_name)
+        except Exception as exc:
+            failure = exc
+        if window is None and self.reads_server_props:
+            # llama.cpp's server lists no window in `/models` (only the one the model was
+            # trained for): the one it runs with is in `/props`.
+            props = props_url(endpoint)
+            if props is not None:
+                try:
+                    window = await window_from_server_props(props, headers)
+                except Exception as exc:
+                    # Best effort: most servers have no `/props` (vLLM answers 404), and
+                    # that says nothing about the window. Only the listing's own
+                    # failure makes the question a failed one, asked again sooner.
+                    get_logger().debug(f"no /props window for {self.model_name}: {exc}")
+        if window is None and failure is not None:
+            raise failure
+        return window
 
     def _context_window_headers(self) -> dict[str, str]:
         """Credentials for the ``/models`` request: the bearer key, when there is one."""

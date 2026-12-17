@@ -90,8 +90,9 @@ Channel values
 """
 
 import asyncio
+import contextlib
 import os
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterator
 from pathlib import Path
 from typing import Any, cast
 
@@ -123,6 +124,18 @@ from domyn.agents.integrations.domyn_platform_sdk import (
     PlatformSDKNotInstalledError,
     platform_tools_enabled,
 )
+from domyn.agents.interfaces.cli.local_engine import (
+    ALLOW_DOWNLOAD_ENV,
+    ALLOW_DOWNLOAD_HELP,
+    STOP_ENGINE_ENV,
+    STOP_ENGINE_HELP,
+    LocalEnginePolicy,
+    local_providers,
+    prepare_local_providers,
+    stopped_or_hint,
+)
+from domyn.agents.interfaces.cli.theme import Theme
+from domyn.agents.llm.engines import LocalEngineError, RunningServer
 from domyn.agents.logger import get_logger
 
 logger = get_logger()
@@ -159,6 +172,42 @@ def _parse_target_spec(spec: str) -> dict[str, str]:
     if "channel_id" not in fields:
         raise ValueError(f"--target {spec!r} is missing the required 'channel_id=...' field")
     return fields
+
+
+_policy = LocalEnginePolicy()
+_servers: list[RunningServer] = []
+
+
+@contextlib.contextmanager
+def _local_engine_scope(allow_download: bool, stop_on_exit: bool) -> Iterator[None]:
+    """The permission a served agent's ``type: local`` provider has, and what is said or
+    done about its server when the service ends: nobody is there to ask, so downloading
+    needs ``--allow-local-download`` (or ``domyn engine install`` beforehand)."""
+    global _policy
+    _policy = LocalEnginePolicy(allow_download=allow_download, stop_on_exit=stop_on_exit)
+    _servers.clear()
+    try:
+        yield
+    finally:
+        stopped_or_hint(console, Theme.build(allow_animation=False), list(_servers), _policy)
+
+
+async def _prepare_local_async(obj: Any) -> None:
+    """Prepare the local providers of a loaded agent, or exit 1 saying what to do."""
+    if not local_providers(obj):
+        return
+    try:
+        _servers.extend(
+            await prepare_local_providers(obj, console, Theme.build(allow_animation=False), _policy)
+        )
+    except LocalEngineError as exc:
+        console.print(f"  {exc}", markup=False, highlight=False, style="red")
+        raise typer.Exit(1) from exc
+
+
+def _prepare_local(obj: Any) -> None:
+    if local_providers(obj):
+        asyncio.run(_prepare_local_async(obj))
 
 
 # ---------------------------------------------------------------------------
@@ -255,6 +304,12 @@ def serve_command(
         ),
         min=0.0,
     ),
+    allow_local_download: bool = typer.Option(
+        False, "--allow-local-download", envvar=ALLOW_DOWNLOAD_ENV, help=ALLOW_DOWNLOAD_HELP
+    ),
+    stop_local_engine: bool = typer.Option(
+        False, "--stop-local-engine", envvar=STOP_ENGINE_ENV, help=STOP_ENGINE_HELP
+    ),
 ) -> None:
     r"""Serve an agent via a REST API or the Domyn relay.
 
@@ -270,35 +325,36 @@ def serve_command(
     targets_file = targets_file if isinstance(targets_file, Path) else None
     attach_platform_tools = platform_tools_enabled(attach_platform_tools)
 
-    if ch == "rest":
-        if targets_file is not None:
-            typer.echo("Error: --targets-file is for --channel relay or multi.", err=True)
+    with _local_engine_scope(allow_local_download, stop_local_engine):
+        if ch == "rest":
+            if targets_file is not None:
+                typer.echo("Error: --targets-file is for --channel relay or multi.", err=True)
+                raise typer.Exit(1)
+            _serve_rest(entrypoint, host=host, port=port, agent_name=agent_name)
+        elif ch == "relay":
+            _serve_relay(
+                entrypoint,
+                channel_id=channel_id,
+                space_id=space_id,
+                configuration_id=configuration_id,
+                base_url=base_url,
+                target=target,
+                targets_file=targets_file,
+                max_concurrency=max_concurrency,
+                attach_platform_tools=attach_platform_tools,
+                tool_refresh_interval=tool_refresh_interval,
+            )
+        elif ch == "multi":
+            _serve_multi(
+                entrypoint,
+                targets_file=targets_file,
+                max_concurrency=max_concurrency,
+                attach_platform_tools=attach_platform_tools,
+                tool_refresh_interval=tool_refresh_interval,
+            )
+        else:
+            typer.echo(f"Error: Unknown channel '{channel}'. Choose: rest, relay, multi", err=True)
             raise typer.Exit(1)
-        _serve_rest(entrypoint, host=host, port=port, agent_name=agent_name)
-    elif ch == "relay":
-        _serve_relay(
-            entrypoint,
-            channel_id=channel_id,
-            space_id=space_id,
-            configuration_id=configuration_id,
-            base_url=base_url,
-            target=target,
-            targets_file=targets_file,
-            max_concurrency=max_concurrency,
-            attach_platform_tools=attach_platform_tools,
-            tool_refresh_interval=tool_refresh_interval,
-        )
-    elif ch == "multi":
-        _serve_multi(
-            entrypoint,
-            targets_file=targets_file,
-            max_concurrency=max_concurrency,
-            attach_platform_tools=attach_platform_tools,
-            tool_refresh_interval=tool_refresh_interval,
-        )
-    else:
-        typer.echo(f"Error: Unknown channel '{channel}'. Choose: rest, relay, multi", err=True)
-        raise typer.Exit(1)
 
 
 # ---------------------------------------------------------------------------
@@ -383,6 +439,12 @@ def connect_command(
         ),
         min=0.0,
     ),
+    allow_local_download: bool = typer.Option(
+        False, "--allow-local-download", envvar=ALLOW_DOWNLOAD_ENV, help=ALLOW_DOWNLOAD_HELP
+    ),
+    stop_local_engine: bool = typer.Option(
+        False, "--stop-local-engine", envvar=STOP_ENGINE_ENV, help=STOP_ENGINE_HELP
+    ),
 ) -> None:
     """Connect a runnable to the Domyn platform as a relay worker (same as serve --channel relay).
 
@@ -395,18 +457,19 @@ def connect_command(
             "[yellow]--framework is deprecated and ignored; the adapter is now "
             "auto-detected from the entrypoint symbol.[/yellow]"
         )
-    _serve_relay(
-        entrypoint,
-        channel_id=channel_id,
-        space_id=space_id,
-        configuration_id=configuration_id,
-        base_url=base_url,
-        target=target,
-        targets_file=targets_file,
-        max_concurrency=max_concurrency,
-        attach_platform_tools=platform_tools_enabled(attach_platform_tools),
-        tool_refresh_interval=tool_refresh_interval,
-    )
+    with _local_engine_scope(allow_local_download, stop_local_engine):
+        _serve_relay(
+            entrypoint,
+            channel_id=channel_id,
+            space_id=space_id,
+            configuration_id=configuration_id,
+            base_url=base_url,
+            target=target,
+            targets_file=targets_file,
+            max_concurrency=max_concurrency,
+            attach_platform_tools=platform_tools_enabled(attach_platform_tools),
+            tool_refresh_interval=tool_refresh_interval,
+        )
 
 
 expose_command = connect_command
@@ -437,6 +500,7 @@ def _serve_rest(
         typer.echo(f"Error loading agent from {file}: {e}", err=True)
         raise typer.Exit(1) from e
 
+    _prepare_local(main_agent)
     typer.echo(f"Starting REST server for agent '{main_agent.name}' on {host}:{port}")
     try:
         server = ServerInterface(main_agent, all_agents)
@@ -593,6 +657,7 @@ def _serve_relay(
                 api_key=api_key,
                 max_concurrency=max_concurrency,
                 attach_new_tools=attach_platform_tools,
+                prepare=_prepare_local_async,
             )
             _print_adapters(served, refresh_interval)
             await _serve_all(
@@ -763,6 +828,7 @@ def _serve_targets_file(
                 api_key=api_key,
                 max_concurrency=max_concurrency,
                 attach_new_tools=attach_platform_tools,
+                prepare=_prepare_local_async,
             )
             fixed_loaded = (shared.loaded,) if shared.loaded is not None else ()
             fixed = [FixedChannel(channel=ch, adapter=shared.adapter) for _, ch in channels]
@@ -1081,6 +1147,7 @@ def _serve_multi(
                 api_key=api_key,
                 max_concurrency=max_concurrency,
                 attach_new_tools=attach_platform_tools,
+                prepare=_prepare_local_async,
             )
             _print_adapters(served, refresh_interval)
             relay_adapters = iter(s.adapter for s in served)

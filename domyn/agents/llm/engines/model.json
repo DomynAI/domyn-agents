@@ -1,0 +1,34 @@
+{
+  "id": "domyn-edge",
+  "repo": "domyn/Domyn-Edge-Teacher-IF-delooped-GGUF",
+  "revision": "601cf4928ae6276f2007bd67c0989b8d355f4bdc",
+  "min_llama_build": 12568,
+  "max_context": 262144,
+  "min_context": 16384,
+  "sampling": {"temp": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0},
+  "memory": {
+    "kv_bytes_per_token": 100000,
+    "buffer_floor_mib": 300,
+    "buffer_bytes_per_token": 12800
+  },
+  "files": [
+    {
+      "name": "domyn-edge-bf16.gguf",
+      "quant": "bf16",
+      "size": 7865361120,
+      "sha256": "8db13b79676b137f779def47a5099015f2b4825e7c11119556d4d3426d7d830c"
+    },
+    {
+      "name": "domyn-edge-q8_0.gguf",
+      "quant": "q8_0",
+      "size": 4182474912,
+      "sha256": "91e8f1ee11394944cd36d002dbd0a1545a07177d90707de88675196ee9c40854"
+    },
+    {
+      "name": "domyn-edge-q4_k_m.gguf",
+      "quant": "q4_k_m",
+      "size": 2423095872,
+      "sha256": "70c755a58460da2993df53b79899c1bc17168dc1ae8808426edca02264b0ddcc"
+    }
+  ]
+}

@@ -89,9 +89,54 @@ def interactive_terminal() -> bool:
     """Whether stdin is a terminal the editor can drive.
 
     A piped stdin is not: prompt_toolkit fails its event loop and takes the
-    session with it, and ``printf … | domyn run`` must work.
+    session with it, and ``printf … | domyn run`` must work. Nor is Windows' ``NUL``,
+    which a program started with its input closed gets (``subprocess.DEVNULL``, a
+    scheduled task, an agent running a command): `_is_console`.
     """
-    return bool(getattr(sys.stdin, "isatty", lambda: False)())
+    if not bool(getattr(sys.stdin, "isatty", lambda: False)()):
+        return False
+    return _is_console(sys.stdin)
+
+
+def _console_mode_works(fd: int) -> bool:  # pragma: no cover - Windows only
+    """Whether the Windows handle behind ``fd`` is a console: only one answers ``GetConsoleMode``."""
+    import ctypes
+    import msvcrt
+
+    handle = msvcrt.get_osfhandle(fd)  # type: ignore[attr-defined]
+    mode = ctypes.c_ulong()
+    return bool(
+        ctypes.windll.kernel32.GetConsoleMode(  # type: ignore[attr-defined]
+            ctypes.c_void_p(handle), ctypes.byref(mode)
+        )
+    )
+
+
+def _is_console(
+    stream: Any,
+    *,
+    windows: bool = sys.platform == "win32",
+    probe: Callable[[int], bool] | None = None,
+) -> bool:
+    """Whether a stream that says it is a terminal is one a person is at.
+
+    On Windows ``isatty()`` is true for ``NUL`` too (any character device), and the editor
+    then fails with "run it in cmd.exe instead": a command started with its input closed
+    took itself for interactive, installed the CLI's requirements and asked a question
+    nobody could answer. A console, and only a console, answers ``GetConsoleMode``.
+    Anywhere else, and for a stream with no descriptor to ask about (the stand-ins tests
+    put in ``sys.stdin``), the answer stays what ``isatty()`` said.
+    """
+    if not windows:
+        return True
+    try:
+        fd = stream.fileno()
+    except (OSError, ValueError, AttributeError):  # io.UnsupportedOperation is both
+        return True
+    try:
+        return (probe or _console_mode_works)(fd)
+    except OSError:
+        return True
 
 
 def read_line(

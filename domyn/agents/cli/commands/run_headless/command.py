@@ -69,6 +69,13 @@ from domyn.agents.interfaces.cli.config import (
     drop_credentials_from_environment,
     use_project,
 )
+from domyn.agents.interfaces.cli.local_engine import (
+    ALLOW_DOWNLOAD_ENV,
+    ALLOW_DOWNLOAD_HELP,
+    STOP_ENGINE_ENV,
+    STOP_ENGINE_HELP,
+    LocalEnginePolicy,
+)
 from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     DEFAULT_FALLBACK_PRUNE_TARGET,
     DEFAULT_TARGET_TOKENS,
@@ -424,6 +431,12 @@ def run_headless_command(
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Show internal events (LLM, hooks, agent lifecycle)"
     ),
+    allow_local_download: bool = typer.Option(
+        False, "--allow-local-download", envvar=ALLOW_DOWNLOAD_ENV, help=ALLOW_DOWNLOAD_HELP
+    ),
+    stop_local_engine: bool = typer.Option(
+        False, "--stop-local-engine", envvar=STOP_ENGINE_ENV, help=STOP_ENGINE_HELP
+    ),
 ) -> None:
     """Carry out one task on your own: no questions, no follow-up, then exit.
 
@@ -516,6 +529,9 @@ def run_headless_command(
             auto_approve=True,
             single_turn=True,
             steering=False,
+            local_engine=LocalEnginePolicy(
+                allow_download=allow_local_download, stop_on_exit=stop_local_engine
+            ),
         )
     )
     raise typer.Exit(exit_code)

@@ -1,0 +1,52 @@
+{
+  "build": 13304,
+  "min_build": 12568,
+  "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13304/{name}",
+  "assets": {
+    "macos-arm64-metal": {
+      "name": "llama-b13304-bin-macos-arm64.tar.gz",
+      "size": 17586324,
+      "sha256": "6c4d5ed3789979c6fc1849fea865f81e1bb3cc076eda7c2dfeb5b8a00e27f769"
+    },
+    "linux-x64-cpu": {
+      "name": "llama-b13304-bin-ubuntu-x64.tar.gz",
+      "size": 24341592,
+      "sha256": "d7de277f65d7238fd8751d9e784e20a87e6db1b2c89204f0d042378ad310c805"
+    },
+    "linux-x64-vulkan": {
+      "name": "llama-b13304-bin-ubuntu-vulkan-x64.tar.gz",
+      "size": 28818510,
+      "sha256": "2758f180d2ef525e76e9204e47148f381c5c2640f6a83dcb147ea5c733c6219a"
+    },
+    "linux-arm64-cpu": {
+      "name": "llama-b13304-bin-ubuntu-arm64.tar.gz",
+      "size": 19809353,
+      "sha256": "4b7fc8c3cc08d5d9afbdc7036ad7e79e1dce1c2cfd4e0717d083b8bc7ca5a882"
+    },
+    "linux-arm64-vulkan": {
+      "name": "llama-b13304-bin-ubuntu-vulkan-arm64.tar.gz",
+      "size": 24275630,
+      "sha256": "68dc2836a7a17001d24e2d7e2dd05afa5f334e6086a50bc9fa11d7508b179be7"
+    },
+    "windows-x64-cpu": {
+      "name": "llama-b13304-bin-win-cpu-x64.zip",
+      "size": 27307322,
+      "sha256": "8faafd3b3c02daf102bfcfba21714a6299b1d71511fea34f28cf6c262e90dead"
+    },
+    "windows-x64-vulkan": {
+      "name": "llama-b13304-bin-win-vulkan-x64.zip",
+      "size": 30533185,
+      "sha256": "d1921e88a33f0d43b6a81cfd2703cecb46fa418c3a126834a6bcf7314f21f1ef"
+    },
+    "windows-arm64-cpu": {
+      "name": "llama-b13304-bin-win-cpu-arm64.zip",
+      "size": 15245992,
+      "sha256": "9894bfa902cc1a5b773735b380eb80f76643c98ef4760b6200a26233ef5cc12d"
+    },
+    "windows-arm64-vulkan": {
+      "name": "llama-b13304-bin-win-vulkan-arm64.zip",
+      "size": 18824820,
+      "sha256": "fe3b75947994235e1432871babfae8eb3889c12ad13dba968e93fd090f110649"
+    }
+  }
+}

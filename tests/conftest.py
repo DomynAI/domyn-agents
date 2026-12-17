@@ -220,6 +220,25 @@ def _no_speech_model_downloads(
 
 
 @pytest.fixture(autouse=True)
+def _local_engine_off_the_real_home(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Domyn Edge's engine keeps llama.cpp builds, a server's state file and the model
+    under ``~/.domyn/engines`` and ``~/.domyn/models``, and its server outlives the
+    process that starts it. A test must never read the developer's, find their running
+    server, or leave files there: both folders are temporary ones, and the ports a test
+    server may take are its own, apart from 19000-19099 where a real one lives."""
+    from domyn.agents.llm.engines import local_engine, server
+
+    engines: Path = tmp_path_factory.mktemp("engines")
+    models: Path = tmp_path_factory.mktemp("edge-models")
+    monkeypatch.setattr(server, "default_engines_dir", lambda: engines)
+    monkeypatch.setattr(local_engine, "default_models_dir", lambda: models)
+    # A llama-server the developer installed must not stand in for the one a test sets up.
+    monkeypatch.setattr(local_engine, "on_path", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _every_trace_is_a_tree(monkeypatch: pytest.MonkeyPatch) -> None:
     """Check the `parent_event_id` of every run of every test, as it ends.
 

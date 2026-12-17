@@ -443,6 +443,28 @@ class TestALangGraphGraph:
         assert isinstance(first, LangGraphAdapter) and isinstance(second, LangGraphAdapter)
         assert first._runnable is not second._runnable
 
+    @pytest.mark.asyncio
+    async def test_each_agent_is_prepared_before_its_adapter_is_built(self, tmp_path: Path) -> None:
+        """What an agent needs that loading it does not give (a local model's server) is
+        awaited per target through `prepare`; left out, nothing changes."""
+        (tmp_path / "graph.py").write_text(GRAPH_CLASS + "graph = Graph()\n")
+        prepared: list[Any] = []
+
+        async def prepare(obj: Any) -> None:
+            prepared.append(obj)
+
+        served = await build_targets(
+            f"{tmp_path / 'graph.py'}:graph",
+            [SPACE_1, SPACE_2],
+            api_key="k",
+            max_concurrency=2,
+            attach_new_tools=False,
+            prepare=prepare,
+        )
+
+        assert len(prepared) == 2 and prepared[0] is not prepared[1]
+        assert [s.adapter._runnable for s in served] == prepared
+
 
 class TestPlatformTools:
     @pytest.mark.asyncio

@@ -17,6 +17,7 @@ from domyn.agents.llm.cerebras import CerebrasProvider
 from domyn.agents.llm.custom import CustomLLMProvider
 from domyn.agents.llm.delegate import DelegateLLMProvider
 from domyn.agents.llm.domyn import DomynProvider
+from domyn.agents.llm.local import LocalProvider
 from domyn.agents.llm.open_router import OpenRouterProvider
 from domyn.agents.llm.openai import OpenAIProvider
 from domyn.agents.llm.vllm import VLLMProvider
@@ -25,6 +26,7 @@ from domyn.agents.llm.vllm import VLLMProvider
 class ProviderType(Enum):
     DOMYN = "domyn"
     VLLM = "vllm"
+    LOCAL = "local"
     OPEN_ROUTER = "open_router"
     CEREBRAS = "cerebras"
     OPENAI = "openai"
@@ -98,6 +100,8 @@ class LLMProviderFactory:
             obj = DomynProvider(**provider_config)
         elif provider_type == ProviderType.VLLM.value:
             obj = VLLMProvider(**provider_config)
+        elif provider_type == ProviderType.LOCAL.value:
+            obj = LocalProvider(**provider_config)
         elif provider_type == ProviderType.OPEN_ROUTER.value:
             obj = OpenRouterProvider(**provider_config)
         elif provider_type == ProviderType.CEREBRAS.value:
@@ -139,6 +143,7 @@ __all__ = [
     "LLMProviderFactory",
     "LLMResponse",
     "LLMToolCall",
+    "LocalProvider",
     "OpenAIProvider",
     "OpenRouterProvider",
     "StructuredOutput",

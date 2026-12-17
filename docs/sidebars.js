@@ -20,6 +20,7 @@ const sidebars = {
     section('Using the CLI'),
     'cli/sessions',
     'cli/run-headless',
+    'cli/local-model',
     'cli/tools-and-approvals',
     'cli/configuration',
 

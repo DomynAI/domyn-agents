@@ -127,7 +127,14 @@ PROVIDER_HINTS: dict[str, dict[str, str]] = {
     "open_router": {"env": "OPENROUTER_API_KEY", "models": "https://openrouter.ai/models"},
     "cerebras": {"env": "CEREBRAS_API_KEY", "models": "https://inference-docs.cerebras.ai/models"},
     "vllm": {"env": "VLLM_API_KEY", "models": "your vLLM deployment"},
+    # Domyn Edge, run on this machine (`LocalProvider`): no key, no URL, one model.
+    "local": {"env": "", "models": "Domyn Edge"},
 }
+
+LOCAL_PROVIDER = "local"
+"""The provider type that runs its model on this machine. Its configuration names the
+quant and the context window chosen in setup, so it runs the same on every machine, and
+no URL or key: the port is settled when the session starts."""
 
 # Providers whose endpoint we cannot guess.
 REQUIRES_URL = ("domyn", "vllm")
@@ -242,6 +249,9 @@ class ProviderConfig(BaseModel):
     configuration_id: str | None = None
     """Configuration to take the model from; the space's last released one when empty. ``domyn`` only."""
     api_key_env: str | None = None
+    quant: str | None = None
+    """Which file of Domyn Edge runs (``q8_0``, ``bf16``). Only the ``local`` provider reads
+    it, with ``context_window``: both chosen in setup from the options that fit."""
     vision: bool = False
     """Whether the model reads images, which is what mounts ``read_image`` with the
     ``files`` bundle. Found by setup, which sends the provider a small image
@@ -1447,15 +1457,18 @@ def configuration_v1_dict_from(
         "type": provider.type,
         "model_name": provider.model_name,
     }
-    if provider.url:
+    if provider.url and provider.type != LOCAL_PROVIDER:
         provider_dict["url"] = provider.url
     if provider.type == "domyn":
         if provider.space_id:
             provider_dict["space_id"] = provider.space_id
         if provider.configuration_id:
             provider_dict["configuration_id"] = provider.configuration_id
+    if provider.type == LOCAL_PROVIDER and provider.quant:
+        provider_dict["quant"] = provider.quant
     # Written only when declared: left out, the provider is asked at session
-    # start (`apply_context_window`), which a written default would prevent.
+    # start (`apply_context_window`), which a written default would prevent. For
+    # `local` it is the context the server is started with.
     if provider.context_window is not None:
         provider_dict["context_window"] = provider.context_window
     if not provider.send_reasoning:
@@ -1474,7 +1487,7 @@ def configuration_v1_dict_from(
     # exporting the variable *after* saving needs another `domyn setup`/
     # `/model` to be picked up, unlike `resolve_api_key`, which re-checks
     # fresh every time it's called — an accepted, smaller trade-off.
-    if resolve_api_key(provider):
+    if provider.type != LOCAL_PROVIDER and resolve_api_key(provider):
         provider_dict["api_key"] = f"${{{provider.default_key_env()}}}"
     provider_dict["generation_params"] = {"max_tokens": provider.max_tokens}
     provider_dict["body"] = {"max_tokens": provider.max_tokens}
@@ -2046,6 +2059,7 @@ def current_settings_from(
         url=provider_dict.get("url"),
         space_id=provider_dict.get("space_id"),
         configuration_id=provider_dict.get("configuration_id"),
+        quant=provider_dict.get("quant"),
         max_tokens=max_tokens,
         context_window=provider_dict.get("context_window"),
         send_reasoning=provider_dict.get("send_reasoning", True),

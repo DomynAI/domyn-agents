@@ -7,6 +7,7 @@ from domyn.agents.cli.commands import (
     serve_command,
 )
 from domyn.agents.cli.commands.clean import clean_command
+from domyn.agents.cli.commands.engine import engine_app
 from domyn.agents.cli.commands.export import export_command
 from domyn.agents.cli.commands.run_headless.command import run_headless_command
 from domyn.agents.cli.commands.setup import setup_command
@@ -41,7 +42,7 @@ def version_callback(value: bool) -> None:
 # So these default to WARNING. ``--log-level`` still overrides, and inside a
 # session ``/verbose`` turns them back on without leaving it.
 _QUIET_COMMANDS = frozenset(
-    {"run", "run-headless", "setup", "init", "skills", "skill", "export", "clean"}
+    {"run", "run-headless", "setup", "init", "skills", "skill", "export", "clean", "engine"}
 )
 
 
@@ -98,6 +99,11 @@ app.command(
     "clean",
     help="Delete old conversations and the files the agent created for them",
 )(clean_command)
+app.add_typer(
+    engine_app,
+    name="engine",
+    help="Install, start, stop and remove the local Domyn Edge server (type: local)",
+)
 app.command("run", help="Chat with an agent — interactively, or with a single prompt")(run_command)
 app.command(
     "run-headless",
