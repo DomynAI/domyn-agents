@@ -120,7 +120,7 @@ Verify against `domyn --help` before relying on this list.
 | `domyn skills` | List available skills |
 | `domyn skill show\|remove <name>` | Show a configured skill (`<name>#<section>` for one section), or unlist it from the config |
 | `domyn serve` | Serve an agent from a file over a chosen protocol (hidden from `--help`) |
-| `domyn connect` | Connect a runnable to the Domyn platform as a relay worker (`domyn expose` still works, hidden) |
+| `domyn connect` | Connect a runnable to the Domyn platform as a relay worker (`domyn expose` still works, hidden). Like `serve --channel relay`, it can serve several channels, each with an agent of its own (`cli/commands/serve/targets.py`): with repeated `--target`, fixed for the life of the process; or with `--targets-file`, which `serve --channel multi` also takes (there it lists the relay channels, and `serve.channels` the others). Only the file is re-read, every 10 s by content (`POLL_SECONDS`, `targets_file.py`): `TargetsSupervisor` (`supervisor.py`) starts a channel added, checked against those serving (`load_targets(..., loaded=)`), and removes one taken out through `RemovableAdapter.drain`: new turns are refused (`TargetRemoved`), running ones are waited for with no limit, then turns waiting for an approval are ended with an `AGENT_END`. At startup any mistake stops the process; after that, a bad file or channel is reported and the rest go on |
 
 ## Architecture
 

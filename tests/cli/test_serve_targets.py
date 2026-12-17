@@ -514,3 +514,54 @@ class TestPlatformTools:
         for s, tool in zip(served, tools, strict=True):
             assert isinstance(s.adapter, DomynAgentAdapter)
             assert tool.relay == s.adapter._make_tool_call
+
+
+class TestATargetAddedLater:
+    """A target added while others serve (``--targets-file``)."""
+
+    @pytest.mark.asyncio
+    async def test_gets_an_agent_of_its_own_from_a_python_module(self, tmp_path: Path) -> None:
+        from domyn.agents.cli.commands.serve.targets import load_targets
+
+        (tmp_path / "worker.py").write_text(AGENT_MODULE)
+        entry = f"{tmp_path / 'worker.py'}:agent"
+        [first] = await load_targets(entry, [SPACE_1])
+
+        [second] = await load_targets(entry, [SPACE_2], loaded=(first,))
+
+        assert first.obj is not second.obj
+        assert _provider(second.obj).space_id == "space-2"
+        assert _provider(first.obj).space_id == "space-1"
+
+    @pytest.mark.asyncio
+    async def test_is_executed_again_with_no_target_left_loaded(self, tmp_path: Path) -> None:
+        """The only target removed and another added: the first may still be running
+        turns on its object, so the module is executed again all the same."""
+        from domyn.agents.cli.commands.serve.targets import load_targets
+
+        (tmp_path / "worker.py").write_text(AGENT_MODULE)
+        entry = f"{tmp_path / 'worker.py'}:agent"
+        [first] = await load_targets(entry, [SPACE_1])
+
+        [second] = await load_targets(entry, [SPACE_2], fresh=True)
+
+        assert first.obj is not second.obj
+        assert _provider(second.obj).space_id == "space-2"
+
+    @pytest.mark.asyncio
+    async def test_that_shares_an_agent_with_one_serving_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from domyn.agents.cli.commands.serve import targets
+        from domyn.agents.cli.commands.serve.targets import load_targets
+
+        (tmp_path / "worker.py").write_text(AGENT_MODULE)
+        entry = f"{tmp_path / 'worker.py'}:agent"
+        [first] = await load_targets(entry, [SPACE_1])
+
+        async def the_same(_entry: str, *, fresh: bool = False) -> Any:
+            return first.obj
+
+        monkeypatch.setattr(targets, "load_entrypoint", the_same)
+        with pytest.raises(TargetSetupError):
+            await load_targets(entry, [SPACE_2], loaded=(first,))

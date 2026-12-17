@@ -264,6 +264,18 @@ class DomynRelayChannel:
         """Signal the receive loop to stop after the current connection closes."""
         self._stop.set()
 
+    async def flush(self, timeout: float) -> bool:
+        """Wait until every event queued so far has left the queue, sent or dropped by a
+        failed send. Returns ``False`` when *timeout* seconds pass first (no connection,
+        say). Closing the channel drops what is still queued, so a caller that has just
+        sent its last events flushes first.
+        """
+        try:
+            await asyncio.wait_for(self._outbound.join(), timeout)
+        except TimeoutError:
+            return False
+        return True
+
     # ------------------------------------------------------------------
     # Internal
     # ------------------------------------------------------------------
@@ -290,7 +302,8 @@ class DomynRelayChannel:
                 self.events_sent += 1
                 logger.debug("DomynRelayChannel: sent %.200s", payload[:200])
             except asyncio.CancelledError:
-                self._outbound.task_done()
+                # task_done is called once, in the finally below: twice, a flush()
+                # would return while an event was still queued.
                 return
             except Exception as exc:
                 self.events_dropped += 1

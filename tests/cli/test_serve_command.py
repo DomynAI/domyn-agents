@@ -1450,3 +1450,136 @@ class TestServeVariables:
         with pytest.raises(_ExitExc) as exc_info:
             _read_serve_channels_config(yaml_file)
         assert _exit_code(exc_info) == 1
+
+
+class TestTargetsFile:
+    """--targets-file: what it is refused with, and what it hands to the supervisor."""
+
+    def test_is_refused_with_target(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        from domyn.agents.cli.commands.serve.command import _serve_relay
+
+        monkeypatch.setenv("DOMYN_API_KEY", "key")
+        with pytest.raises(_ExitExc) as exc_info:
+            _serve_relay(
+                "mod:sym",
+                channel_id=None,
+                space_id="sp",
+                configuration_id=None,
+                base_url="h",
+                target=["channel_id=a"],
+                targets_file=tmp_path / "targets.yaml",
+                max_concurrency=8,
+            )
+        assert _exit_code(exc_info) == 1
+
+    def test_is_refused_with_rest(self, tmp_path: Path) -> None:
+        entry = tmp_path / "agent.py"
+        entry.write_text("# agent", encoding="utf-8")
+        with pytest.raises(_ExitExc) as exc_info:
+            serve_command(
+                entrypoint=str(entry),
+                channel="rest",
+                targets_file=tmp_path / "targets.yaml",
+            )
+        assert _exit_code(exc_info) == 1
+
+    def test_multi_refuses_relay_entries_beside_it(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from domyn.agents.cli.commands.serve.command import _serve_multi
+
+        monkeypatch.setenv("DOMYN_API_KEY", "key")
+        yaml_file = tmp_path / "agent.yaml"
+        yaml_file.write_text(
+            "entrypoint: A\nserve:\n  channels:\n"
+            "    - {type: relay, channel_id: a, space_id: s, base_url: h}\n"
+            "    - {type: telegram}\n"
+        )
+        with pytest.raises(_ExitExc) as exc_info:
+            _serve_multi(str(yaml_file), max_concurrency=4, targets_file=tmp_path / "t.yaml")
+        assert _exit_code(exc_info) == 1
+
+    def test_relay_hands_the_file_to_the_supervisor(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from domyn.agents.cli.commands.serve.command import _serve_relay
+
+        monkeypatch.setenv("DOMYN_API_KEY", "key")
+        path = tmp_path / "targets.yaml"
+        with patch("domyn.agents.cli.commands.serve.command.TargetsSupervisor") as supervisor:
+            supervisor.return_value.start = AsyncMock(return_value=[])
+            supervisor.return_value.run = AsyncMock()
+            supervisor.return_value.close = AsyncMock()
+            _serve_relay(
+                "mod:sym",
+                channel_id=None,
+                space_id="sp",
+                configuration_id="cfg",
+                base_url="h",
+                target=None,
+                targets_file=path,
+                max_concurrency=8,
+            )
+        assert supervisor.call_args.args == ("mod:sym", path)
+        defaults = supervisor.call_args.kwargs["defaults"]
+        assert (defaults.space_id, defaults.base_url, defaults.configuration_id) == (
+            "sp",
+            "h",
+            "cfg",
+        )
+        assert supervisor.call_args.kwargs["fixed"] == []
+        supervisor.return_value.run.assert_awaited_once()
+        supervisor.return_value.close.assert_awaited_once()
+
+    def test_multi_serves_its_chat_channels_with_an_agent_of_their_own(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from domyn.agents.cli.commands.serve.command import _serve_multi
+
+        monkeypatch.setenv("DOMYN_API_KEY", "key")
+        monkeypatch.setenv("DOMYN_SPACE_ID", "env-space")
+        monkeypatch.setenv("DOMYN_CHANNEL_ID", "env-chan")
+        monkeypatch.setenv("DOMYN_BASE_URL", "env-host")
+        yaml_file = tmp_path / "agent.yaml"
+        yaml_file.write_text("entrypoint: A\nserve:\n  channels:\n    - {type: telegram}\n")
+        telegram = MagicMock(name="telegram", close=AsyncMock())
+        with (
+            _served_by_target() as build_targets,
+            patch(
+                "domyn.agents.cli.commands.serve.command._build_channel_from_config",
+                return_value=telegram,
+            ),
+            patch("domyn.agents.cli.commands.serve.command.TargetsSupervisor") as supervisor,
+        ):
+            supervisor.return_value.start = AsyncMock(return_value=[])
+            supervisor.return_value.run = AsyncMock()
+            supervisor.return_value.close = AsyncMock()
+            _serve_multi(str(yaml_file), max_concurrency=4, targets_file=tmp_path / "t.yaml")
+
+        [targets] = [c.args[1] for c in build_targets.await_args_list]
+        assert [t.space_id for t in targets] == ["env-space"]
+        [fixed] = supervisor.call_args.kwargs["fixed"]
+        assert fixed.channel is telegram
+        telegram.close.assert_awaited_once()
+
+    @pytest.mark.parametrize("unset", ["DOMYN_SPACE_ID", "DOMYN_CHANNEL_ID", "DOMYN_BASE_URL"])
+    def test_multi_refuses_chat_channels_whose_space_is_not_named(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unset: str
+    ) -> None:
+        from domyn.agents.cli.commands.serve.command import _serve_multi
+
+        monkeypatch.setenv("DOMYN_API_KEY", "key")
+        for name in ("DOMYN_SPACE_ID", "DOMYN_CHANNEL_ID", "DOMYN_BASE_URL"):
+            monkeypatch.setenv(name, "x")
+        monkeypatch.delenv(unset)
+        yaml_file = tmp_path / "agent.yaml"
+        yaml_file.write_text("entrypoint: A\nserve:\n  channels:\n    - {type: telegram}\n")
+        with (
+            patch(
+                "domyn.agents.cli.commands.serve.command._build_channel_from_config"
+            ) as build_channel,
+            pytest.raises(_ExitExc) as exc_info,
+        ):
+            _serve_multi(str(yaml_file), max_concurrency=4, targets_file=tmp_path / "t.yaml")
+        assert _exit_code(exc_info) == 1
+        build_channel.assert_not_called()

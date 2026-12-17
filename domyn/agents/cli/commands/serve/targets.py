@@ -82,11 +82,22 @@ class RelayTarget:
 
 
 @dataclass(slots=True)
+class LoadedTarget:
+    """A target, the object loaded for it, and the channels whose platform tools were
+    fetched while it loaded: what a target loaded later is checked against."""
+
+    target: RelayTarget
+    obj: Any
+    fetched: list[str]
+
+
+@dataclass(slots=True)
 class ServedTarget:
     """A target and the adapter built for it."""
 
     target: RelayTarget
     adapter: Any
+    loaded: LoadedTarget | None = None
 
 
 def ensure_distinct(targets: list[RelayTarget]) -> None:
@@ -253,18 +264,41 @@ async def _call_factory(obj: Any) -> Any:
 
 async def load_for_targets(entrypoint: str, targets: list[RelayTarget]) -> list[Any]:
     """Load *entrypoint* once per target, each with the target's variables set."""
+    return [t.obj for t in await load_targets(entrypoint, targets)]
+
+
+async def load_targets(
+    entrypoint: str,
+    targets: list[RelayTarget],
+    *,
+    loaded: tuple[LoadedTarget, ...] = (),
+    fresh: bool = False,
+) -> list[LoadedTarget]:
+    """Load *entrypoint* once per target, each with the target's variables set.
+
+    *loaded* are the targets already loaded, when targets are added while the process
+    runs: what is loaded now is checked against them too. *fresh* executes the
+    entrypoint again for the first target too, as for every target after it: a target
+    added while the process runs must never get the object an earlier one was given,
+    even when no other target is loaded any more.
+    """
     from domyn.agents.integrations.domyn_platform_sdk import recording_tool_fetches
 
-    objects = []
-    fetches: list[list[str]] = []
+    new = []
     for index, target in enumerate(targets):
         with target_environment(target), recording_tool_fetches() as fetched:
-            objects.append(await load_entrypoint(entrypoint, fresh=index > 0))
-        fetches.append(fetched)
-    if len(objects) > 1:
-        ensure_separate(objects)
-        ensure_own_platform_tools(objects, targets, fetches)
-    return objects
+            obj = await load_entrypoint(entrypoint, fresh=fresh or bool(loaded) or index > 0)
+        new.append(LoadedTarget(target=target, obj=obj, fetched=fetched))
+    every = [*loaded, *new]
+    if len(every) > 1:
+        ensure_separate([t.obj for t in new], existing=[t.obj for t in loaded])
+        ensure_own_platform_tools(
+            [t.obj for t in every],
+            [t.target for t in every],
+            [t.fetched for t in every],
+            start=len(loaded),
+        )
+    return new
 
 
 # ---------------------------------------------------------------------------
@@ -304,19 +338,20 @@ _GRAPH_FIX = (
 
 
 def ensure_own_platform_tools(
-    objects: list[Any], targets: list[RelayTarget], fetches: list[list[str]]
+    objects: list[Any], targets: list[RelayTarget], fetches: list[list[str]], *, start: int = 0
 ) -> None:
     """Refuse a graph whose platform tools are not its target's.
 
     *fetches* holds, per target, the channels whose platform tools were fetched while
     it loaded. A graph's tools are bound into it when it is built, so they are its
     target's only when they were fetched then, for that target's channel. A graph that
-    fetches none while it is built is not checked.
+    fetches none while it is built is not checked. Only the targets from *start* on are
+    checked: those before are already serving, and were checked when they were loaded.
     """
     if not any(hasattr(obj, "ainvoke") for obj in objects):
         return
     first = targets[0]
-    for target, fetched in zip(targets, fetches, strict=True):
+    for target, fetched in list(zip(targets, fetches, strict=True))[start:]:
         other = next((channel for channel in fetched if channel != target.channel_id), None)
         if other is not None:
             raise TargetSetupError(
@@ -334,7 +369,7 @@ def ensure_own_platform_tools(
             )
 
 
-def ensure_separate(objects: list[Any]) -> None:
+def ensure_separate(objects: list[Any], *, existing: list[Any] | None = None) -> None:
     """Refuse what would be shared between targets, and copy their delegate tools.
 
     A graph that is the same object for two targets is refused. An agent object in two
@@ -343,12 +378,16 @@ def ensure_separate(objects: list[Any]) -> None:
     of the target that built it. Every ``DelegateTool`` is copied into the tree that holds it,
     as each adapter wires its own tree's tools to itself, and a tool shared between two
     trees would send every call through the adapter that wired it last.
+
+    *existing* are the objects of targets already serving: *objects* are checked against
+    them, and only the trees of *objects* get copies, as the serving ones are wired.
     """
     from domyn.agents.llm.domyn import DomynProvider
     from domyn.agents.tools import DelegateTool
 
     # The test build_adapter uses for a graph.
-    graphs = [obj for obj in objects if hasattr(obj, "ainvoke")]
+    every = [*(existing or []), *objects]
+    graphs = [obj for obj in every if hasattr(obj, "ainvoke")]
     if len({id(graph) for graph in graphs}) < len(graphs):
         raise TargetSetupError(
             "the LangGraph graph is the same object for two targets, so every space would "
@@ -358,7 +397,8 @@ def ensure_separate(objects: list[Any]) -> None:
 
     owner: dict[int, int] = {}
     model_owner: dict[int, int] = {}
-    for index, root in enumerate(objects):
+    copied_from = len(every) - len(objects)
+    for index, root in enumerate(every):
         for agent in _agent_tree(root):
             first = owner.setdefault(id(agent), index)
             if first != index:
@@ -380,10 +420,11 @@ def ensure_separate(objects: list[Any]) -> None:
                     f"the domyn model of agent '{agent.name}' is the same object for two "
                     f"targets, so every space would use the space of the first: {_FIX}"
                 )
-            agent.tools = [
-                tool.model_copy() if isinstance(tool, DelegateTool) else tool
-                for tool in agent.tools
-            ]
+            if index >= copied_from:
+                agent.tools = [
+                    tool.model_copy() if isinstance(tool, DelegateTool) else tool
+                    for tool in agent.tools
+                ]
 
 
 # ---------------------------------------------------------------------------
@@ -479,18 +520,22 @@ async def build_targets(
     api_key: str,
     max_concurrency: int,
     attach_new_tools: bool,
+    loaded: tuple[LoadedTarget, ...] = (),
+    fresh: bool = False,
 ) -> list[ServedTarget]:
-    """Load *entrypoint* for every target and build each one's adapter."""
+    """Load *entrypoint* for every target and build each one's adapter.
+
+    *loaded* and *fresh* are as for ``load_targets``.
+    """
     ensure_distinct(targets)
-    objects = await load_for_targets(entrypoint, targets)
     served = []
-    for target, obj in zip(targets, objects, strict=True):
+    for new in await load_targets(entrypoint, targets, loaded=loaded, fresh=fresh):
         adapter = await build_adapter(
-            obj,
-            target,
+            new.obj,
+            new.target,
             api_key=api_key,
             max_concurrency=max_concurrency,
             attach_new_tools=attach_new_tools,
         )
-        served.append(ServedTarget(target=target, adapter=adapter))
+        served.append(ServedTarget(target=new.target, adapter=adapter, loaded=new))
     return served
