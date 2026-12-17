@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from domyn.agents.core import ExecutionEventType, InteractionContext
 from domyn.agents.llm.base import LLMMessage
 from domyn.agents.llm.context_window import has_assumed_window, window_is_lower_bound
 from domyn.agents.logger import get_logger
@@ -41,6 +42,26 @@ def current_request_id(
         if is_request(m) and (own_requests is None or m.source_event_id in own_requests)
     ]
     return requests[-1].source_event_id if requests else None
+
+
+def own_request_ids(context: InteractionContext, agent_name: str) -> set[str]:
+    """Ids of the events that are this agent's own requests: the user's messages and the
+    tasks given to it (its ``AGENT_START``). A sub-agent's report, or a task one sub-agent
+    gave another, also reaches a caller without STOP as a user message, but is not its
+    request."""
+    visible = [*context.interaction_history, *context.conversation_history]
+    # Called outside a runner, the task can be in no history.
+    if context.agent_input:
+        visible.append(context.agent_input)
+    return {
+        event.event_id
+        for event in visible
+        if event.event_id
+        and (
+            event.event_type == ExecutionEventType.USER_INPUT
+            or (event.event_type == ExecutionEventType.AGENT_START and event.author == agent_name)
+        )
+    }
 
 
 class Exclusion(BaseModel):
