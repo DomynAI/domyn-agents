@@ -5,8 +5,9 @@ program, as a person does, so what only a real process shows is checked: option 
 exit codes, what is printed, a server that has to outlive the command that started it (and
 not hold its output pipes open), on Linux, macOS and Windows alike.
 
-It runs through ``cli_launcher.py``, which differs from ``domyn`` in two things only: the
-manifest it reads (the tiny model) and the ports it may take. The home folder is a temporary
+It runs through ``cli_launcher.py``, which differs from ``domyn`` in three things only: the
+manifest it reads (the tiny model), the cache it starts it with (f16, ``TINY_CACHE_FLAGS``)
+and the ports it may take. The home folder is a temporary
 one (``HOME``, and ``USERPROFILE`` on Windows), so nothing of a developer's is touched. Skipped
 unless ``DOMYN_REAL_ENGINE_TEST=1``, like ``test_real_engine.py``.
 """

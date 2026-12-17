@@ -78,7 +78,7 @@ class TestBuildingIt:
             LocalProvider.from_config(entry)
 
     def test_an_unknown_quant_is_refused_naming_the_ones_there_are(self) -> None:
-        with pytest.raises(ValidationError, match=r"no 'q2' quant \(it has: q8_0, bf16\)"):
+        with pytest.raises(ValidationError, match=r"no 'q2' quant \(it has: bf16, q8_0\)"):
             LLMProviderFactory.from_config(_wizard_entry(quant="q2"))
 
     @pytest.mark.parametrize("context", [8192, 524288])

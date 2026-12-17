@@ -21,7 +21,7 @@ posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 def _state(**changes: object) -> srv.ServerState:
     values: dict[str, object] = {
         "pid": 123, "port": 19001, "alias": "domyn-edge", "build": 13304, "quant": "q8_0",
-        "context": 65536, "kv_type": "f16", "variant": "metal", "model_path": "/m.gguf",
+        "context": 65536, "variant": "metal", "model_path": "/m.gguf",
         "idle_seconds": 900, "started_at": 1.0,
     }  # fmt: skip
     values.update(changes)

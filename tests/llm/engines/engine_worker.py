@@ -15,13 +15,15 @@ from pathlib import Path
 
 from domyn.agents.llm.engines import LocalEngine
 from domyn.agents.llm.engines import local_engine as engine_module
-from tests.llm.engines.tiny_model import TINY_CONTEXT, guarded, tiny_model
+from domyn.agents.llm.engines.fit import FitPlan
+from tests.llm.engines.tiny_model import TINY_CACHE_FLAGS, TINY_CONTEXT, guarded, tiny_model
 
 
 def main(engines: str, models: str, first_port: str, folder: str, number: str) -> None:
     # A llama-server of the machine's own would be used instead of the downloaded one.
     engine_module.on_path = lambda: None  # type: ignore[assignment]
     engine_module.download = guarded(engine_module.download)
+    FitPlan.cache_flags = TINY_CACHE_FLAGS  # type: ignore[misc]
     start = int(first_port)
     engine = LocalEngine(
         engines_dir=Path(engines),

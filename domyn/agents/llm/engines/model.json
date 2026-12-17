@@ -7,29 +7,22 @@
   "min_context": 16384,
   "sampling": {"temp": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0},
   "memory": {
-    "kv_bytes_per_token_f16": 100000,
+    "kv_bytes_per_token": 50000,
     "buffer_floor_mib": 300,
-    "buffer_bytes_per_token": 12800,
-    "q8_kv_above_context": 65536
+    "buffer_bytes_per_token": 12800
   },
   "files": [
-    {
-      "name": "domyn-edge-q8_0.gguf",
-      "quant": "q8_0",
-      "size": 4182475008,
-      "sha256": "2897a4f77956b9df0ebf7a674e88f5e8f3d4e18a0efbf377634bdcbfb1c13c72",
-      "weights_gib": 4.2,
-      "auto": true,
-      "evaluated": true
-    },
     {
       "name": "domyn-edge-bf16.gguf",
       "quant": "bf16",
       "size": 7865361408,
-      "sha256": "ce1af87f84cf4ddf7306daa3f8aaf1a3ba32b45b8df810219cd52c05e2203b8d",
-      "weights_gib": 7.9,
-      "auto": false,
-      "evaluated": true
+      "sha256": "ce1af87f84cf4ddf7306daa3f8aaf1a3ba32b45b8df810219cd52c05e2203b8d"
+    },
+    {
+      "name": "domyn-edge-q8_0.gguf",
+      "quant": "q8_0",
+      "size": 4182475008,
+      "sha256": "2897a4f77956b9df0ebf7a674e88f5e8f3d4e18a0efbf377634bdcbfb1c13c72"
     }
   ]
 }

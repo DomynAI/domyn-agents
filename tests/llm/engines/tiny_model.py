@@ -21,13 +21,16 @@ TINY_FILE = ModelFile(
     quant="tiny",
     size=1185376,
     sha256="270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d",
-    weights_bytes=2 * 1024 * 1024,
-    auto=False,
-    evaluated=False,
 )
 """A llama-architecture model of 260K parameters and a context of 512 tokens. Pinned by
 repository revision, size and checksum like the real one, so a changed or removed file
 fails the test instead of running something else."""
+
+TINY_CACHE_FLAGS: tuple[str, ...] = ()
+"""What the tiny model is started with in place of ``FitPlan.cache_flags``: nothing, so the
+default f16 cache. Its attention heads are 8 values wide and llama.cpp's q8_0 cache needs a
+multiple of 32, so with the q8_0 flags its server refuses to start. Domyn Edge's heads are
+wide enough; every process that starts the tiny model sets this for itself."""
 
 TINY_CONTEXT = 512
 """What the engine tests run with: the model's own context."""

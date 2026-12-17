@@ -106,7 +106,11 @@ def write_fake_llama(path: Path, *, build: int = 13304, memory_mib: int = 20000)
     return path
 
 
-def free_port_range(width: int = 20) -> range:
+PORT_BLOCK = 20
+
+
+def free_port_range(width: int = PORT_BLOCK) -> range:
     """Ports no other test worker, and not a real server in 19000-19099, will use."""
-    base = 30000 + (os.getpid() % 3000) * 10
-    return range(base, base + width)
+    # One block of PORT_BLOCK per worker, so two workers' ranges never overlap.
+    base = 30000 + (os.getpid() % 1500) * PORT_BLOCK
+    return range(base, base + min(width, PORT_BLOCK))

@@ -76,18 +76,18 @@ class TestChoosingIt:
             "name": "default_provider",
             "type": "local",
             "model_name": "domyn-edge",
-            "quant": "q8_0",
-            "context_window": 262144,
+            "quant": "bf16",
+            "context_window": 131072,
             "generation_params": {"max_tokens": 16000},
             "body": {"max_tokens": 16000},
         }
         text = " ".join(shown.split())
         for question in ("URL", "API key", "Context window", "quant:", "Checking whether"):
             assert question not in text
-        assert "Recommended for this machine: q8_0, 256k context, about 19.5 GiB" in text
-        assert "(3.9 GiB download)" in text
+        assert "Recommended for this machine: bf16, 128k context, about 15.0 GiB" in text
+        assert "(7.3 GiB download)" in text
         assert "Use the recommended setup?" in text
-        assert "Domyn Edge will run on this machine (q8_0, 256k context, about" in text
+        assert "Domyn Edge will run on this machine (bf16, 128k context, about" in text
         assert "downloaded on the first `domyn run`" in text
         assert "`domyn engine stop`" in text
 
@@ -101,8 +101,8 @@ class TestChoosingIt:
         assert (provider["quant"], provider["context_window"]) == ("bf16", 32768)
         text = " ".join(shown.split())
         assert "Domyn Edge quant:" in text
-        assert "q8_0 — 3.9 GiB download, about 6.0 GiB of memory at 16k tokens to 19.5" in text
-        assert "bf16 — 7.3 GiB download, about 9.7 GiB of memory at 16k tokens to 23.2" in text
+        assert "q8_0 — 3.9 GiB download, about 5.0 GiB of memory at 16k tokens to 19.2" in text
+        assert "bf16 — 7.3 GiB download, about 8.4 GiB of memory at 16k tokens to 22.7" in text
         assert "Context window (tokens, 16384 to 262144)" in text
         assert "Domyn Edge will run on this machine (bf16, 32k context" in text
 
@@ -125,7 +125,7 @@ class TestChoosingIt:
         result, shown = _run(theme, tmp_path, [*CUSTOM, "bf16", "262144"] + [""] * 30)
 
         text = " ".join(shown.split())
-        assert "bf16 with 262144 tokens of context needs about 23.2 GiB" in text
+        assert "bf16 with 262144 tokens of context needs about 22.7 GiB" in text
         assert "more than this machine has for it (about 25.2 GiB)" in text
         assert result is not None
         provider = result["llm_providers"][0]
@@ -247,7 +247,7 @@ class TestRunningSetupAgain:
         provider, _, _ = cfg.current_settings_from(first)
 
         assert (provider.type, provider.model_name, provider.url) == ("local", "domyn-edge", None)
-        assert (provider.quant, provider.context_window) == ("q8_0", 262144)
+        assert (provider.quant, provider.context_window) == ("bf16", 131072)
         assert cfg.is_configuration_v1_usable(first)
 
     def test_declined_it_opens_on_the_saved_quant_and_context(

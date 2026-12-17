@@ -32,11 +32,12 @@ from domyn.agents.llm.base import LLMMessage
 from domyn.agents.llm.engines import LocalEngine, LocalEngineError
 from domyn.agents.llm.engines import local_engine as engine_module
 from domyn.agents.llm.engines import server as srv
+from domyn.agents.llm.engines.fit import FitPlan
 from domyn.agents.llm.engines.hardware import detect
 from domyn.agents.llm.engines.manifest import load_llama_cpp
 
 from .fake_llama import free_port_range
-from .tiny_model import TINY_CONTEXT, TINY_FILE, guarded, real_only, tiny_model
+from .tiny_model import TINY_CACHE_FLAGS, TINY_CONTEXT, TINY_FILE, guarded, real_only, tiny_model
 
 pytestmark = real_only
 
@@ -247,6 +248,12 @@ REPO = Path(__file__).resolve().parents[3]
 def _only_small_downloads(monkeypatch: pytest.MonkeyPatch) -> None:
     """Nothing here may download the real model: see `tiny_model.guarded`."""
     monkeypatch.setattr(engine_module, "download", guarded(engine_module.download))
+
+
+@pytest.fixture(autouse=True)
+def _tiny_model_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tiny model cannot hold a q8_0 cache: see `tiny_model.TINY_CACHE_FLAGS`."""
+    monkeypatch.setattr(FitPlan, "cache_flags", TINY_CACHE_FLAGS)
 
 
 @pytest.fixture(scope="module")

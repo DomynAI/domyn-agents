@@ -48,12 +48,9 @@ def _tiny_model():
         quant="q8_0",
         size=len(MODEL_BYTES),
         sha256=hashlib.sha256(MODEL_BYTES).hexdigest(),
-        weights_bytes=GIB // 4,
-        auto=True,
-        evaluated=True,
     )
     # Never on disk in these tests: a quant other than the running one.
-    bf16 = dataclasses.replace(q8, name="domyn-edge-bf16.gguf", quant="bf16", auto=False)
+    bf16 = dataclasses.replace(q8, name="domyn-edge-bf16.gguf", quant="bf16")
     return dataclasses.replace(load_model(), files=(q8, bf16))
 
 
@@ -102,7 +99,7 @@ class TestStartingTheServer:
 
         assert (running.quant, running.context) == ("q8_0", 65536)
         state = srv.read_state(engine.state_file)
-        assert state is not None and (state.context, state.kv_type) == (65536, "f16")
+        assert state is not None and state.context == 65536
         assert (state.build, state.variant, state.quant) == (13304, "metal", "q8_0")
         with urllib.request.urlopen(f"http://127.0.0.1:{running.port}/props") as response:
             props = json.load(response)

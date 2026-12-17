@@ -48,16 +48,14 @@ class TestThePinnedFiles:
         assert len(model.revision) == 40
         for file in model.files:
             assert len(file.sha256) == 64
-            assert file.size > file.weights_bytes // 2
             url = model.file_url(file)
             assert (
                 url == f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{file.name}"
             )
 
-    def test_only_the_files_marked_automatic_are_chosen_without_being_asked(self) -> None:
+    def test_the_files_come_least_quantized_first(self) -> None:
         model = load_model()
-        assert [file.quant for file in model.ladder()] == ["q8_0"]
-        assert model.file_for("bf16") is not None and not model.file_for("bf16").auto
+        assert [file.quant for file in model.files] == ["bf16", "q8_0"]
         assert model.file_for("nope") is None
 
     def test_the_json_is_what_the_update_script_writes(self) -> None:
@@ -71,27 +69,33 @@ class TestThePinnedFiles:
 class TestWhatFits:
     model = load_model()
 
-    def test_a_big_machine_gets_the_whole_window_with_the_cache_halved(self) -> None:
-        plan = fitting.fit(self.model, 27 * GIB)
-        assert plan is not None
-        assert (plan.file.quant, plan.context, plan.kv_type) == ("q8_0", 262144, "q8_0")
-        assert plan.cache_flags == ("-ctk", "q8_0", "-ctv", "q8_0")
-        assert plan.need_bytes + fitting.headroom(27 * GIB) <= 27 * GIB
+    @pytest.mark.parametrize(
+        ("ram_gib", "expected"),
+        [
+            (12, None),
+            (16, ("q8_0", 65536)),
+            (18, ("q8_0", 65536)),
+            (24, ("bf16", 65536)),
+            (32, ("bf16", 131072)),
+            (36, ("bf16", 131072)),
+            (48, ("bf16", 262144)),
+            (64, ("bf16", 262144)),
+        ],
+    )
+    def test_bf16_is_tried_at_every_context_before_q8_0(
+        self, ram_gib: int, expected: tuple[str, int] | None
+    ) -> None:
+        budget = int(ram_gib * 0.7 * GIB)  # Hardware.coarse_budget
+        plan = fitting.fit(self.model, budget)
+        assert (plan and (plan.file.quant, plan.context)) == expected
+        if plan is not None:
+            assert plan.need_bytes + fitting.headroom(budget) <= budget
 
-    def test_a_smaller_machine_gets_a_smaller_window_not_a_refusal(self) -> None:
-        plans = [
-            fitting.fit(self.model, budget * MIB)
-            for budget in (24 * 1024, 12 * 1024, 9 * 1024, 8300)
-        ]
-        assert all(plan is not None for plan in plans)
-        contexts = [plan.context for plan in plans if plan is not None]
-        assert contexts == sorted(contexts, reverse=True)
-        assert contexts[0] > contexts[-1] >= self.model.min_context
-
-    def test_the_cache_is_only_halved_above_the_threshold(self) -> None:
-        plan = fitting.fit(self.model, 10 * GIB)
-        assert plan is not None and plan.context <= 65536 and plan.kv_type == "f16"
-        assert plan.cache_flags == ()
+    def test_the_cache_is_always_q8_0(self) -> None:
+        for budget in (10 * GIB, 40 * GIB):
+            plan = fitting.fit(self.model, budget)
+            assert plan is not None
+            assert plan.cache_flags == ("-ctk", "q8_0", "-ctv", "q8_0")
 
     def test_nothing_fits_below_the_smallest_requirement_and_something_does_at_it(self) -> None:
         needed = fitting.smallest_requirement(self.model)
@@ -99,23 +103,25 @@ class TestWhatFits:
         assert fitting.fit(self.model, needed - 256 * MIB) is None
         assert fitting.fit(self.model, 3 * GIB) is None
 
+    def test_the_smallest_requirement_of_a_named_quant_is_its_own(self) -> None:
+        needed = fitting.smallest_requirement(self.model, "bf16")
+        assert needed > fitting.smallest_requirement(self.model)
+        assert fitting.fit(self.model, needed, quant="bf16") is not None
+        assert fitting.fit(self.model, needed - 256 * MIB, quant="bf16") is None
+
     def test_headroom_is_a_floor_and_a_share(self) -> None:
         assert fitting.headroom(4 * GIB) == fitting.HEADROOM_FLOOR
         assert fitting.headroom(40 * GIB) == int(40 * GIB * fitting.HEADROOM_SHARE)
 
-    def test_a_named_quant_bypasses_the_automatic_ladder(self) -> None:
-        plan = fitting.fit(self.model, 40 * GIB, quant="bf16")
-        assert plan is not None and plan.file.quant == "bf16"
+    def test_a_named_quant_is_the_only_one_tried(self) -> None:
+        plan = fitting.fit(self.model, 40 * GIB, quant="q8_0")
+        assert plan is not None and plan.file.quant == "q8_0"
         assert fitting.fit(self.model, 40 * GIB, quant="missing") is None
-        assert fitting.fit(self.model, 9 * GIB, quant="bf16") is None
-
-    def test_the_context_can_be_capped(self) -> None:
-        plan = fitting.fit(self.model, 40 * GIB, max_context=32768)
-        assert plan is not None and plan.context == 32768
+        assert fitting.fit(self.model, 10 * GIB, quant="bf16") is None
 
     def test_the_estimate_grows_with_the_context(self) -> None:
-        file = self.model.files[0]
+        file = self.model.files[-1]
         needs = [fitting.need_bytes(self.model, file, c) for c in (16384, 65536, 262144)]
         assert needs == sorted(needs)
-        # The model card: ~11 GiB at 64k with an f16 cache.
-        assert 10 * GIB < needs[1] < 12.5 * GIB
+        # The model card, q8_0 weights and a q8_0 cache: ~20 GiB at 256k.
+        assert 18 * GIB < needs[2] < 21 * GIB

@@ -2352,7 +2352,10 @@ def _run_setup(
             for file in model.files
         }
         recommended = engine.recommend()
-        current = d.provider.quant or (recommended.file.quant if recommended else None)
+        # Nothing fits: open on the most quantized, the smallest.
+        current = d.provider.quant or (
+            recommended.file.quant if recommended else model.files[-1].quant
+        )
         chosen = _select(
             console,
             theme,

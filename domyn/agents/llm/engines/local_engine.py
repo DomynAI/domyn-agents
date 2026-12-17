@@ -40,7 +40,6 @@ from domyn.agents.llm.engines.fit import (
     FitPlan,
     fit,
     headroom,
-    kv_type_for,
     need_bytes,
     smallest_requirement,
 )
@@ -254,13 +253,7 @@ class LocalEngine:
                 f"Domyn Edge takes a context window from {self.model.min_context} to "
                 f"{self.model.max_context} tokens, not {context}."
             )
-        return FitPlan(
-            file,
-            context,
-            kv_type_for(self.model, context),
-            need_bytes(self.model, file, context),
-            budget,
-        )
+        return FitPlan(file, context, need_bytes(self.model, file, context), budget)
 
     def check_fits(self, quant: str | None = None) -> FitPlan:
         """``recommend``, raising ``DoesNotFitError`` with what is needed and what there is.
@@ -564,7 +557,6 @@ class LocalEngine:
             build=build_of(binary) or self.llama_cpp.build,
             quant=plan.file.quant,
             context=plan.context,
-            kv_type=plan.kv_type,
             variant=hardware.variant,
             model_path=str(path),
             idle_seconds=srv.IDLE_SECONDS,
@@ -628,7 +620,11 @@ class LocalEngine:
         """Stop the server. Whether one was running."""
         with srv.file_lock(self.lock_file):
             state = srv.read_state(self.state_file)
-            port = state.port if state is not None else srv.find_running(ENGINE_NAME, self.ports)
+            port: int | None
+            if state is not None:  # noqa: SIM108
+                port = state.port
+            else:
+                port = srv.find_running(ENGINE_NAME, self.ports)
             stopped = False
             if state is not None and state.pid:
                 stopped = srv.terminate(state.pid)

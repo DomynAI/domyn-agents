@@ -63,7 +63,6 @@ class ServerState:
     build: int
     quant: str
     context: int
-    kv_type: str
     variant: str
     model_path: str
     idle_seconds: int

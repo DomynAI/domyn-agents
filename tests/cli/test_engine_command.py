@@ -27,7 +27,7 @@ FAKE_HOME = Path("/home/x/.domyn")
 
 STATE = srv.ServerState(
     pid=42, port=19003, alias="domyn-edge", build=13304, quant="q8_0", context=262144,
-    kv_type="q8_0", variant="metal", model_path="/m", idle_seconds=900, started_at=0.0,
+    variant="metal", model_path="/m", idle_seconds=900, started_at=0.0,
 )  # fmt: skip
 
 
@@ -66,8 +66,8 @@ class FakeEngine:
         return LocalEngine(model=self.model).plan(quant, context)
 
     def install(self, **kwargs: Any) -> Any:
-        self._record("install", quant=kwargs.get("quant"))
-        return self.model.files[0]
+        self._record("install", quant=kwargs["quant"])
+        return self.model.file_for(kwargs["quant"])
 
     def ensure_running(self, **kwargs: Any) -> RunningServer:
         self._record(
