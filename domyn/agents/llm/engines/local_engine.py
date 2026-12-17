@@ -461,9 +461,10 @@ class LocalEngine:
             ) from exc
         if out.returncode != 0:
             detail = " | ".join((out.stderr or out.stdout).strip().splitlines()[-3:])
+            said = detail[:300] or f"it exited with code {out.returncode}"
             raise LocalEngineError(
-                f"the downloaded llama-server cannot run on this machine: {detail[:300]}."
-                f"{srv.explain_start_failure(detail)}"
+                f"the downloaded llama-server cannot run on this machine: {said}."
+                f"{srv.explain_start_failure(detail, out.returncode)}"
             )
 
     def _budget(self, binary: Path) -> int:
@@ -627,7 +628,7 @@ class LocalEngine:
         """Stop the server. Whether one was running."""
         with srv.file_lock(self.lock_file):
             state = srv.read_state(self.state_file)
-            port = state.port if state is not None else srv.find_running(ENGINE_NAME)
+            port = state.port if state is not None else srv.find_running(ENGINE_NAME, self.ports)
             stopped = False
             if state is not None and state.pid:
                 stopped = srv.terminate(state.pid)

@@ -381,3 +381,41 @@ class TestWhyAServerDied:
         log.write_text("\n".join(f"line {n}" for n in range(50)), encoding="utf-8")
         assert srv.log_tail(log, 2) == "line 48 | line 49"
         assert srv.log_tail(tmp_path / "missing.log") == ""
+
+
+class TestAWindowsLibraryThatIsMissing:
+    """A program that needs a DLL Windows cannot find ends at once with 0xC0000135 and
+    prints nothing: the exit code is all there is to say what happened. The Visual C++
+    runtime is what llama.cpp's Windows build needs from outside its own archive."""
+
+    @pytest.mark.parametrize("code", [0xC0000135, 3221225781, -1073741515])
+    def test_the_code_says_what_to_install_however_it_is_signed(self, code: int) -> None:
+        hint = srv.explain_start_failure("", code)
+
+        assert "Visual C++ Redistributable" in hint
+        assert "vc_redist.x64.exe" in hint and "vc_redist.arm64.exe" in hint
+
+    @pytest.mark.parametrize("code", [None, 0, 1, 127, 0xC0000005])
+    def test_another_code_says_nothing_of_it(self, code: int | None) -> None:
+        assert srv.explain_start_failure("", code) == ""
+
+    def test_a_server_that_ended_that_way_is_explained_without_a_word_in_its_log(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pid = srv.spawn([sys.executable, "-c", "raise SystemExit(1)"], tmp_path / "x.log")
+        # A POSIX exit status holds 8 bits, so the Windows code is put where it is read.
+        monkeypatch.setattr(srv, "exit_code", lambda _pid: 0xC0000135)
+
+        with pytest.raises(srv.ServerError) as raised:
+            srv.wait_until_healthy(free_port_range().start, pid, tmp_path / "x.log", timeout=10)
+
+        assert "Visual C++ Redistributable" in str(raised.value)
+
+    def test_the_exit_code_of_a_server_this_process_saw_end_is_kept(self, tmp_path: Path) -> None:
+        pid = srv.spawn([sys.executable, "-c", "raise SystemExit(7)"], tmp_path / "x.log")
+        deadline = time.monotonic() + 10
+        while srv.pid_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        assert srv.exit_code(pid) == 7
+        assert srv.exit_code(999999) is None

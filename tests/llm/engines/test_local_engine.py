@@ -13,6 +13,7 @@ import hashlib
 import json
 import sys
 import threading
+import time
 import urllib.request
 from pathlib import Path
 
@@ -186,9 +187,9 @@ class TestStartingTheServer:
             engine.engines_dir / "impostor.log",
         )
         try:
-            deadline = __import__("time").monotonic() + 10
-            while not srv.healthy(port) and __import__("time").monotonic() < deadline:
-                __import__("time").sleep(0.05)
+            deadline = time.monotonic() + 10
+            while not srv.healthy(port) and time.monotonic() < deadline:
+                time.sleep(0.05)
 
             running = engine.ensure_running(**RUN)
 
@@ -489,6 +490,25 @@ class TestADownloadedBinaryThatCannotRun:
         with pytest.raises(LocalEngineError, match=r"cannot run on this machine.*libgomp1"):
             bare.install(quant="q8_0")
 
+    def test_a_windows_binary_that_lacks_a_library_says_which_runtime_to_install(
+        self, engine: LocalEngine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Said at install, from the exit code alone: that process prints nothing."""
+        import subprocess
+
+        monkeypatch.setattr(
+            le.subprocess,
+            "run",
+            lambda *a, **k: subprocess.CompletedProcess(a, 3221225781, stdout="", stderr=""),
+        )
+
+        with pytest.raises(LocalEngineError) as raised:
+            engine._check_runs(Path("llama-server.exe"), engine.engines_dir)
+
+        message = str(raised.value)
+        assert "exited with code 3221225781" in message
+        assert "Visual C++ Redistributable" in message
+
     def test_a_binary_that_runs_passes(self, engine: LocalEngine) -> None:
         binary = engine.installed_engine()
         assert binary is not None
@@ -545,19 +565,13 @@ class TestStatusStopRemove:
             [str(stray), "--port", str(port), "--alias", "domyn-edge"], engine.engines_dir / "s.log"
         )
         try:
-            deadline = __import__("time").monotonic() + 10
-            while not srv.healthy(port) and __import__("time").monotonic() < deadline:
-                __import__("time").sleep(0.05)
-            # `stop` probes the real range: point it at the test's.
-            import domyn.agents.llm.engines.server as server_module
-
-            original = server_module.PORT_RANGE
-            server_module.find_running.__defaults__ = (engine.ports,)
-            try:
-                with pytest.raises(LocalEngineError, match="not recorded"):
-                    engine.stop()
-            finally:
-                server_module.find_running.__defaults__ = (original,)
+            deadline = time.monotonic() + 10
+            while not srv.healthy(port) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            # `stop` looks in the engine's own ports, never the real 19000-19099 where a
+            # server of a developer's may be running.
+            with pytest.raises(LocalEngineError, match="not recorded"):
+                engine.stop()
             assert srv.pid_alive(pid)
         finally:
             srv.terminate(pid, grace=5)

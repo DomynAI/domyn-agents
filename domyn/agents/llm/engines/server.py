@@ -109,13 +109,26 @@ waited for, and a zombie still answers ``kill(pid, 0)``: asking the ``Popen`` is
 only way to tell a server we started has gone."""
 
 
+_exit_codes: dict[int, int] = {}
+"""How each server this process started ended, kept when it is noticed: a start that
+fails says why from its exit code where the process printed nothing (Windows, for a
+library it could not load)."""
+
+
+def exit_code(pid: int) -> int | None:
+    """The exit code of a server this process started and saw end, else ``None``."""
+    return _exit_codes.get(pid)
+
+
 def pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
     child = _children.get(pid)
     if child is not None:
-        if child.poll() is None:
+        code = child.poll()
+        if code is None:
             return True
+        _exit_codes[pid] = code
         del _children[pid]
         return False
     if sys.platform == "win32":  # pragma: no cover - Windows only
@@ -316,8 +329,19 @@ def log_tail(log: Path, lines: int = 4) -> str:
     return " | ".join(line[:300] for line in last)
 
 
-def explain_start_failure(output: str) -> str:
-    """What to do about a start failure whose output is known to mean something."""
+STATUS_DLL_NOT_FOUND = 0xC0000135
+"""The exit code Windows gives a program that needs a DLL it cannot find. It prints
+nothing: the process just ends, so the code is all there is to read."""
+
+
+def explain_start_failure(output: str, exit_code: int | None = None) -> str:
+    """What to do about a start failure whose output or exit code is known to mean something."""
+    if exit_code is not None and exit_code & 0xFFFFFFFF == STATUS_DLL_NOT_FOUND:
+        return (
+            " Windows could not load a library llama.cpp needs: install the Microsoft Visual "
+            "C++ Redistributable (https://aka.ms/vs/17/release/vc_redist.x64.exe, or "
+            "vc_redist.arm64.exe on an ARM machine) and run again."
+        )
     if "libgomp" in output:
         return (
             " llama.cpp needs the OpenMP runtime: `apt install libgomp1` (Debian, Ubuntu) "
@@ -342,7 +366,8 @@ def wait_until_healthy(
             tail = log_tail(log)
             raise ServerError(
                 f"the server exited while starting"
-                f"{': ' + tail if tail else ''}.{explain_start_failure(tail)} Its log is {log}"
+                f"{': ' + tail if tail else ''}."
+                f"{explain_start_failure(tail, exit_code(pid))} Its log is {log}"
             )
         time.sleep(0.5)
     raise ServerError(f"the server did not become ready in {timeout:g} s; its log is {log}")
