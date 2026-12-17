@@ -393,7 +393,7 @@ class Repl:
         resumed: ConversationInfo | None = None,
         run_command: str = "domyn run",
         reload: Callable[[], Awaitable[tuple[Any, dict[str, Any]]]] | None = None,
-        prepare_agent: Callable[[Any], Awaitable[None]] | None = None,
+        prepare_agent: Callable[[Any], Awaitable[object]] | None = None,
         auto_approve: bool = False,
         single_turn: bool = False,
         datetime_format: str = "%Y-%m-%dT%H:%M:%S [%A]",

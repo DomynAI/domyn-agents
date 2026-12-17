@@ -3,8 +3,8 @@
 ``LocalEngine`` is the one entry point; the modules beside it do the parts (``fit``
 chooses what fits, ``transfer`` downloads, ``server`` runs the process). It is blocking,
 for a caller to run in a thread, and it never asks anything itself: whoever calls it
-passes ``allow_download`` and a ``confirm`` callback, so the REPL, a headless run and a
-test each decide in their own way.
+asks the person first if it wants to, and passes ``allow_download``, so the REPL, a
+headless run and a test each decide in their own way.
 
 What it keeps, all under the machine's ``~/.domyn`` and never a project's folder:
 
@@ -328,7 +328,6 @@ class LocalEngine:
         quant: str,
         context: int,
         allow_download: bool = False,
-        confirm: Callable[[list[Download]], bool] | None = None,
         on_notice: Notice | None = None,
         on_warning: Notice | None = None,
         on_progress: Progress | None = None,
@@ -339,15 +338,33 @@ class LocalEngine:
         A running one is used when it runs ``quant`` with ``context`` or more (more is said
         through ``on_warning``); any other raises ``ServerMismatchError``. Otherwise: the
         engine, the model, the process, with a warning when the estimate exceeds the
-        memory. ``allow_download`` or a ``confirm`` that says yes lets it download; with
-        neither, it raises ``DownloadNotAllowedError`` naming what is missing."""
+        memory. ``allow_download`` lets it download; without it, it raises
+        ``DownloadNotAllowedError`` naming what is missing."""
         plan = self.plan(quant, context)
         notice = on_notice or (lambda _message: None)
         warn = on_warning or (lambda _message: None)
         with srv.file_lock(self.lock_file):
             state = self.current()
             if state is not None:
-                self._accept(state, plan, warn)
+                # Used when it runs the same quant with at least the asked context. A larger
+                # context is used, and said, as it holds more memory than asked.
+                asked = f"{plan.file.quant}, {plan.context // 1024}k context"
+                running = f"{state.quant}, {state.context // 1024}k context"
+                if state.quant != plan.file.quant or state.context < plan.context:
+                    raise ServerMismatchError(
+                        f"Domyn Edge is already running with {running}, and this "
+                        f"configuration asks for {asked}. Stop it with `domyn engine stop` "
+                        "(ending any session using it), then run again."
+                    )
+                if state.context > plan.context:
+                    held = need_bytes(self.model, plan.file, state.context)
+                    warn(
+                        f"Domyn Edge is already running with {state.context // 1024}k "
+                        f"context; this configuration asks for {plan.context // 1024}k. Using "
+                        f"it, but it holds about {human(held)} of memory instead of "
+                        f"{human(plan.need_bytes)}. To run it at {plan.context // 1024}k: "
+                        "`domyn engine stop`, then run again."
+                    )
                 # Answering /health is not answering requests: a server whose GPU ran out
                 # of memory while loading (at its start, or reloading after it slept)
                 # fails every one. It is stopped, so the next session starts a new one.
@@ -374,79 +391,25 @@ class LocalEngine:
                     started_here=False,
                     pid=state.pid,
                 )
-            return self._start(
-                plan,
-                allow_download=allow_download,
-                confirm=confirm,
-                notice=notice,
-                warn=warn,
-                progress=on_progress,
-            )
-
-    def _accept(self, state: srv.ServerState, plan: FitPlan, warn: Notice) -> None:
-        """Whether the running server serves ``plan``: the same quant with at least its
-        context. A larger context is used, and said, as it holds more memory than asked."""
-        asked = f"{plan.file.quant}, {plan.context // 1024}k context"
-        running = f"{state.quant}, {state.context // 1024}k context"
-        if state.quant != plan.file.quant or state.context < plan.context:
-            raise ServerMismatchError(
-                f"Domyn Edge is already running with {running}, and this configuration asks "
-                f"for {asked}. Stop it with `domyn engine stop` (ending any session using "
-                "it), then run again."
-            )
-        if state.context > plan.context:
-            held = need_bytes(self.model, plan.file, state.context)
-            warn(
-                f"Domyn Edge is already running with {state.context // 1024}k context; this "
-                f"configuration asks for {plan.context // 1024}k. Using it, but it holds about "
-                f"{human(held)} of memory instead of {human(plan.need_bytes)}. To run it at "
-                f"{plan.context // 1024}k: `domyn engine stop`, then run again."
-            )
-
-    def _start(
-        self,
-        plan: FitPlan,
-        *,
-        allow_download: bool,
-        confirm: Callable[[list[Download]], bool] | None,
-        notice: Notice,
-        warn: Notice,
-        progress: Progress | None,
-    ) -> RunningServer:
-        hardware = self.hardware()
-        pending = self.pending_downloads(plan.file)
-        if pending:
-            self._permit(pending, allow_download, confirm)
-
-        binary = self._ensure_binary(notice, progress)
-        budget = self._budget(binary)
-        if budget > 0 and plan.need_bytes + headroom(budget) > budget:
-            warn(
-                f"Domyn Edge ({plan.file.quant}, {plan.context // 1024}k context) needs about "
-                f"{human(plan.need_bytes)} of memory and this machine has about "
-                f"{human(budget)} to give it. Starting anyway; if it is slow or fails, run "
-                "`domyn setup` to choose a smaller quant or context window."
-            )
-        path = self._ensure_model(plan.file, notice, progress)
-        return self._launch(binary, plan, path, hardware, notice)
-
-    @staticmethod
-    def _permit(
-        pending: list[Download],
-        allow_download: bool,
-        confirm: Callable[[list[Download]], bool] | None,
-    ) -> None:
-        if allow_download:
-            return
-        if confirm is not None:
-            if confirm(pending):
-                return
-            raise DownloadNotAllowedError("Domyn Edge was not downloaded.")
-        names = ", ".join(f"{item.what} ({human(item.size)})" for item in pending)
-        raise DownloadNotAllowedError(
-            f"Domyn Edge is not installed (missing: {names}). Run `domyn engine install`, "
-            "or pass --allow-local-download."
-        )
+            # No server running: the engine, the model, the process.
+            pending = self.pending_downloads(plan.file)
+            if pending and not allow_download:
+                names = ", ".join(f"{item.what} ({human(item.size)})" for item in pending)
+                raise DownloadNotAllowedError(
+                    f"Domyn Edge is not installed (missing: {names}). Run "
+                    "`domyn engine install`, or pass --allow-local-download."
+                )
+            binary = self._ensure_binary(notice, on_progress)
+            budget = self._budget(binary)
+            if budget > 0 and plan.need_bytes + headroom(budget) > budget:
+                warn(
+                    f"Domyn Edge ({plan.file.quant}, {plan.context // 1024}k context) needs "
+                    f"about {human(plan.need_bytes)} of memory and this machine has about "
+                    f"{human(budget)} to give it. Starting anyway; if it is slow or fails, run "
+                    "`domyn setup` to choose a smaller quant or context window."
+                )
+            path = self._ensure_model(plan.file, notice, on_progress)
+            return self._launch(binary, plan, path, self.hardware(), notice)
 
     def _ensure_binary(self, notice: Notice, progress: Progress | None) -> Path:
         existing = self.installed_engine()

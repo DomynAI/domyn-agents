@@ -423,18 +423,7 @@ class TestDownloads:
         assert "llama.cpp b13304" in message
         assert not (bare.engines_dir / "llama.cpp").exists()
 
-    def test_a_confirmation_that_says_no_downloads_nothing(self, bare: LocalEngine) -> None:
-        asked: list[list[le.Download]] = []
-
-        def refuse(pending: list[le.Download]) -> bool:
-            asked.append(pending)
-            return False
-
-        with pytest.raises(DownloadNotAllowedError, match="was not downloaded"):
-            bare.ensure_running(**RUN, confirm=refuse)
-        assert len(asked) == 1 and len(asked[0]) == 2
-
-    def test_a_confirmation_that_says_yes_goes_on_to_download(
+    def test_allowed_it_goes_on_to_download(
         self, bare: LocalEngine, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         downloaded: list[str] = []
@@ -446,7 +435,7 @@ class TestDownloads:
         monkeypatch.setattr(le, "download", fake_download)
 
         with pytest.raises(LocalEngineError, match="stopped for the test"):
-            bare.ensure_running(**RUN, confirm=lambda pending: True)
+            bare.ensure_running(**RUN, allow_download=True)
 
         assert downloaded and "ggml-org/llama.cpp" in downloaded[0]
 

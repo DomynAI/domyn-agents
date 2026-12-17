@@ -26,7 +26,6 @@ from domyn.agents.llm.base import (
 )
 from domyn.agents.llm.engines import (
     ENGINE_NAME,
-    Download,
     LocalEngine,
     LocalEngineError,
     RunningServer,
@@ -91,12 +90,11 @@ class LocalProvider(VLLMProvider):
     async def prepare(
         self,
         *,
+        engine: LocalEngine,
         allow_download: bool = False,
-        confirm: Callable[[list[Download]], bool] | None = None,
         on_notice: Callable[[str], None] | None = None,
         on_warning: Callable[[str], None] | None = None,
         on_progress: Callable[[str, int, int], None] | None = None,
-        engine: LocalEngine | None = None,
     ) -> RunningServer:
         """Find or start the server running ``quant`` with ``context_window``, and bind to it.
 
@@ -105,13 +103,11 @@ class LocalProvider(VLLMProvider):
         ``DownloadNotAllowedError``, a ``ServerError`` that failed to start) with a message
         for the person. A running server with a larger context is used, and the window
         stays the configuration's: the session compacts as it would anywhere else."""
-        engine = engine or LocalEngine()
         running = await asyncio.to_thread(
             engine.ensure_running,
             quant=self.quant,
             context=self.context_window,
             allow_download=allow_download,
-            confirm=confirm,
             on_notice=on_notice,
             on_warning=on_warning,
             on_progress=on_progress,
