@@ -878,7 +878,7 @@ class TestTheSummarizedSpanFallsOnCleanBoundaries:
         """The case the rule exists for: a span ending right after the calls would
         leave them unanswered, and the provider rejects that outright."""
         from domyn.agents.planner_strategy.context_management.compaction.messages import (
-            _clean_boundary,
+            clean_boundary,
         )
 
         sequence = [
@@ -897,10 +897,10 @@ class TestTheSummarizedSpanFallsOnCleanBoundaries:
             LLMMessage(role="tool", tool_call_id="c", name="t", content="done"),
             LLMMessage(role="assistant", content="finished"),
         ]
-        assert _clean_boundary(sequence, 1) is True, "before the call is fine"
-        assert _clean_boundary(sequence, 2) is False, "between the call and its result"
-        assert _clean_boundary(sequence, 3) is True, "after the result is fine"
-        assert _clean_boundary(sequence, 4) is True, "after a finished reply is fine"
+        assert clean_boundary(sequence, 1) is True, "before the call is fine"
+        assert clean_boundary(sequence, 2) is False, "between the call and its result"
+        assert clean_boundary(sequence, 3) is True, "after the result is fine"
+        assert clean_boundary(sequence, 4) is True, "after a finished reply is fine"
 
     @pytest.mark.asyncio
     async def test_a_tool_call_and_its_result_are_never_separated(self) -> None:

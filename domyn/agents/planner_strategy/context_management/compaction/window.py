@@ -6,10 +6,8 @@ from typing import Any
 from domyn.agents.llm.base import TokenUsage
 from domyn.agents.llm.context_window import (
     deployment_key,
-    doubt_assumed_window,
-    forget_assumed_window,
     has_assumed_window,
-    remember_stated_window,
+    positive_int,
 )
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
@@ -49,10 +47,7 @@ def _context_window(agent: Any) -> int | None:
     one-token window makes every conversation too long. An unknown window gets no
     invented threshold: better to stay inert than to infer.
     """
-    window = getattr(getattr(agent, "llm_provider", None), "context_window", None)
-    if isinstance(window, int) and not isinstance(window, bool) and window > 0:
-        return window
-    return None
+    return positive_int(getattr(getattr(agent, "llm_provider", None), "context_window", None))
 
 
 def _reserve(policy: "CompactionPolicy", agent: Any) -> int:
@@ -69,10 +64,7 @@ def _reserve(policy: "CompactionPolicy", agent: Any) -> int:
 
 def _reply_ceiling(agent: Any) -> int | None:
     """The provider's ``max_reply_tokens``, when it is a positive integer."""
-    limit = getattr(getattr(agent, "llm_provider", None), "max_reply_tokens", None)
-    if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
-        return limit
-    return None
+    return positive_int(getattr(getattr(agent, "llm_provider", None), "max_reply_tokens", None))
 
 
 _warned_reserves: set[tuple[Any, ...]] = set()
@@ -115,41 +107,6 @@ def _threshold_floor(policy: "CompactionPolicy", agent: Any, window: int, reserv
         f"cut short; {fix}."
     )
     return floor
-
-
-def _adopt_window(agent: Any, window: int | None) -> None:
-    """Make a window the provider stated in a rejection the agent's own.
-
-    Set on the provider rather than in the conversation: a window belongs to the
-    deployment, and every conversation on it benefits — and remembered for that
-    deployment (``remember_stated_window``), so a provider built again for the next
-    turn starts from it. Only ever lowered — a declared window larger than the real
-    one is the mistake the rejection just proved; a smaller one is a choice. An assumed
-    one is no choice, and is replaced whatever its size; a rejection that states none
-    makes it compact again (``doubt_assumed_window``).
-    """
-    provider = getattr(agent, "llm_provider", None)
-    if provider is None:
-        return
-    if not window or window <= 0:
-        doubt_assumed_window(provider)
-        return
-    remember_stated_window(provider, window)
-    declared = _context_window(agent)
-    if has_assumed_window(provider):
-        forget_assumed_window(provider)
-    elif declared is not None and declared <= window:
-        return
-    try:
-        provider.context_window = window
-    except Exception as exc:
-        # A provider that refuses the attribute keeps working as it did.
-        get_logger().debug(f"context window not adopted: {type(exc).__name__}: {exc}")
-        return
-    get_logger().info(
-        f"context window of {getattr(provider, 'model_name', 'the model')} learned from "
-        f"the provider's rejection: {window} tokens (declared: {declared or 'none'})"
-    )
 
 
 def _threshold(

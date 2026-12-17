@@ -76,6 +76,7 @@ class AgenticCompaction(CompactionStrategy):
     """
 
     type: ClassVar[str] = "agentic"
+    caps_threshold: ClassVar[bool] = False
 
     fallback: CompactionStrategy = Field(default_factory=lambda: default_fallback())
     """What happens at the threshold, when the model did not compact in time."""
@@ -136,8 +137,6 @@ class AgenticCompaction(CompactionStrategy):
         )
 
         return [COMPACT_CONTEXT]
-
-    caps_threshold: ClassVar[bool] = False
 
     def request_notice(self, plan: CompactionPlan) -> str | None:
         """The usage line, from ``usage_notice_share`` of the size to keep the context

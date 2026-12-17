@@ -16,13 +16,13 @@ from domyn.agents.planner_strategy.context_management.compaction.compactor impor
 from domyn.agents.planner_strategy.context_management.compaction.messages import SUMMARY_MARKER
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
 from domyn.agents.planner_strategy.context_management.compaction.state import (
+    SummarySpan,
     read_record,
     record_summary,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.summarizer import (
     ConversationSummarizer,
     SummaryReasoning,
-    _parse_summary,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.two_phase import (
     TwoPhaseCompaction,
@@ -30,8 +30,8 @@ from domyn.agents.planner_strategy.context_management.compaction.strategies.two_
 from domyn.agents.planner_strategy.context_management.compaction.summaries import (
     REASONING_SUMMARY_END,
     REASONING_SUMMARY_MARKER,
-    _restore_summary,
     _with_reasoning_summary,
+    restore_summaries,
 )
 
 AGENT = "Assistant"
@@ -198,6 +198,17 @@ class TestWhenItIsNotCarried:
         assert not any(REASONING_SUMMARY_MARKER in (m.reasoning_content or "") for m in out)
 
 
+def _restore_summary(
+    messages: list[LLMMessage],
+    summary: str,
+    event_ids: set[str],
+    reasoning: str | None = None,
+) -> list[LLMMessage]:
+    """``restore_summaries`` for one summary standing for ``event_ids``."""
+    span = SummarySpan(text=summary, reasoning=reasoning, event_ids=list(event_ids))
+    return restore_summaries(messages, [span])
+
+
 class TestWhereItGoes:
     def _messages(self) -> list[LLMMessage]:
         return [
@@ -259,22 +270,24 @@ class TestWhereItGoes:
 
 class TestReadingTheAnswer:
     def test_both_parts(self) -> None:
-        parsed = _parse_summary(TAGGED)
+        parsed = ConversationSummarizer._parse_summary(TAGGED)
 
         assert (parsed.text, parsed.reasoning) == (TEXT, THOUGHT)
 
     def test_unclosed_tags_end_at_the_next_part_or_the_end(self) -> None:
-        parsed = _parse_summary(f"<summary>{TEXT}<reasoning>{THOUGHT}")
+        parsed = ConversationSummarizer._parse_summary(f"<summary>{TEXT}<reasoning>{THOUGHT}")
 
         assert (parsed.text, parsed.reasoning) == (TEXT, THOUGHT)
 
     def test_no_summary_tag_is_the_text_less_the_reasoning(self) -> None:
-        parsed = _parse_summary(f"{TEXT}\n<reasoning>{THOUGHT}</reasoning>")
+        parsed = ConversationSummarizer._parse_summary(f"{TEXT}\n<reasoning>{THOUGHT}</reasoning>")
 
         assert (parsed.text, parsed.reasoning) == (TEXT, THOUGHT)
 
     def test_an_empty_reasoning_is_none(self) -> None:
-        parsed = _parse_summary(f"<summary>{TEXT}</summary><reasoning>  </reasoning>")
+        parsed = ConversationSummarizer._parse_summary(
+            f"<summary>{TEXT}</summary><reasoning>  </reasoning>"
+        )
 
         assert (parsed.text, parsed.reasoning) == (TEXT, None)
 

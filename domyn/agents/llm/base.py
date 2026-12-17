@@ -903,7 +903,7 @@ class BaseLLMProvider(BaseModel, ABC):
     def __setattr__(self, name: str, value: Any) -> None:
         """Lower the reply's ceiling again when the window arrives after construction:
         reported by the endpoint or the catalogue (`resolve_context_window`), assumed
-        by the CLI, or stated by a rejection (`_adopt_window`), which every one of them
+        by the CLI, or stated by a rejection (`adopt_stated_window`), which every one of them
         assigns to ``context_window``."""
         super().__setattr__(name, value)
         if name == "context_window":
@@ -996,6 +996,12 @@ class BaseLLMProvider(BaseModel, ABC):
         return (
             {"Authorization": f"Bearer {api_key}"} if isinstance(api_key, str) and api_key else {}
         )
+
+
+def sends_reasoning_back(provider: Any) -> bool:
+    """Whether ``provider`` sends the model's reasoning back to it
+    (``reasoning_key_in_use``): ``False`` for anything that is not a provider."""
+    return isinstance(getattr(provider, "reasoning_key_in_use", None), str)
 
 
 __all__ = [

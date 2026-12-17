@@ -13,7 +13,7 @@ from domyn.agents.llm.base import (
 )
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_management.compaction.messages import (
-    _is_request,
+    is_request,
     is_summary_message,
 )
 from domyn.agents.planner_strategy.context_management.compaction.plan import Budget
@@ -173,7 +173,7 @@ class ConversationSummarizer(BaseModel):
         transcript = self._transcript(messages, tokens_left, budget.estimator if budget else None)
         response = await llm_provider.generate(self._request(transcript, carry, focus))
         text = (getattr(response, "content", "") or "").strip()
-        summary = _parse_summary(text) if carry else Summary(text=text)
+        summary = self._parse_summary(text) if carry else Summary(text=text)
         if not summary.text:
             raise ValueError("the summarizer returned nothing")
         return summary
@@ -222,7 +222,7 @@ class ConversationSummarizer(BaseModel):
                 tokens_left -= min(tokens_left, tokens)
             if len(text) > chars:
                 chars_left -= min(chars_left, chars)
-                return _start_and_end(text, chars)
+                return self._start_and_end(text, chars)
             chars_left -= len(text)
             return text
 
@@ -286,7 +286,7 @@ class ConversationSummarizer(BaseModel):
         if not body:
             return ""
         if len(body) > self.max_chars_per_message and not (
-            _is_request(message) or is_summary_message(message)
+            is_request(message) or is_summary_message(message)
         ):
             body = body[: self.max_chars_per_message] + " …(truncated)"
         who = message.name or message.role
@@ -307,30 +307,30 @@ class ConversationSummarizer(BaseModel):
             raw = raw[: self.max_chars_per_call] + " …(truncated)"
         return f"{call.function.name}({raw})"
 
+    @staticmethod
+    def _parse_summary(text: str) -> Summary:
+        """The two parts of a summary written with `reasoning_prompt`.
 
-def _parse_summary(text: str) -> Summary:
-    """The two parts of a summary written with `reasoning_prompt`.
+        Forgiving, since this is a model's output: a missing closing tag ends a part
+        at the next one or at the end, and an answer with no `<summary>` tag is the
+        summary whole, less any `<reasoning>` part. A reasoning part that is missing or
+        empty is ``None``: the conversation's summary is still there to use.
+        """
+        found = _REASONING_TAG.search(text)
+        reasoning = found.group(1).strip() if found else ""
+        tagged = _SUMMARY_TAG.search(text)
+        if tagged:
+            body = tagged.group(1)
+        else:
+            body = text[: found.start()] + text[found.end() :] if found else text
+        return Summary(text=body.strip(), reasoning=reasoning or None)
 
-    Forgiving, since this is a model's output: a missing closing tag ends a part
-    at the next one or at the end, and an answer with no `<summary>` tag is the
-    summary whole, less any `<reasoning>` part. A reasoning part that is missing or
-    empty is ``None``: the conversation's summary is still there to use.
-    """
-    found = _REASONING_TAG.search(text)
-    reasoning = found.group(1).strip() if found else ""
-    tagged = _SUMMARY_TAG.search(text)
-    if tagged:
-        body = tagged.group(1)
-    else:
-        body = text[: found.start()] + text[found.end() :] if found else text
-    return Summary(text=body.strip(), reasoning=reasoning or None)
-
-
-def _start_and_end(text: str, size: int) -> str | None:
-    """``text`` in about ``size`` characters: its start and its end, with the count of
-    what was left out between them. ``None`` when not even a start and an end fit."""
-    half = (size - 60) // 2
-    if half <= 0:
-        return None
-    left_out = len(text) - 2 * half
-    return f"{text[:half]} …({left_out} characters left out)… {text[len(text) - half :]}"
+    @staticmethod
+    def _start_and_end(text: str, size: int) -> str | None:
+        """``text`` in about ``size`` characters: its start and its end, with the count of
+        what was left out between them. ``None`` when not even a start and an end fit."""
+        half = (size - 60) // 2
+        if half <= 0:
+            return None
+        left_out = len(text) - 2 * half
+        return f"{text[:half]} …({left_out} characters left out)… {text[len(text) - half :]}"
