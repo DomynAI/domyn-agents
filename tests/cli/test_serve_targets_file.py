@@ -4,6 +4,8 @@ following the file while it serves."""
 import asyncio
 import contextlib
 import json
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -155,7 +157,7 @@ class TestADrain:
         reports: list[int] = []
 
         drain = asyncio.create_task(adapter.drain(reports.append, every=0.02, tick=0.005))
-        await asyncio.sleep(0.06)
+        await _until(lambda: len(reports) >= 2)
         assert not drain.done()
         assert reports and set(reports) == {1}
 
@@ -237,6 +239,7 @@ class _Harness:
     def __init__(self, tmp_path: Path) -> None:
         self.path = tmp_path / "targets.yaml"
         self.built: list[list[str]] = []
+        self.built_at: list[float] = []
         self.loaded_against: list[int] = []
         self.fresh: list[bool] = []
         self.inners: dict[str, list[_Inner]] = {}
@@ -260,6 +263,7 @@ class _Harness:
         **_: Any,
     ) -> list[ServedTarget]:
         self.built.append([t.channel_id for t in targets])
+        self.built_at.append(time.monotonic())
         self.loaded_against.append(len(loaded))
         self.fresh.append(fresh)
         for target in targets:
@@ -310,6 +314,17 @@ def harness(tmp_path: Path) -> Any:
 async def _settle() -> None:
     for _ in range(5):
         await asyncio.sleep(0)
+
+
+async def _until(condition: Callable[[], object], seconds: float = 10.0) -> None:
+    """Wait until *condition* holds, for at most *seconds* of wall-clock time.
+
+    A deadline rather than a count of short sleeps: a sleep lasts longer on a slow or
+    Windows runner, where a fixed count ran out before the work was done.
+    """
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
 
 
 class TestTheSupervisor:
@@ -388,10 +403,7 @@ class TestTheSupervisor:
         harness.channels["b"][0].close.assert_not_awaited()
 
         inner_b.turns["c1"].set()
-        for _ in range(100):
-            if not sup.removing:
-                break
-            await asyncio.sleep(0.01)
+        await _until(lambda: not sup.removing)
         assert sup.removing == []
         harness.channels["b"][0].close.assert_awaited_once()
         assert "space s-b: stopped" in harness.said
@@ -414,10 +426,7 @@ class TestTheSupervisor:
         assert harness.built == [["a", "b"]]
 
         inner_b.turns["c1"].set()
-        for _ in range(100):
-            if not sup.removing:
-                break
-            await asyncio.sleep(0.01)
+        await _until(lambda: not sup.removing)
         await sup.reload()
 
         assert harness.built == [["a", "b"], ["b"]]
@@ -432,10 +441,7 @@ class TestTheSupervisor:
 
         harness.write("a", space="other")
         await sup.reload()  # removed: no turn runs, so it stops at once
-        for _ in range(100):
-            if not sup.removing:
-                break
-            await asyncio.sleep(0.01)
+        await _until(lambda: not sup.removing)
         await sup.reload()
 
         [target] = sup.serving
@@ -503,10 +509,7 @@ class TestTheSupervisor:
         running = asyncio.create_task(sup.run())
 
         harness.write("a", "b")
-        for _ in range(200):
-            if len(sup.serving) == 2:
-                break
-            await asyncio.sleep(0.01)
+        await _until(lambda: len(sup.serving) == 2)
 
         assert [t.channel_id for t in sup.serving] == ["a", "b"]
         running.cancel()
@@ -546,18 +549,12 @@ class TestTheSupervisor:
         harness.channels["a"][0].dies = True
         harness.fail.add("a")  # the platform is down when it is started again
         running = asyncio.create_task(sup.run())
-        for _ in range(100):
-            if len(harness.built) >= 3:
-                break
-            await asyncio.sleep(0.01)
+        await _until(lambda: len(harness.built) >= 3)
         assert len(harness.built) >= 3  # tried again at every poll, file unchanged
         assert sup.serving == []
 
         harness.fail.clear()
-        for _ in range(100):
-            if sup.serving:
-                break
-            await asyncio.sleep(0.01)
+        await _until(lambda: sup.serving)
 
         assert [t.channel_id for t in sup.serving] == ["a"]
         assert harness.said.count("not started again") == 1
@@ -673,14 +670,11 @@ class TestTheEndOfAWaitingTurnReachesTheRelay:
                 channel.send_event,
                 lambda event: channel.send_event_priority("c1", event),
             )
-            await asyncio.sleep(0.05)
+            await _until(lambda: len(sent) == 1)
             path.write_text("targets:\n  - {channel_id: b, space_id: s}\n")
             with patch.object(supervisor_module, "build_targets", AsyncMock(return_value=[])):
                 await sup.reload()
-                for _ in range(200):
-                    if not sup.removing:
-                        break
-                    await asyncio.sleep(0.01)
+                await _until(lambda: not sup.removing)
             await sup.close()
 
         kinds = [json.loads(payload)["event_type"] for payload in sent]
@@ -707,10 +701,7 @@ class TestARestartedSpace:
         sup._poll_seconds = 0.01
         await sup.start()
         running = asyncio.create_task(sup.run())
-        for _ in range(200):
-            if len(harness.built) >= 4:
-                break
-            await asyncio.sleep(0.01)
+        await _until(lambda: len(harness.built) >= 4)
 
         assert len(harness.built) >= 4
         assert len(alive) <= 1  # the latest server's, never one per restart
@@ -729,10 +720,13 @@ class TestARestartedSpace:
         sup._poll_seconds = 0.2
         await sup.start()
         running = asyncio.create_task(sup.run())
-        await asyncio.sleep(0.5)
+        await _until(lambda: len(harness.built) >= 3)
 
-        # Built at 0, then at most once per 0.2 s: never rebuilt in a loop.
-        assert 2 <= len(harness.built) <= 4
+        # Rebuilt, but never sooner than one poll after the last attempt: no tight loop.
+        # (The margin is for clocks that tick every ~16 ms, as on Windows.)
+        assert len(harness.built) >= 3
+        gaps = [b - a for a, b in zip(harness.built_at, harness.built_at[1:], strict=False)]
+        assert min(gaps) >= 0.2 - 0.05
         running.cancel()
         await asyncio.gather(running, return_exceptions=True)
         await sup.close()
@@ -813,10 +807,7 @@ class TestARemoval:
 
         harness.write("b")
         await sup.reload()
-        for _ in range(100):
-            if not sup.removing:
-                break
-            await asyncio.sleep(0.01)
+        await _until(lambda: not sup.removing)
 
         assert space.task.done()
         assert harness.inners["a"][0].closed
@@ -894,7 +885,7 @@ class TestTextFromTheFile:
         running = asyncio.create_task(sup.run())
 
         harness.path.write_text("targets:\n  - channel_id: [/abc\n")
-        await asyncio.sleep(0.1)
+        await _until(lambda: "[/abc" in harness.said)
 
         assert not running.done()
         assert [t.channel_id for t in sup.serving] == ["a"]
@@ -913,10 +904,7 @@ class TestTextFromTheFile:
         await sup.reload()  # refused: the space stays, and nothing is printed
         harness.path.write_text('targets:\n  - {channel_id: "[/d]", space_id: "[/x"}\n')
         await sup.reload()
-        for _ in range(100):
-            if not sup.removing:
-                break
-            await asyncio.sleep(0.01)
+        await _until(lambda: not sup.removing)
 
         assert "space [red]s[/]: stopped" in harness.said
         assert "space [/x: serving" in harness.said
@@ -933,7 +921,8 @@ class TestTextFromTheFile:
         sup.reload = AsyncMock(side_effect=RuntimeError("boom"))  # type: ignore[method-assign]
         running = asyncio.create_task(sup.run())
 
-        await asyncio.sleep(0.1)
+        await _until(lambda: "following" in harness.said)
+        await asyncio.sleep(0.05)  # more polls, each failing again
 
         assert not running.done()
         assert harness.said.count("following") == 1
