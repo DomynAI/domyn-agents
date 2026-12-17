@@ -7,10 +7,13 @@ tested without a model or a download. ``FAKE_LLAMA_ANSWER_FILE`` names a file ho
 ``error`` (a 500 "Compute error.", the GPU out of memory) or ``hang`` (no answer).
 """
 
+import functools
 import os
 import stat
 import sys
 from pathlib import Path
+
+from domyn.agents.llm.engines.server import port_is_free
 
 SCRIPT = """#!{python}
 import json
@@ -107,10 +110,31 @@ def write_fake_llama(path: Path, *, build: int = 13304, memory_mib: int = 20000)
 
 
 PORT_BLOCK = 20
+PORT_FLOOR = 20000
+PORT_CEILING = 32000
+"""Below Linux's ephemeral ports (32768 and up) and Windows' and macOS's dynamic ones (49152
+and up), where a system hands out ports to whatever asks, and above where a developer's
+own server lives (19000-19099)."""
 
 
+@functools.cache
 def free_port_range(width: int = PORT_BLOCK) -> range:
-    """Ports no other test worker, and not a real server in 19000-19099, will use."""
-    # One block of PORT_BLOCK per worker, so two workers' ranges never overlap.
-    base = 30000 + (os.getpid() % 1500) * PORT_BLOCK
-    return range(base, base + min(width, PORT_BLOCK))
+    """Ports a test may start servers on: no other test worker, and not a real server in
+    19000-19099, will use them, and the system lets a program bind every one of them.
+
+    A block of ``PORT_BLOCK`` per worker (from its process id), so two workers' ranges do not
+    overlap. A block that cannot be bound is passed over for another a long step away, not
+    the next one, which a neighbouring worker may have: Windows reserves ranges of ports
+    (Hyper-V, WinNAT) and refuses a bind there with WinError 10013, which is how the engine
+    sees it too, as a port taken. The answer is kept: asked again, a test must get the ports
+    it was given, even once one of its own servers is on them.
+    """
+    width = min(width, PORT_BLOCK)
+    blocks = (PORT_CEILING - PORT_FLOOR) // PORT_BLOCK
+    first = os.getpid() % blocks
+    for step in range(blocks):
+        start = PORT_FLOOR + ((first + step * 97) % blocks) * PORT_BLOCK
+        candidate = range(start, start + width)
+        if all(port_is_free(port) for port in candidate):
+            return candidate
+    raise RuntimeError(f"no block of {width} free ports between {PORT_FLOOR} and {PORT_CEILING}")
