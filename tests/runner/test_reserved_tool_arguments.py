@@ -455,13 +455,13 @@ def test_every_key_the_runner_keeps_in_state_is_protected() -> None:
     from domyn.agents.decisions.context import STATE_KEY as IRRELEVANT
     from domyn.agents.decisions.sensitivity import STATE_KEY as SENSITIVITY
     from domyn.agents.decisions.tools import STATE_KEY as TOOL_VISIBILITY
-    from domyn.agents.planner_strategy.context_management.budget import (
-        CONTEXT_USAGE_METADATA_KEY,
-    )
-    from domyn.agents.planner_strategy.context_management.compaction import (
+    from domyn.agents.planner_strategy.context_management.compaction.state import (
         _ANCHORS_KEY,
         _DECLINED_KEY,
         _RECORDS_KEY,
+    )
+    from domyn.agents.planner_strategy.context_management.compaction.usage import (
+        CONTEXT_USAGE_METADATA_KEY,
     )
     from domyn.agents.runner import HELD_TOOL_CALLS_KEY, RUNNING_TURN_KEY
     from domyn.agents.runner.branches import WAITING_BRANCHES_KEY

@@ -9,10 +9,12 @@ it does not treat expensive things as free.
 import pytest
 
 from domyn.agents.llm import LLMMessage, LLMToolCall, ToolCallFunction
-from domyn.agents.planner_strategy.context_management.budget import (
-    ContextUsage,
+from domyn.agents.planner_strategy.context_management.compaction.estimation import (
     HeuristicEstimator,
     TokenEstimator,
+)
+from domyn.agents.planner_strategy.context_management.compaction.usage import (
+    ContextUsage,
     measure,
 )
 
@@ -211,7 +213,7 @@ class TestNothingIsInferredFromAModelName:
 def test_the_usage_metadata_key_is_not_private() -> None:
     """No `_` prefix: it is telemetry a front-end must read, not a secret to be
     stripped before leaving the process."""
-    from domyn.agents.planner_strategy.context_management.budget import (
+    from domyn.agents.planner_strategy.context_management.compaction.usage import (
         CONTEXT_USAGE_METADATA_KEY,
     )
 

@@ -54,7 +54,7 @@ from domyn.agents.llm.context_window import (
 from domyn.agents.loader import interpolate_env_vars
 from domyn.agents.logger import get_logger
 from domyn.agents.memory.managers.base import MemoryExecutionMode
-from domyn.agents.planner_strategy.context_management.compaction import CompactionConfig
+from domyn.agents.planner_strategy.context_management.compaction.config import CompactionConfig
 from domyn.agents.resources.source_entries import combine_sources, combined_source
 from domyn.agents.skills import LocalDirSkillSource
 from domyn.agents.skills.catalog import BUILTIN_SKILLS_ROOT

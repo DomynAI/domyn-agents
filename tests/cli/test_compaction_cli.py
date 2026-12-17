@@ -22,9 +22,11 @@ from domyn.agents.planner_strategy import (
     Compactor,
     PruneOnlyCompaction,
 )
-from domyn.agents.planner_strategy.context_management.compaction import (
-    DEFAULT_RESERVE_TOKENS,
+from domyn.agents.planner_strategy.context_management.compaction.strategies.two_phase import (
     TwoPhaseCompaction,
+)
+from domyn.agents.planner_strategy.context_management.compaction.window import (
+    DEFAULT_RESERVE_TOKENS,
 )
 
 
@@ -780,7 +782,7 @@ class TestTheShareShownIsOfWhatTheModelTook:
 
     def test_a_request_the_model_did_not_answer_is_not_shown(self) -> None:
         """Rejected, it does not describe the conversation: left out, or not taken."""
-        from domyn.agents.planner_strategy.context_management.budget import ContextUsage
+        from domyn.agents.planner_strategy.context_management.compaction.usage import ContextUsage
         from tests.cli.test_repl_session import _repl
 
         repl, _ = _repl()
@@ -808,7 +810,7 @@ class TestTheShareShownIsOfWhatTheModelTook:
         assert repl._state.last_usage.total_tokens == 1_000
 
     def test_two_copies_of_one_agent_called_together_keep_their_own(self) -> None:
-        from domyn.agents.planner_strategy.context_management.budget import ContextUsage
+        from domyn.agents.planner_strategy.context_management.compaction.usage import ContextUsage
         from tests.cli.test_repl_session import _repl
 
         repl, _ = _repl()

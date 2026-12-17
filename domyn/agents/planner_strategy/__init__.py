@@ -138,9 +138,9 @@ def _resolve_compactor_config(compactor_cfg: Any) -> Any:
     passes through unchanged (the in-Python construction path), and nothing
     at all falls back to the framework default (`agentic`).
     """
-    from domyn.agents.planner_strategy.context_management.compaction import (
+    from domyn.agents.planner_strategy.context_management.compaction.compactor import Compactor
+    from domyn.agents.planner_strategy.context_management.compaction.config import (
         CompactionConfig,
-        Compactor,
         build_compactor,
     )
 
@@ -263,28 +263,30 @@ _LAZY_EXPORTS = {
     "ReactPlannerStrategy": "domyn.agents.planner_strategy.react",
     "ToolUsePlannerStrategy": "domyn.agents.planner_strategy.tool_use",
     "ToolUseWithThoughtPlannerStrategy": "domyn.agents.planner_strategy.tool_use_thought",
-    "AgenticCompaction": "domyn.agents.planner_strategy.context_management.compaction",
-    "Compactor": "domyn.agents.planner_strategy.context_management.compaction",
-    "CompactionPolicy": "domyn.agents.planner_strategy.context_management.compaction",
-    "PruneOnlyCompaction": "domyn.agents.planner_strategy.context_management.compaction",
-    "HeuristicEstimator": "domyn.agents.planner_strategy.context_management.budget",
+    "AgenticCompaction": "domyn.agents.planner_strategy.context_management.compaction.strategies.agentic",
+    "Compactor": "domyn.agents.planner_strategy.context_management.compaction.compactor",
+    "CompactionPolicy": "domyn.agents.planner_strategy.context_management.compaction.policy",
+    "PruneOnlyCompaction": "domyn.agents.planner_strategy.context_management.compaction.strategies.prune_only",
+    "HeuristicEstimator": "domyn.agents.planner_strategy.context_management.compaction.estimation",
     "ToolUseContextManager": "domyn.agents.planner_strategy.context_management.tool_use",
     "ToolUseWithThoughtContextManager": "domyn.agents.planner_strategy.context_management.tool_use",
     "JSONPrompting": "domyn.agents.planner_strategy.prompting.json_prompting",
 }
 
 if TYPE_CHECKING:
-    from domyn.agents.planner_strategy.context_management.budget import (
+    from domyn.agents.planner_strategy.context_management.compaction.compactor import (
+        Compactor as Compactor,
+    )
+    from domyn.agents.planner_strategy.context_management.compaction.estimation import (
         HeuristicEstimator as HeuristicEstimator,
     )
-    from domyn.agents.planner_strategy.context_management.compaction import (
-        AgenticCompaction as AgenticCompaction,
-    )
-    from domyn.agents.planner_strategy.context_management.compaction import (
+    from domyn.agents.planner_strategy.context_management.compaction.policy import (
         CompactionPolicy as CompactionPolicy,
     )
-    from domyn.agents.planner_strategy.context_management.compaction import Compactor as Compactor
-    from domyn.agents.planner_strategy.context_management.compaction import (
+    from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
+        AgenticCompaction as AgenticCompaction,
+    )
+    from domyn.agents.planner_strategy.context_management.compaction.strategies.prune_only import (
         PruneOnlyCompaction as PruneOnlyCompaction,
     )
     from domyn.agents.planner_strategy.context_management.tool_use import (

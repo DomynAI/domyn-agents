@@ -160,12 +160,12 @@ def _forget_context_windows() -> None:
     The compaction's record of the reserves it warned about is cleared for the same
     reason: a test expecting the warning would miss it after another had raised it.
     """
-    from domyn.agents.planner_strategy.context_management import compaction
+    from domyn.agents.planner_strategy.context_management.compaction import window
 
     context_window._answers.clear()
     context_window._stated.clear()
     context_window._assumed.clear()
-    compaction._warned_reserves.clear()
+    window._warned_reserves.clear()
 
 
 @pytest.fixture(autouse=True)
