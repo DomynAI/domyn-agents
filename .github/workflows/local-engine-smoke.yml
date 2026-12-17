@@ -10,8 +10,9 @@ name: Local engine smoke
 # 4 GB one (a guard in the tests refuses any file over 100 MB), checks both by checksum, starts
 # the server detached, sends a request, lets a second engine find and share it, stops it, starts
 # it again, removes everything. It also starts three processes at once (the lock between
-# processes), kills a server, feeds it a corrupt model and a taken port, and drives `domyn run`
-# and `domyn engine` as real programs. A few minutes per system.
+# processes), kills a server, feeds it a corrupt model and a taken port, and drives `domyn run`,
+# `domyn run-headless` (the entry point meant for CI and scripts) and `domyn engine` as
+# real programs. A few minutes per system.
 #
 # Not a required check: it needs the network (GitHub releases, Hugging Face), and a hiccup there
 # must not block a pull request. It runs nightly, by hand, and on a pull request that touches
