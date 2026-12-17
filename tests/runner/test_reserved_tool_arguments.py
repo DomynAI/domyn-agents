@@ -465,6 +465,7 @@ def test_every_key_the_runner_keeps_in_state_is_protected() -> None:
     )
     from domyn.agents.runner import HELD_TOOL_CALLS_KEY, RUNNING_TURN_KEY
     from domyn.agents.runner.branches import WAITING_BRANCHES_KEY
+    from domyn.agents.runner.relay_cursor import RELAY_CURSORS_KEY, RELAY_REQUESTS_KEY
 
     assert {
         APPROVALS,
@@ -478,6 +479,8 @@ def test_every_key_the_runner_keeps_in_state_is_protected() -> None:
         HELD_TOOL_CALLS_KEY,
         RUNNING_TURN_KEY,
         WAITING_BRANCHES_KEY,
+        RELAY_CURSORS_KEY,
+        RELAY_REQUESTS_KEY,
         "summaries",
     } <= RUNNER_STATE_KEYS
 

@@ -291,7 +291,9 @@ async def _run_ws_execute(context: InteractionContext) -> list[BaseEvent]:
     transport = WebSocketTransport(ws_url="ws://test")
     sent: list[BaseEvent] = []
 
-    async def _terminal_relay(ws: Any, agent_name: str) -> AsyncGenerator[BaseEvent, None]:
+    async def _terminal_relay(
+        ws: Any, agent_name: str, cursor: Any
+    ) -> AsyncGenerator[BaseEvent, None]:
         yield BaseEvent(
             event_type=ExecutionEventType.AGENT_END,
             author="remote",
@@ -398,7 +400,9 @@ async def _run_ws_execute_raw(
     transport = WebSocketTransport(ws_url="ws://test")
     sent: list[str] = []
 
-    async def _terminal_relay(ws: Any, agent_name: str) -> AsyncGenerator[BaseEvent, None]:
+    async def _terminal_relay(
+        ws: Any, agent_name: str, cursor: Any
+    ) -> AsyncGenerator[BaseEvent, None]:
         yield BaseEvent(
             event_type=ExecutionEventType.AGENT_END,
             author="remote",

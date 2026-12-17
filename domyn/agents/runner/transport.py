@@ -118,20 +118,21 @@ class RunnerTransport(ABC):
     #
     # The relay is at-least-once and its retained log is keyed by *channel*, which is
     # deterministic per (conversation, agent) and therefore shared by every turn of a
-    # conversation. On any (re)connect without a resume cursor it replays the whole
-    # retained window. The transport is the authoritative place that guarantees the
-    # runner sees each event once, and it does so on two complementary axes:
+    # conversation, and by every delegation to that agent within one turn. On a
+    # (re)connect it replays what its log holds after the resume cursor, and the whole
+    # retained window when there is no cursor, or one it does not know. The cursor, and
+    # what tells a leftover of the previous delegation from this one's events, are kept
+    # across delegations in `runner/relay_cursor.py`. What they let through is filtered
+    # on two axes:
     #
-    #   * ``_is_current_turn`` — CROSS-turn replays. A transport instance does not
-    #     survive a turn (callers may rebuild it per turn), so
-    #     nothing can carry a cursor or a seen-set into the next turn; the filter is
-    #     stateless instead, keyed on the ``turn_id`` every producer stamps on its
-    #     outbound events.
-    #   * ``_mark_seen`` — INTRA-turn replays (mid-turn reconnect, ``pause_receiving``
-    #     then reopen). These carry the current ``turn_id`` and so pass the turn filter.
-    #     The seen-set is a plain local created inside each transport's ``execute()``
-    #     (seeded from ``context.interaction_history`` so it survives a fresh-transport
-    #     resume), so there is no per-conversation keying and no cleanup.
+    #   * ``_is_current_turn`` — CROSS-turn replays, when the cursor is missing (the
+    #     first delegation of a conversation) or has left the relay's window. Stateless,
+    #     keyed on the ``turn_id`` every producer stamps on its outbound events.
+    #   * ``_mark_seen`` — INTRA-turn replays the cursor does not prevent (an at-least-
+    #     once redelivery). The seen-set is a plain local created inside each
+    #     transport's ``execute()`` (seeded from ``context.interaction_history`` so it
+    #     survives a fresh-transport resume), so there is no per-conversation keying and
+    #     no cleanup.
     #
     # Both helpers are stateless; the state they operate on is owned by ``execute()``.
 

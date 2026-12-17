@@ -95,7 +95,9 @@ class TestCrossConversationIsolation:
         relay_fns = [mock_relay_a, mock_relay_b]
         relay_idx = {"i": 0}
 
-        def relay_dispatcher(ws: Any, agent_name: str) -> AsyncGenerator[BaseEvent, None]:
+        def relay_dispatcher(
+            ws: Any, agent_name: str, cursor: Any
+        ) -> AsyncGenerator[BaseEvent, None]:
             fn = relay_fns[relay_idx["i"]]
             relay_idx["i"] += 1
             return fn(ws, agent_name)
@@ -217,7 +219,7 @@ class TestCrossConversationIsolation:
         )
 
         async def mock_relay_immediate_end(
-            ws: Any, agent_name: str
+            ws: Any, agent_name: str, cursor: Any
         ) -> AsyncGenerator[BaseEvent, None]:
             yield BaseEvent(
                 event_type=ExecutionEventType.AGENT_END,
@@ -265,7 +267,9 @@ class TestWebSocketDedup:
         transport = WebSocketTransport(ws_url="ws://test")
         ctx = create_test_context(conversation_id="conv-dedup")
 
-        async def mock_relay_with_dup(ws: Any, agent_name: str) -> AsyncGenerator[BaseEvent, None]:
+        async def mock_relay_with_dup(
+            ws: Any, agent_name: str, cursor: Any
+        ) -> AsyncGenerator[BaseEvent, None]:
             yield BaseEvent(
                 event_type=ExecutionEventType.RESPONSE,
                 author="remote",
@@ -341,10 +345,14 @@ class TestWebSocketReplayParity:
         batches = [[tool_start], [final]]
         idx = {"i": 0}
 
-        async def mock_relay(ws: Any, agent_name: str) -> AsyncGenerator[BaseEvent, None]:
+        async def mock_relay(
+            ws: Any, agent_name: str, cursor: Any
+        ) -> AsyncGenerator[BaseEvent, None]:
             batch = batches[idx["i"]]
             idx["i"] += 1
             for ev in batch:
+                # What the real _relay does for every event it reads off the wire.
+                cursor.advance(ev)
                 yield ev
 
         call_headers: list[dict] = []
@@ -389,7 +397,9 @@ class TestWebSocketReplayParity:
         batches = [[tool_start], [replay, final]]
         idx = {"i": 0}
 
-        async def mock_relay(ws: Any, agent_name: str) -> AsyncGenerator[BaseEvent, None]:
+        async def mock_relay(
+            ws: Any, agent_name: str, cursor: Any
+        ) -> AsyncGenerator[BaseEvent, None]:
             batch = batches[idx["i"]]
             idx["i"] += 1
             for ev in batch:
@@ -427,7 +437,9 @@ class TestWebSocketTurnFilter:
     async def _run(self, events: list[BaseEvent], ctx: InteractionContext) -> list[str]:
         transport = WebSocketTransport(ws_url="ws://test")
 
-        async def mock_relay(ws: Any, agent_name: str) -> AsyncGenerator[BaseEvent, None]:
+        async def mock_relay(
+            ws: Any, agent_name: str, cursor: Any
+        ) -> AsyncGenerator[BaseEvent, None]:
             for ev in events:
                 yield ev
 
