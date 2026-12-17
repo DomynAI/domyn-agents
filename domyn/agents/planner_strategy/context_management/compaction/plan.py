@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from domyn.agents.llm.base import LLMMessage
 from domyn.agents.planner_strategy.context_management.compaction.counts import rescale
+from domyn.agents.planner_strategy.context_management.compaction.state import SummarySpan
 from domyn.agents.planner_strategy.context_management.compaction.window import compaction_threshold
 
 
@@ -66,7 +67,7 @@ class Budget(BaseModel):
         """The whole request built on ``messages`` instead: estimated, plus the share of
         the correction that belongs to the text they kept. ``current_tokens`` on the
         conversation measured, and the number the next request starts from (the count
-        is carried over the compaction, see ``Compactor.run``)."""
+        is carried over the compaction, see ``Compactor.persist``)."""
         conversation = int(self.estimator.estimate_messages(messages))
         correction, _ = rescale(
             self.correction_tokens,
@@ -144,6 +145,20 @@ class CompactionOutcome(BaseModel):
         default=None,
         description="Readable line about what was done, for the user and the logs.",
     )
+
+    @property
+    def summary_span(self) -> SummarySpan | None:
+        """The summary, for the record to keep: ``None`` without one."""
+        if not self.summary or not self.summarized_event_ids:
+            return None
+        span = SummarySpan(
+            text=self.summary,
+            reasoning=self.reasoning_summary,
+            event_ids=self.summarized_event_ids,
+        )
+        if self.summary_id:
+            span.id = self.summary_id
+        return span
 
 
 class CompactionPlan(BaseModel):

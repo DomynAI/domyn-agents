@@ -10,28 +10,12 @@ from domyn.agents.llm.base import LLMMessage
 from domyn.agents.llm.context_window import has_assumed_window, window_is_lower_bound
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_management.compaction.estimation import TokenEstimator
-from domyn.agents.planner_strategy.context_management.compaction.messages import is_request
-from domyn.agents.planner_strategy.context_management.compaction.state import (
-    read_record,
-    record_exclusion,
+from domyn.agents.planner_strategy.context_management.compaction.ledger import (
+    Ledger,
+    with_exclusion_notes,
 )
+from domyn.agents.planner_strategy.context_management.compaction.messages import is_request
 from domyn.agents.planner_strategy.context_management.compaction.window import context_window_of
-
-
-def with_exclusion_notes(messages: list[LLMMessage], excluded: dict[str, int]) -> list[LLMMessage]:
-    """``messages`` with each one in ``excluded`` replaced by a line saying it was not sent."""
-    out: list[LLMMessage] = []
-    for message in messages:
-        tokens = excluded.get(message.source_event_id or "")
-        if tokens is None:
-            out.append(message)
-            continue
-        text = (
-            f"[A message was here, about {tokens:,} tokens long. It did not fit "
-            "the model's context window, so it was not sent: only this note is left of it.]"
-        )
-        out.append(message.model_copy(update={"content": text}))
-    return out
 
 
 class ExclusionError(StrEnum):
@@ -77,12 +61,13 @@ class Exclusion(BaseModel):
 
 class OversizeGuard:
     """Finds the messages no request can carry and leaves them out, recording them so
-    every later request does too (``with_exclusion_notes``). Returns values, never
-    events."""
+    every later request does too (``with_exclusion_notes``) in ``ledger``. Returns
+    values, never events."""
 
-    def __init__(self, estimator: TokenEstimator, active: bool) -> None:
+    def __init__(self, estimator: TokenEstimator, active: bool, ledger: Ledger) -> None:
         self.estimator = estimator
         self.active = active
+        self.ledger = ledger
 
     def oversized(
         self,
@@ -168,7 +153,7 @@ class OversizeGuard:
         only otherwise. The window is quoted only when stated."""
         oversized = self.oversized(messages, agent, tool_defs, turn_context, window, window_stated)
         # Already a note: excluded again, nothing would change and the retry would loop.
-        done = read_record(state, key).excluded
+        done = self.ledger.record(state, key).excluded
         oversized = {k: v for k, v in oversized.items() if k not in done}
         if not oversized:
             return messages, None
@@ -205,7 +190,7 @@ class OversizeGuard:
             and is_request(last)
             and tokens > rejected_tokens // 2
             # Already a note: excluded again, nothing would change and the retry would loop.
-            and last.source_event_id not in read_record(state, key).excluded
+            and last.source_event_id not in self.ledger.record(state, key).excluded
         ):
             excluded = {last.source_event_id: tokens}
             self.exclude(conversation, excluded, state, key)
@@ -223,9 +208,9 @@ class OversizeGuard:
         key: str,
     ) -> list[LLMMessage]:
         """Record ``excluded`` for ``key`` and return ``messages`` without their text:
-        every later request replays it (``Compactor.replay``). The measured correction
+        every later request replays it (``Ledger.replay``). The measured correction
         is retired with the change, as for any change to the record not made by
-        ``Compactor.run``."""
-        record_exclusion(state, key, excluded)
+        ``Compactor.persist``."""
+        self.ledger.add_excluded(state, key, excluded)
         get_logger().info(f"{len(excluded)} message(s) too long for the window excluded")
         return with_exclusion_notes(messages, excluded)

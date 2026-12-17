@@ -84,7 +84,7 @@ def restore_summaries(messages: list[LLMMessage], summaries: list[SummarySpan]) 
     A summary's ``event_ids`` may name an earlier summary message by its source
     (``SUMMARY_SOURCE_PREFIX``): that message goes too, which is how a summary made
     over an earlier one replaces it in the request it is made for. The record
-    stores the events instead (``record_summary``).
+    stores the events instead (``Ledger.add_summary``).
 
     The reasoning goes on the first assistant message after the summary, the first
     whose reasoning is still sent: the line of thought it continues. When there is

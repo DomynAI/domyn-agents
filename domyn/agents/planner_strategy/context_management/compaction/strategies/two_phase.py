@@ -20,9 +20,9 @@ from domyn.agents.planner_strategy.context_management.compaction.pruning import 
     ToolResultPruner,
 )
 from domyn.agents.planner_strategy.context_management.compaction.state import (
+    CompactionRecord,
     SummarySpan,
     declined_summaries,
-    read_record,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.base import (
     CompactionStrategy,
@@ -166,7 +166,7 @@ class TwoPhaseCompaction(CompactionStrategy):
         # already say what the dropped output was, and paying for the full text
         # here would defeat the phase that just removed it.
         key = kwargs.get("record_key") or ""
-        record = read_record(state, key)
+        record = kwargs.get("record") or CompactionRecord()
         pruned_middle = with_detached_reasoning(after_pruning, begin, end, record)
         event_ids = exclusive_event_ids(
             messages[begin:end], keep=[*messages[:begin], *messages[end:]]

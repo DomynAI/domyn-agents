@@ -34,6 +34,7 @@ from domyn.agents.planner_strategy.context_management.compaction.config import (
 from domyn.agents.planner_strategy.context_management.compaction.estimation import (
     HeuristicEstimator,
 )
+from domyn.agents.planner_strategy.context_management.compaction.ledger import Ledger
 from domyn.agents.planner_strategy.context_management.compaction.messages import (
     SUMMARY_MARKER,
     SUMMARY_SOURCE_PREFIX,
@@ -47,8 +48,6 @@ from domyn.agents.planner_strategy.context_management.compaction.state import (
     CompactionRecord,
     SummaryOrigin,
     SummarySpan,
-    read_record,
-    record_summary,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
     AgenticCompaction,
@@ -183,18 +182,29 @@ class TestTheRecordHoldsSeveralSummaries:
 
     def test_summaries_apart_are_both_kept(self) -> None:
         state: dict[str, Any] = {}
-        record_summary(state, AGENT, "first", ["u1", "s1"])
+        Ledger().add_summary(state, AGENT, SummarySpan(text="first", event_ids=["u1", "s1"]))
 
-        record = record_summary(state, AGENT, "second", ["u2", "s2"], origin=SummaryOrigin.MODEL)
+        record = Ledger().add_summary(
+            state,
+            AGENT,
+            SummarySpan(text="second", event_ids=["u2", "s2"], origin=SummaryOrigin.MODEL),
+        )
 
         assert [s.text for s in record.summaries] == ["first", "second"]
         assert record.summaries[1].origin is SummaryOrigin.MODEL
 
     def test_a_summary_named_among_the_sources_is_absorbed_with_its_events(self) -> None:
         state: dict[str, Any] = {}
-        first = record_summary(state, AGENT, "first", ["u1", "s1"]).summaries[0]
+        record = Ledger().add_summary(
+            state, AGENT, SummarySpan(text="first", event_ids=["u1", "s1"])
+        )
+        first = record.summaries[0]
 
-        record = record_summary(state, AGENT, "both", [f"{SUMMARY_SOURCE_PREFIX}{first.id}", "u2"])
+        record = Ledger().add_summary(
+            state,
+            AGENT,
+            SummarySpan(text="both", event_ids=[f"{SUMMARY_SOURCE_PREFIX}{first.id}", "u2"]),
+        )
 
         (span,) = record.summaries
         assert span.text == "both"
@@ -202,23 +212,27 @@ class TestTheRecordHoldsSeveralSummaries:
 
     def test_a_summary_whose_events_are_covered_is_absorbed(self) -> None:
         state: dict[str, Any] = {}
-        record_summary(state, AGENT, "first", ["u1"])
+        Ledger().add_summary(state, AGENT, SummarySpan(text="first", event_ids=["u1"]))
 
-        record = record_summary(state, AGENT, "wider", ["u1", "u2"])
+        record = Ledger().add_summary(
+            state, AGENT, SummarySpan(text="wider", event_ids=["u1", "u2"])
+        )
 
         assert [s.text for s in record.summaries] == ["wider"]
 
     def test_every_change_bumps_the_generation(self) -> None:
         state: dict[str, Any] = {}
-        record_summary(state, AGENT, "first", ["u1"])
-        record_summary(state, AGENT, "second", ["u2"])
+        Ledger().add_summary(state, AGENT, SummarySpan(text="first", event_ids=["u1"]))
+        Ledger().add_summary(state, AGENT, SummarySpan(text="second", event_ids=["u2"]))
 
-        assert read_record(state, AGENT).generation == 2
+        assert Ledger().record(state, AGENT).generation == 2
 
     def test_the_id_given_is_the_one_kept(self) -> None:
         state: dict[str, Any] = {}
 
-        record = record_summary(state, AGENT, "first", ["u1"], summary_id="abc")
+        record = Ledger().add_summary(
+            state, AGENT, SummarySpan(text="first", event_ids=["u1"], id="abc")
+        )
 
         assert record.summaries[0].id == "abc"
 
@@ -256,8 +270,12 @@ class TestRestoringSeveralSummaries:
 
     def test_replay_puts_back_every_summary(self) -> None:
         state: dict[str, Any] = {}
-        record_summary(state, AGENT, "about the parser", ["u1", "s1", "e1", "a1"])
-        record_summary(state, AGENT, "about the lexer", ["u2", "s2", "e2", "a2"])
+        Ledger().add_summary(
+            state, AGENT, SummarySpan(text="about the parser", event_ids=["u1", "s1", "e1", "a1"])
+        )
+        Ledger().add_summary(
+            state, AGENT, SummarySpan(text="about the lexer", event_ids=["u2", "s2", "e2", "a2"])
+        )
 
         out = Compactor().replay(_view(), state, AGENT)
         again = Compactor().replay(out, state, AGENT)
@@ -756,7 +774,7 @@ class TestTheToolThroughARunner:
         (error,) = [e for e in events if e.event_type == ExecutionEventType.TOOL_ERROR]
         assert "comes after" in str(error.error_message or error.action.observation)
         info = await runner.conversation_manager.get_conversation("agentic", "u", "refused")
-        assert not read_record(info.state, AGENT).summaries
+        assert not Ledger().record(info.state, AGENT).summaries
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -788,7 +806,7 @@ class TestTheToolThroughARunner:
             assert "contents of a.txt" not in _texts(after)
             assert "Both files are long lists." in _texts(after)
         info = await runner.conversation_manager.get_conversation("agentic", "u", "failed")
-        assert not read_record(info.state, AGENT).summaries
+        assert not Ledger().record(info.state, AGENT).summaries
 
     @pytest.mark.asyncio
     async def test_a_failed_summary_with_nothing_to_prune_records_nothing(self) -> None:
@@ -813,7 +831,7 @@ class TestTheToolThroughARunner:
         info = await runner.conversation_manager.get_conversation(
             "agentic", "u", "nothing to prune"
         )
-        record = read_record(info.state, AGENT)
+        record = Ledger().record(info.state, AGENT)
         assert not record.summaries
         assert len(record.pruned_event_ids) == 2, "the earlier pruning changed"
 
@@ -856,7 +874,7 @@ class TestTheToolThroughARunner:
         ends = [e for e in events if e.event_type == ExecutionEventType.TOOL_END]
         assert "folded into the new one" in str(ends[1].action.observation)
         info = await runner.conversation_manager.get_conversation("agentic", "u", "two")
-        (span,) = read_record(info.state, AGENT).summaries
+        (span,) = Ledger().record(info.state, AGENT).summaries
         assert span.text == "About a, b and c."
         last = provider.requests[-1]
         assert sum(SUMMARY_MARKER in str(m.content) for m in last) == 1
@@ -1189,12 +1207,6 @@ class TestConfiguration:
         with pytest.raises(ValueError):
             CompactionConfig(strategy="agentic", usage_notice_share=1.5)
 
-    def test_it_replays_with_the_fallbacks_pruner(self) -> None:
-        strategy = AgenticCompaction()
-
-        assert strategy.pruner is strategy.fallback.pruner  # type: ignore[attr-defined]
-        assert AgenticCompaction(fallback=PruneOnlyCompaction()).pruner is not None
-
 
 # --- automatic summaries beside the model's ---------------------------------------
 
@@ -1217,8 +1229,12 @@ class TestTheAutomaticPathAbsorbsTheModels:
     @pytest.mark.asyncio
     async def test_a_model_summary_inside_or_beside_its_middle_is_taken_in(self) -> None:
         state: dict[str, Any] = {}
-        record_summary(
-            state, AGENT, "the model's summary", ["q0", "a0"], origin=SummaryOrigin.MODEL
+        Ledger().add_summary(
+            state,
+            AGENT,
+            SummarySpan(
+                text="the model's summary", event_ids=["q0", "a0"], origin=SummaryOrigin.MODEL
+            ),
         )
         conversation = [LLMMessage(role="system", content="sys")]
         for index in range(30):
@@ -1238,7 +1254,7 @@ class TestTheAutomaticPathAbsorbsTheModels:
         plan = compactor.assess(replayed, _Agent())
         out, _ = await compactor.run(replayed, plan, state, AGENT)
 
-        (span,) = read_record(state, AGENT).summaries
+        (span,) = Ledger().record(state, AGENT).summaries
         assert span.text == "An automatic summary."
         assert {"q0", "a0"} <= set(span.event_ids)
         assert sum(SUMMARY_MARKER in str(m.content) for m in out) == 1
