@@ -412,7 +412,7 @@ def reported_prompt_tokens(usage: dict[str, Any] | None) -> int | None:
     counts are the rest. The rule itself is `TokenUsage.from_provider`'s.
 
     A count of 0 is `None` here: a prompt has tokens, so 0 says nothing about its
-    size, and the context-window anchor (`Compactor.observe`) must not be set from it.
+    size, and the context-window anchor (`ContextMeter.observe`) must not be set from it.
     """
     tokens = TokenUsage.from_provider(usage)
     return (tokens.input_tokens or None) if tokens is not None else None
