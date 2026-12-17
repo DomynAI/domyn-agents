@@ -221,7 +221,7 @@ Runs an agent as a service. It is not listed by `domyn --help`, but `domyn serve
 | `--platform-tools` / `--no-platform-tools` | | flag | on when the SDK is installed, else off | With `multi` and `relay`, as for [`domyn connect`](#domyn-connect). |
 | `--tool-refresh-interval` | | `float` | `0` | With `multi` and `relay`, as for [`domyn connect`](#domyn-connect). |
 
-With `relay`, the options of [`domyn connect`](#domyn-connect) apply too: `--channel-id`, `--space-id`, `--configuration-id`, `--base-url` and `--target`, with the same environment variables.
+With `relay`, the options of [`domyn connect`](#domyn-connect) apply too: `--channel-id`, `--space-id`, `--configuration-id`, `--base-url`, `--target` and `--targets-file`, with the same environment variables. With `multi`, `--targets-file` lists the relay channels and `serve.channels` the others.
 
 ## `domyn connect`
 
@@ -238,6 +238,7 @@ Serves an agent or a LangGraph graph on a relay channel, for a `DelegateAgent` i
 | `--configuration-id` | `DOMYN_CONFIGURATION_ID` | `str` | | Configuration of the space to use. Optional. |
 | `--base-url` | `DOMYN_BASE_URL` | `str` | | Relay host, with an optional port. The relay is reached at `wss://<host>/relay/v1/ws`, or `ws://` for `localhost`, `127.0.0.1` and `::1`. |
 | `--target` | | `str` | | Serves several channels from one process, each with an agent of its own ([Several channels](../guides/remote-agents.md#several-channels)). Repeatable; each is `channel_id=…,space_id=…,base_url=…,configuration_id=…`, where only `channel_id` is required. `space_id` and `base_url` default to `--space-id` and `--base-url`; `configuration_id` defaults to `--configuration-id` only when the target sets no `space_id`. |
+| `--targets-file` | | `path` | | A YAML file listing the channels, read again every 10 seconds: a channel added starts, one removed stops once its running turns end ([Adding and removing spaces while serving](../guides/remote-agents.md#adding-and-removing-spaces-while-serving)). Not with `--target`. |
 | `--max-concurrency` | | `int` | `8` | Turns run at the same time. Beyond that, as many more wait, and further requests are refused. |
 | `--platform-tools` / `--no-platform-tools` | | flag | on when the SDK is installed, else off | Adds to the entrypoint agent every tool the platform offers that it does not already declare. `--platform-tools` without the SDK stops and names the version it needs. |
 | `--tool-refresh-interval` | | `float` | `0` | With `--platform-tools`, looks for new platform tools every this many seconds. `0` never does. |

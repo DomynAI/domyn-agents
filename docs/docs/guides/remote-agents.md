@@ -206,6 +206,7 @@ What the variable holds decides how it is run:
 | `--configuration-id` | `DOMYN_CONFIGURATION_ID` | | Sent to the relay in the `configuration-id` header, and used when platform tools are looked up. |
 | `--base-url` | `DOMYN_BASE_URL` | | Relay host, with an optional port. The relay is reached at `wss://<host>/relay/v1/ws`, or `ws://` for `localhost`, `127.0.0.1` and `::1`. |
 | `--target` | | | Serves several channels from one process, possibly in different spaces or on different relays, each with an agent of its own (see [Several channels](#several-channels)). Repeatable; each is `channel_id=…,space_id=…,base_url=…,configuration_id=…`, where only `channel_id` is required. `space_id` and `base_url` default to `--space-id` and `--base-url`; `configuration_id` defaults to `--configuration-id` only when the target sets no `space_id`. Without `--target`, the one channel is `--channel-id`. |
+| `--targets-file` | | | A YAML file listing the channels to serve, read again every 10 seconds so that spaces can be added and removed while the process runs (see [Adding and removing spaces while serving](#adding-and-removing-spaces-while-serving)). Not with `--target`. |
 | `--max-concurrency` | | `8` | Turns run at the same time. Beyond that, as many more wait, and further requests are refused. |
 | `--platform-tools` / `--no-platform-tools` | | on when the SDK is installed, else off | Attaches to the served agent every tool the platform offers that the agent does not already declare. `--no-platform-tools` turns it off; `--platform-tools` without the SDK stops and names the version it needs. |
 | `--tool-refresh-interval` | | `0` | With `--platform-tools`, looks the platform tools up again every this many seconds. `0` does not. |
@@ -226,6 +227,63 @@ These are refused, before anything is served:
 - a LangGraph graph whose platform tools were fetched for the first channel only, in a module the entrypoint imports, or for a channel its code names. Fetch them in the entrypoint's own file or in the function that builds the graph, and leave `channel_id` out of `get_platform_tools()`, so that it reads `DOMYN_CHANNEL_ID`.
 
 With `domyn serve --channel multi`, each `relay` entry gets an agent of its own in the same way, and the other channels share the first relay entry's.
+
+### Adding and removing spaces while serving
+
+`--targets-file` names a file listing the channels instead of `--target`. Each entry takes the fields of a `--target`, with the same defaults. Quote the ids: unquoted, YAML reads some of them as numbers and changes them (`0012345` becomes `5349`), so a number is refused.
+
+```yaml
+targets:
+  - channel_id: 0b6c2d4e-...
+    space_id: a7d7bbca-...
+    base_url: relay.example.com
+  - channel_id: 91fe0a17-...
+    space_id: 88908d01-...
+    base_url: relay.example.com
+    configuration_id: cfg-2
+```
+
+The process reads the file again every 10 seconds and compares its content with the last one it read:
+
+- a channel **added** gets an agent of its own, loaded as at startup, and starts taking turns. It is checked against the channels already served for what is refused above;
+- a channel **removed** stops taking turns: a request for it is refused with an `ERROR_OCCURRED` whose `error_code` is `TargetRemoved`. The turns it is running go on until they end, however long that takes, and a line every minute says how many are left. Then each turn waiting for an approval is ended with an `AGENT_END` carrying the same `error_code`, so the platform can tell the user, and the connection is closed;
+- a channel whose fields **changed** is removed, and added again once its turns have ended. So is a channel added back while it is still being removed;
+- a channel whose connection **ends** on its own is started again 10 seconds later, and every 10 seconds after that until it starts.
+
+At startup the file must list at least one channel, and every channel must start, or nothing is served. Once serving, a mistake stops only what it concerns: a file that cannot be read or is wrong (an empty list included) is reported once and the channels served are left as they are; a channel that fails to start is reported, the others go on, and it is tried again when the file changes.
+
+`domyn serve --channel multi` takes `--targets-file` too: the relay channels come from the file, and `serve.channels` in the YAML lists only the others (Telegram, Slack, WhatsApp, Kafka), so a `relay` entry there is refused. Those channels share an agent of their own, loaded for the space `DOMYN_SPACE_ID`, `DOMYN_CHANNEL_ID` and `DOMYN_BASE_URL` name, since any channel of the file may go away: the command stops if one of them is not set.
+
+Loading a channel sets the `DOMYN_*` variables to its values while the others serve, so code that reads them during a turn may see the new channel's values for that moment: read them when the agent is built, as above. For the same moment, the entrypoint's own module is the new channel's copy, still being executed: code that imports it during a turn (rather than at the top of a module) may find it incomplete.
+
+On Kubernetes the file can be a ConfigMap. Mount it as a directory, not with `subPath`: a file mounted with `subPath` is never updated.
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-targets
+data:
+  targets.yaml: |
+    targets:
+      - channel_id: 0b6c2d4e-...
+        space_id: a7d7bbca-...
+        base_url: relay.example.com
+---
+# In the Deployment's pod spec:
+containers:
+  - name: agent
+    args: ["domyn", "connect", "agent.yaml", "--targets-file", "/etc/agent-targets/targets.yaml"]
+    volumeMounts:
+      - name: targets
+        mountPath: /etc/agent-targets
+volumes:
+  - name: targets
+    configMap:
+      name: agent-targets
+```
+
+A change to the ConfigMap reaches the pod within the kubelet's sync period (about a minute by default), then the process within 10 seconds.
 
 The Hermes gateway plugin is not served by `domyn serve` or `domyn connect`, and takes no `--target`: it reads `DOMYN_SPACE_ID`, `DOMYN_CHANNEL_ID` and `DOMYN_API_KEY` from the gateway's environment and serves that one channel. Serving several spaces from one gateway is not supported for now: run one gateway per space.
 

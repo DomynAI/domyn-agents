@@ -185,6 +185,11 @@ class LangGraphAdapter:
             run_body=_run_body,
         )
 
+    @property
+    def in_flight_count(self) -> int:
+        """How many turns are running: what a relay target being removed waits for."""
+        return len(self._in_flight)
+
     def on_tool_response(self, event: BaseEvent) -> None:
         """Resolve the Future suspended on a platform tool call."""
         call_id = getattr(event.action, "call_id", None) if event.action else None

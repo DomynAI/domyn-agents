@@ -24,6 +24,10 @@ Channel values
            space). When --target is omitted entirely, exactly one relay connection is
            built from the plain --channel-id/--space-id/--base-url/--configuration-id
            options (or their env vars) — the original single-target behavior.
+           --targets-file names a YAML file listing the targets instead, read again
+           every 10 seconds: a space added is started, one removed stops taking turns
+           and is closed once its running turns end (see targets_file.py and
+           supervisor.py). It cannot be given with --target.
            The adapter is auto-detected:
              * Agent instance          → DomynAgentAdapter
              * object with .ainvoke    → LangGraphAdapter
@@ -77,6 +81,12 @@ Channel values
            told a voice message arrived that it cannot read.
 
            Then simply: ``domyn serve agent.yaml --channel multi``.
+
+           With --targets-file, the relay spaces come from that file, followed while the
+           process runs as for ``--channel relay``, and ``serve.channels`` lists the
+           other channels only (a ``relay`` entry is refused). Those channels then get an
+           agent of their own, loaded with the ``DOMYN_*`` variables as they are, since
+           any space of the file may go away.
 """
 
 import asyncio
@@ -88,6 +98,7 @@ from typing import Any, cast
 import typer
 import yaml
 from rich.console import Console
+from rich.markup import escape
 
 from domyn.agents.cli.commands.run.command import (
     collect_all_agents,
@@ -96,7 +107,9 @@ from domyn.agents.cli.commands.run.command import (
     load_module_from_path,
 )
 from domyn.agents.cli.commands.serve.server import ServerInterface
+from domyn.agents.cli.commands.serve.supervisor import FixedChannel, TargetsSupervisor
 from domyn.agents.cli.commands.serve.targets import (
+    LoadedTarget,
     RelayTarget,
     ServedTarget,
     TargetSetupError,
@@ -105,6 +118,7 @@ from domyn.agents.cli.commands.serve.targets import (
     ensure_distinct,
     platform_catalog,
 )
+from domyn.agents.cli.commands.serve.targets_file import POLL_SECONDS, TargetDefaults
 from domyn.agents.integrations.domyn_platform_sdk import (
     PlatformSDKNotInstalledError,
     platform_tools_enabled,
@@ -208,6 +222,16 @@ def serve_command(
             "--target 'channel_id=a,space_id=s1,base_url=relay1.example.com'."
         ),
     ),
+    targets_file: Path | None = typer.Option(
+        None,
+        "--targets-file",
+        help=(
+            "YAML file listing the relay targets, read again every 10 seconds so that "
+            "spaces can be added and removed while the process runs (relay/multi only; "
+            "not with --target). Each entry of its 'targets' list takes the fields of a "
+            "--target."
+        ),
+    ),
     max_concurrency: int = typer.Option(
         8,
         "--max-concurrency",
@@ -242,9 +266,14 @@ def serve_command(
             --channel-id <id> --space-id <id> --base-url <host>
     """
     ch = channel.lower()
+    # Called as a plain function (as the tests do), an option left out is typer's OptionInfo.
+    targets_file = targets_file if isinstance(targets_file, Path) else None
     attach_platform_tools = platform_tools_enabled(attach_platform_tools)
 
     if ch == "rest":
+        if targets_file is not None:
+            typer.echo("Error: --targets-file is for --channel relay or multi.", err=True)
+            raise typer.Exit(1)
         _serve_rest(entrypoint, host=host, port=port, agent_name=agent_name)
     elif ch == "relay":
         _serve_relay(
@@ -254,6 +283,7 @@ def serve_command(
             configuration_id=configuration_id,
             base_url=base_url,
             target=target,
+            targets_file=targets_file,
             max_concurrency=max_concurrency,
             attach_platform_tools=attach_platform_tools,
             tool_refresh_interval=tool_refresh_interval,
@@ -261,6 +291,7 @@ def serve_command(
     elif ch == "multi":
         _serve_multi(
             entrypoint,
+            targets_file=targets_file,
             max_concurrency=max_concurrency,
             attach_platform_tools=attach_platform_tools,
             tool_refresh_interval=tool_refresh_interval,
@@ -313,6 +344,15 @@ def connect_command(
             "--target 'channel_id=a,space_id=s1,base_url=relay1.example.com'."
         ),
     ),
+    targets_file: Path | None = typer.Option(
+        None,
+        "--targets-file",
+        help=(
+            "YAML file listing the relay targets, read again every 10 seconds so that "
+            "spaces can be added and removed while the process runs (not with --target). "
+            "Each entry of its 'targets' list takes the fields of a --target."
+        ),
+    ),
     max_concurrency: int = typer.Option(
         8,
         "--max-concurrency",
@@ -362,6 +402,7 @@ def connect_command(
         configuration_id=configuration_id,
         base_url=base_url,
         target=target,
+        targets_file=targets_file,
         max_concurrency=max_concurrency,
         attach_platform_tools=platform_tools_enabled(attach_platform_tools),
         tool_refresh_interval=tool_refresh_interval,
@@ -450,7 +491,11 @@ def _serve_relay(
     max_concurrency: int,
     attach_platform_tools: bool = False,
     tool_refresh_interval: float = 0.0,
+    targets_file: Path | None = None,
 ) -> None:
+    if targets_file is not None and target:
+        console.print("[red]ERROR:[/red] --targets-file and --target cannot be used together.")
+        raise typer.Exit(1)
     api_key = os.environ.get("DOMYN_API_KEY")
     if not api_key:
         console.print("[red]ERROR:[/red] DOMYN_API_KEY environment variable is not set.")
@@ -470,6 +515,22 @@ def _serve_relay(
     eff_space_id = space_id or os.environ.get("DOMYN_SPACE_ID")
     eff_base_url = base_url or os.environ.get("DOMYN_BASE_URL", "")
     eff_cfg_id = configuration_id or os.environ.get("DOMYN_CONFIGURATION_ID")
+    defaults = TargetDefaults(
+        space_id=eff_space_id or "", base_url=eff_base_url, configuration_id=eff_cfg_id
+    )
+
+    if targets_file is not None:
+        _serve_targets_file(
+            entrypoint,
+            targets_file,
+            title="domyn connect",
+            defaults=defaults,
+            api_key=api_key,
+            max_concurrency=max_concurrency,
+            attach_platform_tools=attach_platform_tools,
+            tool_refresh_interval=tool_refresh_interval,
+        )
+        return
 
     try:
         targets = [_parse_target_spec(spec) for spec in target] if target else None
@@ -486,21 +547,8 @@ def _serve_relay(
 
     # Each target resolves its own space_id/base_url/configuration_id: a field set
     # on the target wins, otherwise it falls back to the shared value — EXCEPT
-    # configuration_id, which is a per-space concept: the shared --configuration-id
-    # belongs to the shared/default space, so it must not leak onto a target that
-    # pins a *different* space_id (that target gets None — the platform's latest
-    # release for its own space — unless it also sets its own configuration_id).
-    resolved = [
-        RelayTarget(
-            channel_id=fields["channel_id"],
-            space_id=fields.get("space_id") or eff_space_id or "",
-            base_url=fields.get("base_url") or eff_base_url,
-            configuration_id=(
-                fields.get("configuration_id") or (eff_cfg_id if "space_id" not in fields else None)
-            ),
-        )
-        for fields in targets
-    ]
+    # configuration_id, which is a per-space concept (TargetDefaults.resolve).
+    resolved = [defaults.resolve(fields) for fields in targets]
     try:
         ensure_distinct(resolved)
     except TargetSetupError as exc:
@@ -617,6 +665,136 @@ async def _serve_all(
             if hasattr(s.adapter, "refresh_delegate_tools")
         )
     await asyncio.gather(*tasks)
+
+
+def _open_relay(target: RelayTarget, api_key: str, cursor_store: Any = None) -> Any:
+    """The relay connection of *target*. A failure is a ``TargetSetupError`` saying why.
+
+    *cursor_store* keeps where each channel's connection stopped reading, by channel
+    id: given the same one, a channel connected again resumes there instead of being
+    sent again every request the relay still holds.
+    """
+    from domyn.agents.channels import DomynRelayChannel
+
+    try:
+        return DomynRelayChannel.from_env(
+            api_key=api_key,
+            channel_id=target.channel_id,
+            space_id=target.space_id,
+            base_url=target.base_url,
+            configuration_id=target.configuration_id,
+            cursor_store=cursor_store,
+        )
+    except PlatformSDKNotInstalledError as exc:
+        raise TargetSetupError(str(exc)) from exc
+    except Exception as exc:
+        logger.debug(f"relay connection setup failed, detail: {exc}")
+        raise TargetSetupError(
+            f"could not set up the relay connection: {type(exc).__name__}"
+        ) from exc
+
+
+def _refresh_loops(
+    served: ServedTarget, *, api_key: str, refresh_interval: float, attach_new_tools: bool
+) -> list[Coroutine[Any, Any, None]]:
+    """The platform tool refresh of *served*, when there is one to run."""
+    if refresh_interval <= 0 or not hasattr(served.adapter, "refresh_delegate_tools"):
+        return []
+    target = served.target
+    return [
+        _tool_refresh_loop(
+            served.adapter,
+            refresh_interval,
+            api_key=api_key,
+            space_id=target.space_id,
+            channel_id=target.channel_id,
+            base_url=target.base_url,
+            configuration_id=target.configuration_id,
+            attach_new_tools=attach_new_tools,
+            catalog=platform_catalog(target, api_key),
+        )
+    ]
+
+
+def _serve_targets_file(
+    entrypoint: str,
+    path: Path,
+    *,
+    title: str,
+    defaults: TargetDefaults,
+    api_key: str,
+    max_concurrency: int,
+    attach_platform_tools: bool,
+    tool_refresh_interval: float,
+    channels: list[tuple[dict[str, Any], Any]] | None = None,
+) -> None:
+    """Serve the spaces *path* lists, following the file, and *channels* beside them.
+
+    *channels* are the other channels of ``--channel multi`` with their entries: they
+    share an agent loaded with the ``DOMYN_*`` variables as they are.
+    """
+    console.print(f"[bold]{title}[/bold] {entrypoint}")
+    console.print(f"  targets-file    : {escape(str(path))} (read every {POLL_SECONDS:g}s)")
+    console.print(f"  max-concurrency : {max_concurrency}")
+    refresh_interval = _refresh_interval(tool_refresh_interval, attach_platform_tools)
+
+    def background(served: ServedTarget) -> list[Any]:
+        return _refresh_loops(
+            served,
+            api_key=api_key,
+            refresh_interval=refresh_interval,
+            attach_new_tools=attach_platform_tools,
+        )
+
+    # One for the whole run: a channel changed, added back or restarted is connected
+    # again, and must not be sent again what it already handled.
+    from domyn.agents.channels.cursor_store import InMemoryCursorStore
+
+    cursor_store = InMemoryCursorStore()
+
+    async def _run_all() -> None:
+        fixed: list[FixedChannel] = []
+        fixed_loaded: tuple[LoadedTarget, ...] = ()
+        shown: list[ServedTarget] = []
+        if channels:
+            [shared] = await build_targets(
+                entrypoint,
+                [_relay_entry_target({})],
+                api_key=api_key,
+                max_concurrency=max_concurrency,
+                attach_new_tools=attach_platform_tools,
+            )
+            fixed_loaded = (shared.loaded,) if shared.loaded is not None else ()
+            fixed = [FixedChannel(channel=ch, adapter=shared.adapter) for _, ch in channels]
+            fixed[0].beside = background(shared)
+            shown.append(shared)
+        supervisor = TargetsSupervisor(
+            entrypoint,
+            path,
+            defaults=defaults,
+            api_key=api_key,
+            max_concurrency=max_concurrency,
+            attach_new_tools=attach_platform_tools,
+            open_channel=lambda target: _open_relay(target, api_key, cursor_store),
+            background=background,
+            fixed=fixed,
+            fixed_loaded=fixed_loaded,
+            console=console,
+        )
+        try:
+            served = await supervisor.start()
+            for s in served:
+                console.print(f"  relay           : {escape(s.target.describe())}")
+            _print_adapters([*shown, *served], refresh_interval)
+            await supervisor.run()
+        finally:
+            await supervisor.close()
+            for _, ch in channels or []:
+                close = getattr(ch, "close", None)
+                if close is not None:
+                    await close()
+
+    _run_until_stopped(_run_all)
 
 
 def _run_until_stopped(main: Callable[[], Coroutine[Any, Any, None]]) -> None:
@@ -843,6 +1021,7 @@ def _serve_multi(
     max_concurrency: int,
     attach_platform_tools: bool = False,
     tool_refresh_interval: float = 0.0,
+    targets_file: Path | None = None,
 ) -> None:
     """Run several channels concurrently.
 
@@ -862,6 +1041,17 @@ def _serve_multi(
 
     channel_configs = _read_serve_channels_config(path)
     api_key = os.environ.get("DOMYN_API_KEY", "")
+    if targets_file is not None:
+        _serve_multi_with_targets_file(
+            entrypoint,
+            targets_file,
+            channel_configs,
+            api_key=api_key,
+            max_concurrency=max_concurrency,
+            attach_platform_tools=attach_platform_tools,
+            tool_refresh_interval=tool_refresh_interval,
+        )
+        return
     targets = [_relay_entry_target(c) for c in channel_configs if _is_relay(c)] or [
         _relay_entry_target({})
     ]
@@ -912,3 +1102,57 @@ def _serve_multi(
                     await close()
 
     _run_until_stopped(_run_all)
+
+
+def _serve_multi_with_targets_file(
+    entrypoint: str,
+    targets_file: Path,
+    channel_configs: list[dict[str, Any]],
+    *,
+    api_key: str,
+    max_concurrency: int,
+    attach_platform_tools: bool,
+    tool_refresh_interval: float,
+) -> None:
+    """``--channel multi`` whose relay spaces come from *targets_file*."""
+    if any(_is_relay(entry) for entry in channel_configs):
+        console.print(
+            "[red]ERROR:[/red] with --targets-file the relay spaces are listed in that "
+            f"file: remove the 'relay' entries from serve.channels in {entrypoint}."
+        )
+        raise typer.Exit(1)
+    if not api_key:
+        console.print("[red]ERROR:[/red] DOMYN_API_KEY environment variable is not set.")
+        raise typer.Exit(1)
+    # The other channels belong to no space of the file, which may go away: their agent
+    # is loaded for the space the process's own variables name, so they must name one.
+    missing = [
+        name
+        for name in ("DOMYN_SPACE_ID", "DOMYN_CHANNEL_ID", "DOMYN_BASE_URL")
+        if not os.environ.get(name)
+    ]
+    if missing:
+        console.print(
+            f"[red]ERROR:[/red] {', '.join(missing)} not set. With --targets-file, the "
+            "channels of serve.channels share an agent of their own, loaded for the space "
+            "DOMYN_SPACE_ID, DOMYN_CHANNEL_ID and DOMYN_BASE_URL name: set them."
+        )
+        raise typer.Exit(1)
+    channels = [_build_channel_from_config(entry) for entry in channel_configs]
+    for entry, ch in zip(channel_configs, channels, strict=True):
+        console.print(f"  channel         : {entry.get('type')} ({type(ch).__name__})")
+    _serve_targets_file(
+        entrypoint,
+        targets_file,
+        title="domyn serve --channel multi",
+        defaults=TargetDefaults(
+            space_id=os.environ.get("DOMYN_SPACE_ID", ""),
+            base_url=os.environ.get("DOMYN_BASE_URL", ""),
+            configuration_id=os.environ.get("DOMYN_CONFIGURATION_ID") or None,
+        ),
+        api_key=api_key,
+        max_concurrency=max_concurrency,
+        attach_platform_tools=attach_platform_tools,
+        tool_refresh_interval=tool_refresh_interval,
+        channels=list(zip(channel_configs, channels, strict=True)),
+    )
