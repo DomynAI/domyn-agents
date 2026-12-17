@@ -53,6 +53,13 @@ class LocalProvider(VLLMProvider):
             "start, so the configuration runs the same everywhere"
         ),
     )
+    default_generation_params: ClassVar[dict[str, Any]] = {
+        "max_tokens": 16000,
+    }
+    generation_params: dict[str, Any] = Field(
+        default={"max_tokens": 16000},
+        description="Parameters for text generation (e.g., max_tokens)",
+    )
 
     # llama.cpp's server speaks the vLLM wire format. What differs is the chat template:
     # Domyn-Edge's accepts a system message only at the start, so every system message is
@@ -167,7 +174,6 @@ class LocalProvider(VLLMProvider):
         return cls(
             model_name=model_name,
             **chosen,
-            generation_params=config.get("generation_params")
-            or {"temperature": 0.7, "max_tokens": 2000},
+            generation_params=config.get("generation_params") or {"max_tokens": 16000},
             name=config.get("name") or model_name,
         )
