@@ -365,6 +365,10 @@ class TestTheAgentGetsTheTools:
         assert "asks you to forget" in definitions["forget"]["description"]
         content = definitions["remember"]["parameters"]["properties"]["memory_content"]
         assert "self-contained fact" in content["description"]
+        # Each parameter has a description of its own, not "Parameter query".
+        for name in ("recall", "forget"):
+            for param in definitions[name]["parameters"]["properties"].values():
+                assert not param["description"].startswith("Parameter ")
 
     def test_an_automatic_agent_keeps_the_tools_it_had(self, md):
         names = self.names(md.model_copy(update={"execution_mode": MemoryExecutionMode.AUTOMATIC}))

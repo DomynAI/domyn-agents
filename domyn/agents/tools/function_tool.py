@@ -109,9 +109,10 @@ class FunctionTool(BaseTool):
 
         super().__init__(**kwargs)
 
-        if given_name is not None:
+        # An empty one keeps the function's, as with @tool.
+        if given_name:
             self.name = given_name
-        if given_description is not None:
+        if given_description:
             self.description = given_description
 
     def __call__(self, *args, **kwargs):
