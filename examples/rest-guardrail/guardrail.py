@@ -66,7 +66,7 @@ async def input_guardrail(body: HookRequest) -> dict[str, Any]:
             "event_type": "response",
             "author": "guardrail",
             "content": [{"text": "I'm sorry, I cannot help with that request."}],
-            "event_id": f"event_{uuid.uuid4()}",
+            "event_id": str(uuid.uuid4()),
             "timestamp": datetime.now(UTC).isoformat(),
         }
         return _result(event, answer, False, "request refused")

@@ -354,7 +354,7 @@ class BaseEvent(BaseModel):
     author: str
     timestamp: datetime = Field(default_factory=datetime.now)
     event_id: str | None = Field(
-        default_factory=lambda: f"event_{uuid.uuid4()}", description="Unique event ID"
+        default_factory=lambda: str(uuid.uuid4()), description="Unique event ID"
     )
     # The event this one descends from, which turns a flat stream into a tree:
     # an end points to its start (LLM_END → LLM_START, TOOL_END → TOOL_START,
@@ -410,7 +410,7 @@ class BaseEvent(BaseModel):
     def model_post_init(self, context: Any, /) -> None:
         # The field's default_factory covers an omitted event_id; this covers one
         # passed explicitly as None, which a caller forwarding an optional id does.
-        self.event_id = self.event_id or f"event_{uuid.uuid4()}"
+        self.event_id = self.event_id or str(uuid.uuid4())
 
     def to_dict(self) -> dict[str, Any]:
         """Return the event as a dict, for serialization."""

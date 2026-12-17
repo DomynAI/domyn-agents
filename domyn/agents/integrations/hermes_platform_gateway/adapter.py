@@ -1370,7 +1370,7 @@ class DomynPlatformAdapter(BasePlatformAdapter):
         self._authoritative_send_sessions.add(session_key)
         # setdefault: a nested/concurrent send for the same session keeps the id
         # already in flight rather than stealing it mid-retry.
-        self._send_event_id_by_session.setdefault(session_key, f"event_{uuid.uuid4()}")
+        self._send_event_id_by_session.setdefault(session_key, str(uuid.uuid4()))
         try:
             return await super()._send_with_retry(
                 chat_id=chat_id,

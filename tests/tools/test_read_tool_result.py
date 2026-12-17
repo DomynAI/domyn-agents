@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from domyn.agents.conversation_manager import ConversationInfo
 from domyn.agents.core import (
     AgentDescription,
     BaseEvent,
@@ -18,6 +19,8 @@ from domyn.agents.core import (
 )
 from domyn.agents.planner_strategy import ToolUseContextManager
 from domyn.agents.planner_strategy.context_management.compaction.pruning import ToolResultPruner
+from domyn.agents.planner_strategy.utils import EVENT_ID_HEADER_FMT
+from domyn.agents.runner import Runner, RunnerState
 from domyn.agents.tools import FunctionTool
 from domyn.agents.tools.read_tool_result import READ_TOOL_RESULT, ToolResults, read_tool_result
 
@@ -201,3 +204,96 @@ async def test_an_agent_with_no_tools_gets_it_only_with_someone_to_hand_off_to(
     result = next(m for m in await manager.get_context(context, agent) if m.role == "tool")
     pruned, _ = ToolResultPruner().prune([result], over_chars=200)
     assert ("read_tool_result(" in str(result.content) + str(pruned[0].content)) is hands_off
+
+
+def _id_the_runner_fills() -> str | None:
+    """The id the runner gives an event that reaches it with none."""
+    agent = MagicMock()
+    state = RunnerState(
+        application_name="app",
+        user_id="u",
+        conversation_id="c",
+        conversation_info=ConversationInfo(
+            application_name="app", user_id="u", conversation_id="c"
+        ),
+        current_agent=agent,
+        available_agents=[agent],
+        entrypoint_agent=agent,
+        interaction_id="i",
+        turn_id="t",
+    )
+    event = BaseEvent(event_type=ExecutionEventType.TOOL_END, author="agent")
+    event.event_id = None
+    return Runner()._ensure_event_identifiers(state, event).event_id
+
+
+@pytest.mark.parametrize(
+    "new_id",
+    [
+        lambda: BaseEvent(event_type=ExecutionEventType.TOOL_END, author="agent").event_id,
+        lambda: (
+            BaseEvent(
+                event_type=ExecutionEventType.TOOL_END, author="agent", event_id=None
+            ).event_id
+        ),
+        _id_the_runner_fills,
+    ],
+    ids=["the event's default", "an id given as None", "the runner's"],
+)
+@pytest.mark.asyncio
+async def test_a_whole_read_reaches_the_model_whole_under_the_header_of_its_own_id(
+    new_id: Any,
+) -> None:
+    """With FORWARD_VERBATIM on, each tool result reaches the model under an
+    `[event_id: …]` line. A read is sized before its own event, and so its id,
+    exists: from the length of a sample id (`_result_budget`). An id generated
+    longer than the sample would put every whole read over `max_tool_result_chars`,
+    and the context manager would cut the middle of the very text it was read to
+    show, leaving its "read on from offset N" note pointing past text never seen."""
+    agent = _agent([MagicMock()])
+    agent.tools[0].name = "search"
+    agent.planner.forward_verbatim_enabled = True
+    manager = ToolUseContextManager()
+    events = [
+        BaseEvent(
+            event_type=ExecutionEventType.TOOL_START,
+            author="agent",
+            action=ToolAction(call_id="call_r", name="search", parameters={}),
+        ),
+        _result(ISSUES),
+    ]
+
+    def context() -> InteractionContext:
+        return InteractionContext(
+            conversation_id="c",
+            user_id="u",
+            agent_input=BaseEvent(
+                event_type=ExecutionEventType.USER_INPUT, author="user", content=[Part(text="go")]
+            ),
+            conversation_history=list(events),
+        )
+
+    read = {"result_id": "event_r", "offset": 0}
+    window = read_tool_result(**read, tool_results=manager.tool_results(agent, context()))
+    assert _continues_at(window) is not None, "a read that fills its budget"
+    read_id = new_id()
+    events += [
+        BaseEvent(
+            event_type=ExecutionEventType.TOOL_START,
+            author="agent",
+            action=ToolAction(call_id="call_read", name="read_tool_result", parameters=read),
+        ),
+        BaseEvent(
+            event_type=ExecutionEventType.TOOL_END,
+            author="agent",
+            event_id=read_id,
+            action=ToolAction(
+                call_id="call_read", name="read_tool_result", parameters=read, observation=window
+            ),
+        ),
+    ]
+
+    messages = await manager.get_context(context(), agent)
+
+    shown = next(m for m in messages if m.role == "tool" and m.tool_call_id == "call_read")
+    assert shown.content == EVENT_ID_HEADER_FMT.format(event_id=read_id) + "\n" + window
