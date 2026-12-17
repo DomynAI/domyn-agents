@@ -340,6 +340,27 @@ def test_streamable_function_tool_parsing():
     Draft202012Validator.check_schema(tool.invocation_json_schema)
 
 
+@pytest.mark.parametrize("tool_class", [FunctionTool, StreamableFunctionTool])
+def test_a_name_and_description_given_replace_the_functions(tool_class):
+    async def sample(param1: int):
+        """
+        Docstring of the function.
+
+        Args:
+            param1 (int): The first parameter.
+        """
+        yield "part"
+
+    tool = tool_class(func=sample, name="other", description="Given description.")
+
+    definition = tool.tool_definition["function"]
+    assert definition["name"] == "other"
+    assert definition["description"] == "Given description."
+    assert definition["parameters"]["properties"]["param1"]["description"] == (
+        "The first parameter."
+    )
+
+
 def test_function_with_no_docs_and_config_param():
     async def sample_async_func_mismatch_b(param1: int, param2: str, param3: float):
         return "hello"

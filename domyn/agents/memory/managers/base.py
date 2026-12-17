@@ -231,7 +231,6 @@ class BaseMemoryManager(BaseModel, ABC):
     async def remember(
         self, agent: BaseAgent, memory_content: str, run_config: dict[str, Any] | None = None
     ) -> str:
-        logger = get_logger()
         """
         Store information about the user for future interactions.
 
@@ -243,6 +242,7 @@ class BaseMemoryManager(BaseModel, ABC):
         Returns:
             str: Confirmation message.
         """
+        logger = get_logger()
         user_id = run_config.get("user_id") if run_config else None
         if not user_id:
             logger.warning("remember called without user_id in run_config — memory not stored")

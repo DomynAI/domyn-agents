@@ -91,6 +91,15 @@ class FunctionTool(BaseTool):
         if func is not None:
             kwargs["func"] = func
 
+        # Not fields here but the declaration's, built from the callable: pydantic would
+        # drop them. A subclass may declare them as fields (RestFunctionTool).
+        given_name = None
+        given_description = None
+        if "name" not in self.__class__.model_fields:
+            given_name = kwargs.pop("name", None)
+        if "description" not in self.__class__.model_fields:
+            given_description = kwargs.pop("description", None)
+
         field_names = [
             name
             for name, field_info in self.__class__.model_fields.items()
@@ -99,6 +108,11 @@ class FunctionTool(BaseTool):
         kwargs.update(dict(zip(field_names, args, strict=False)))
 
         super().__init__(**kwargs)
+
+        if given_name is not None:
+            self.name = given_name
+        if given_description is not None:
+            self.description = given_description
 
     def __call__(self, *args, **kwargs):
         return self.callable_function(*args, **kwargs)

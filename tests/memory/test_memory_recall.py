@@ -346,6 +346,26 @@ class TestTheAgentGetsTheTools:
             md.model_copy(update={"execution_mode": MemoryExecutionMode.AGENTIC})
         )
 
+    def test_the_model_reads_the_descriptions_written_for_it(self, md):
+        agent = Agent(
+            name="A",
+            description="d",
+            instruction="i",
+            llm_provider=_LLM(),
+            memory_manager=md.model_copy(update={"execution_mode": MemoryExecutionMode.AGENTIC}),
+        )
+        definitions = {
+            t.name: t.tool_definition["function"]
+            for t in agent.tools
+            if t.name in {"remember", "recall", "forget"}
+        }
+        # The ones memory_tools gives, not "Function remember" or the methods' docstrings.
+        assert "proactively" in definitions["remember"]["description"]
+        assert definitions["recall"]["description"].startswith("Read what is remembered")
+        assert "asks you to forget" in definitions["forget"]["description"]
+        content = definitions["remember"]["parameters"]["properties"]["memory_content"]
+        assert "self-contained fact" in content["description"]
+
     def test_an_automatic_agent_keeps_the_tools_it_had(self, md):
         names = self.names(md.model_copy(update={"execution_mode": MemoryExecutionMode.AUTOMATIC}))
         assert not {"remember", "recall", "forget"} & names

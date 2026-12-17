@@ -279,5 +279,5 @@ def test_get_structured_output_grammar_agent_one_tool_one(
     schema = json.loads(grammar.rules.split("%json ")[1])
     Draft202012Validator.check_schema(schema)
     action_names = [s["properties"]["name"]["const"] for s in schema["anyOf"]]
-    assert "function_to_test" in action_names
+    assert "TestTool" in action_names
     assert "RESPOND" in action_names
