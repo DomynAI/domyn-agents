@@ -1,7 +1,7 @@
 {
   "id": "domyn-edge",
-  "repo": "domyn/Domyn-Edge-Teacher-IF-GGUF",
-  "revision": "efd3dc6a7ae669d10d90b746026b00d9c44d62ac",
+  "repo": "domyn/Domyn-Edge-Teacher-IF-delooped-GGUF",
+  "revision": "601cf4928ae6276f2007bd67c0989b8d355f4bdc",
   "min_llama_build": 12568,
   "max_context": 262144,
   "min_context": 16384,
@@ -15,14 +15,20 @@
     {
       "name": "domyn-edge-bf16.gguf",
       "quant": "bf16",
-      "size": 7865361408,
-      "sha256": "ce1af87f84cf4ddf7306daa3f8aaf1a3ba32b45b8df810219cd52c05e2203b8d"
+      "size": 7865361120,
+      "sha256": "8db13b79676b137f779def47a5099015f2b4825e7c11119556d4d3426d7d830c"
     },
     {
       "name": "domyn-edge-q8_0.gguf",
       "quant": "q8_0",
-      "size": 4182475008,
-      "sha256": "2897a4f77956b9df0ebf7a674e88f5e8f3d4e18a0efbf377634bdcbfb1c13c72"
+      "size": 4182474912,
+      "sha256": "91e8f1ee11394944cd36d002dbd0a1545a07177d90707de88675196ee9c40854"
+    },
+    {
+      "name": "domyn-edge-q4_k_m.gguf",
+      "quant": "q4_k_m",
+      "size": 2423095872,
+      "sha256": "70c755a58460da2993df53b79899c1bc17168dc1ae8808426edca02264b0ddcc"
     }
   ]
 }
