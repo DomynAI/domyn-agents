@@ -22,6 +22,9 @@ from domyn.agents.planner_strategy.context_management.compaction.messages import
 from domyn.agents.planner_strategy.context_management.compaction.plan import Budget
 from domyn.agents.planner_strategy.context_management.compaction.policy import CompactionPolicy
 from domyn.agents.planner_strategy.context_management.compaction.state import SummarySpan
+from domyn.agents.planner_strategy.context_management.compaction.strategies.base import (
+    CompactionStrategy,
+)
 from domyn.agents.planner_strategy.context_management.compaction.strategies.summarizer import (
     ConversationSummarizer,
 )
@@ -797,11 +800,7 @@ class TestTheSummarizerItself:
 
 class TestItIsSelectableByName:
     def test_the_registry_knows_it(self) -> None:
-        from domyn.agents.planner_strategy.context_management.compaction.strategies.registry import (
-            build_strategy,
-        )
-
-        assert isinstance(build_strategy("two_phase"), TwoPhaseCompaction)
+        assert isinstance(CompactionStrategy.named("two_phase")(), TwoPhaseCompaction)
 
     def test_it_acts(self) -> None:
         assert TwoPhaseCompaction.acts is True
