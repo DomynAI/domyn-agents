@@ -29,7 +29,7 @@ class ModelFile:
 @dataclass(frozen=True)
 class MemoryModel:
     kv_bytes_per_token: int
-    """The KV cache per token, stored as q8_0."""
+    """The KV cache per token, stored as f16."""
     buffer_floor_bytes: int
     buffer_bytes_per_token: int
 

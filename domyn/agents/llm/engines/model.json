@@ -7,7 +7,7 @@
   "min_context": 16384,
   "sampling": {"temp": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0},
   "memory": {
-    "kv_bytes_per_token": 50000,
+    "kv_bytes_per_token": 100000,
     "buffer_floor_mib": 300,
     "buffer_bytes_per_token": 12800
   },

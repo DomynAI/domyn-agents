@@ -18,11 +18,11 @@ domyn run          # the first run downloads about 4 GB, then starts the server
 Choosing `local` skips the URL, the API key, the model name and the image check. Instead, setup suggests a quant and a context window for the memory this machine has, and asks whether to use them:
 
 ```text
-Recommended for this machine: bf16, 128k context, about 15.0 GiB of memory (7.3 GiB download).
+Recommended for this machine: bf16, 128k context, about 21.1 GiB of memory (7.3 GiB download).
 Use the recommended setup?
 ```
 
-The suggestion tries `bf16`, the lossless quant, at 256k, 128k and 64k tokens of context, then `q8_0` at the same three: the first that fits is suggested. The KV cache is always stored as `q8_0`.
+The suggestion tries `bf16`, the lossless quant, at 256k, 128k and 64k tokens of context, then `q8_0` at the same three: the first that fits is suggested. The KV cache is always stored as `f16`.
 
 Enter takes the suggestion. Answer no to choose instead: first the quant (`bf16`, the lossless one, or `q8_0`, half the size), each shown with its download size and the memory it needs from the smallest context to the largest; then the context window, as a number of tokens from 16384 to 262144, opened on the largest that fits the quant chosen. A context over the estimate is still accepted, with a warning: the estimate is cautious, and the server is the one that finds out. When nothing is estimated to fit, setup says so and asks the quant and the context directly. Setup downloads nothing and starts nothing. On a machine it cannot run on at all (an Intel Mac, or a Linux that uses musl, such as Alpine) the provider is shown as unavailable, with the reason.
 
@@ -48,7 +48,7 @@ Both keys are required, and a value the model does not have is refused when the 
 1. finds llama.cpp, or downloads the build domyn pins, checking its checksum;
 2. compares the estimate with the memory llama.cpp reports, and warns when it may not fit: it starts anyway, since only the server can tell;
 3. downloads the model (3.9 GiB for `q8_0`), checking its checksum, and resumes if the download was cut. A model already downloaded is used as it is; it is downloaded again when a domyn update pins another file, or when domyn has no record of the checksum it checked (a model downloaded by an earlier version). In that last case a file that is already right is checked and kept, not fetched again;
-4. starts the server with exactly that context (the cache is stored in a smaller form, `q8_0`) and waits until it answers.
+4. starts the server with exactly that context (the KV cache stored as `f16`) and waits until it answers.
 
 If the server does not start, the error says why, with the end of its log, and suggests `domyn setup` to choose a smaller quant or context window.
 
@@ -63,7 +63,7 @@ A session uses a running server when it runs the same quant with at least the co
 When a session ends it says the server is still running:
 
 ```text
-Domyn Edge is still running on port 19003 (128k context, about 15.0 GiB; it unloads after 15 min idle). Stop it with: domyn engine stop
+Domyn Edge is still running on port 19003 (128k context, about 21.1 GiB; it unloads after 15 min idle). Stop it with: domyn engine stop
 ```
 
 After 15 minutes without a request the server unloads the model and frees its memory. The process stays, and the next request reloads the model, which takes a few seconds. To free everything at once, run `domyn engine stop`.
@@ -95,7 +95,7 @@ Everything the local model keeps is in your home folder's `~/.domyn`, shared by 
 ## Requirements and limits
 
 - **Machines.** macOS on Apple Silicon (Metal), Linux (x64 and arm64, glibc) and Windows (x64 and arm64). Linux and Windows use the GPU through Vulkan when one is found, and the CPU otherwise; set `DOMYN_LOCAL_ENGINE_VARIANT` to `cpu` or `vulkan` to choose. CUDA builds are not used yet.
-- **Memory.** About 8 GiB for the smallest suggested setup (`q8_0`, 64k tokens of context), and about 23 GiB for the largest (`bf16`, 256k), plus room for the rest of the machine. A smaller context, down to 16k, can be chosen by hand. Setup shows the estimate of every option.
+- **Memory.** About 9 GiB for the smallest suggested setup (`q4_k_m`, 64k tokens of context), and about 35 GiB for the largest (`bf16`, 256k), plus room for the rest of the machine. A smaller context, down to 16k, can be chosen by hand. Setup shows the estimate of every option.
 - **Ports.** The server uses the first free port from 19000 to 19099, on the loopback only. It asks for no key, so other users of the same machine can reach it: do not use it on a machine you share with people you do not trust.
 - **The log.** If the server does not start, the error names `~/.domyn/engines/domyn-edge.log`.
 

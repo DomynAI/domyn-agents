@@ -4,7 +4,7 @@ Pure arithmetic over the manifest's figures, so it runs in ``domyn setup`` with 
 engine installed and no network, and is tested against made-up machines.
 
 The numbers are the model card's (Apple M4 Pro, Metal, flash attention, one slot), read
-as a straight line: the KV cache, always stored as q8_0, is the same per token at any
+as a straight line: the KV cache, always stored as f16, is the same per token at any
 context, the compute buffers grow with it. They are estimates, kept in ``model.json`` so
 a measurement changes a file and not the code.
 """
@@ -28,8 +28,8 @@ class FitPlan:
     """Weights, KV cache and compute buffers; the headroom is left on top of it."""
     budget_bytes: int
 
-    cache_flags = ("-ctk", "q8_0", "-ctv", "q8_0")
-    """The KV cache is always q8_0, which needs flash attention on."""
+    cache_flags = ("-ctk", "f16", "-ctv", "f16")
+    """The KV cache is always f16, written out so a change of llama.cpp's default changes nothing."""
 
 
 def headroom(budget_bytes: int) -> int:

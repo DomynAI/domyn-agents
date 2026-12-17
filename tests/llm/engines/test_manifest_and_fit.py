@@ -73,13 +73,14 @@ class TestWhatFits:
         ("ram_gib", "expected"),
         [
             (8, None),
-            (12, ("q4_k_m", 65536)),
-            (16, ("q8_0", 65536)),
-            (18, ("q8_0", 65536)),
+            (12, None),
+            (16, ("q4_k_m", 65536)),
+            (18, ("q4_k_m", 65536)),
+            (20, ("q8_0", 65536)),
             (24, ("bf16", 65536)),
-            (32, ("bf16", 131072)),
+            (32, ("bf16", 65536)),
             (36, ("bf16", 131072)),
-            (48, ("bf16", 262144)),
+            (48, ("bf16", 131072)),
             (64, ("bf16", 262144)),
         ],
     )
@@ -92,11 +93,11 @@ class TestWhatFits:
         if plan is not None:
             assert plan.need_bytes + fitting.headroom(budget) <= budget
 
-    def test_the_cache_is_always_q8_0(self) -> None:
-        for budget in (10 * GIB, 40 * GIB):
+    def test_the_cache_is_always_f16(self) -> None:
+        for budget in (12 * GIB, 40 * GIB):
             plan = fitting.fit(self.model, budget)
             assert plan is not None
-            assert plan.cache_flags == ("-ctk", "q8_0", "-ctv", "q8_0")
+            assert plan.cache_flags == ("-ctk", "f16", "-ctv", "f16")
 
     def test_nothing_fits_below_the_smallest_requirement_and_something_does_at_it(self) -> None:
         needed = fitting.smallest_requirement(self.model)
@@ -125,5 +126,5 @@ class TestWhatFits:
         assert file is not None
         needs = [fitting.need_bytes(self.model, file, c) for c in (16384, 65536, 262144)]
         assert needs == sorted(needs)
-        # The model card, q8_0 weights and a q8_0 cache: ~20 GiB at 256k.
-        assert 18 * GIB < needs[2] < 21 * GIB
+        # The model card, q8_0 weights and an f16 cache: ~31 GiB at 256k.
+        assert 30 * GIB < needs[2] < 33 * GIB

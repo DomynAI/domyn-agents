@@ -84,7 +84,7 @@ class TestChoosingIt:
         text = " ".join(shown.split())
         for question in ("URL", "API key", "Context window", "quant:", "Checking whether"):
             assert question not in text
-        assert "Recommended for this machine: bf16, 128k context, about 15.0 GiB" in text
+        assert "Recommended for this machine: bf16, 128k context, about 21.1 GiB" in text
         assert "(7.3 GiB download)" in text
         assert "Use the recommended setup?" in text
         assert "Domyn Edge will run on this machine (bf16, 128k context, about" in text
@@ -101,8 +101,8 @@ class TestChoosingIt:
         assert (provider["quant"], provider["context_window"]) == ("bf16", 32768)
         text = " ".join(shown.split())
         assert "Domyn Edge quant:" in text
-        assert "q8_0 — 3.9 GiB download, about 5.0 GiB of memory at 16k tokens to 19.2" in text
-        assert "bf16 — 7.3 GiB download, about 8.4 GiB of memory at 16k tokens to 22.7" in text
+        assert "q8_0 — 3.9 GiB download, about 5.7 GiB of memory at 16k tokens to 31.4" in text
+        assert "bf16 — 7.3 GiB download, about 9.1 GiB of memory at 16k tokens to 34.9" in text
         assert "Context window (tokens, 16384 to 262144)" in text
         assert "Domyn Edge will run on this machine (bf16, 32k context" in text
 
@@ -125,7 +125,7 @@ class TestChoosingIt:
         result, shown = _run(theme, tmp_path, [*CUSTOM, "bf16", "262144"] + [""] * 30)
 
         text = " ".join(shown.split())
-        assert "bf16 with 262144 tokens of context needs about 22.7 GiB" in text
+        assert "bf16 with 262144 tokens of context needs about 34.9 GiB" in text
         assert "more than this machine has for it (about 25.2 GiB)" in text
         assert result is not None
         provider = result["llm_providers"][0]
