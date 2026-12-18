@@ -51,6 +51,7 @@ def _record(pid: int = 42) -> srv.ServerState:
     return srv.ServerState(
         pid=pid, port=19003, alias="domyn-edge", build=13304, quant="q8_0", context=262144,
         variant="metal", model_path="/m", idle_seconds=900, started_at=0.0,
+        process_started=0.0,
     )  # fmt: skip
 
 
@@ -313,6 +314,7 @@ class TestTheLastLine:
         engine.state = srv.ServerState(
             pid=42, port=19003, alias="domyn-edge", build=13304, quant="q8_0", context=262144,
             variant="metal", model_path="/m", idle_seconds=900, started_at=0.0,
+            process_started=0.0,
         )  # fmt: skip
 
         monkeypatch.setattr(ui, "LocalEngine", lambda: engine)

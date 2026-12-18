@@ -56,6 +56,9 @@ dependencies = [
     # no text is named instead of vanishing or stopping the whole document.
     "pdf-inspector>=1.25.2,<2",
     "pillow>=13.0.0",
+    # Whose a process is and when it started, on every platform: the local engine trusts
+    # its recorded server only when both match (llm/engines/server.py).
+    "psutil>=7.2.2",
 ]
 
 [project.urls]
@@ -83,6 +86,7 @@ dev = [
     # Run by the built-in data skills' scripts, which tests/skills executes.
     "numpy>=2.3.5",
     "pandas>=2.3.3",
+    "types-psutil>=7.2.2.20261217",
 ]
 
 [project.optional-dependencies]

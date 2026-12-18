@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 import httpx
+import psutil
 
 from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.llm.engines.errors import LocalEngineError
@@ -67,6 +68,9 @@ class ServerState:
     model_path: str
     idle_seconds: int
     started_at: float
+    process_started: float
+    """When the process ``pid`` names started, as the operating system says (``psutil``'s
+    ``create_time``): what tells the server from a later process given the same pid."""
 
     @property
     def url(self) -> str:
@@ -119,36 +123,57 @@ def exit_code(pid: int) -> int | None:
     return _exit_codes.get(pid)
 
 
-def pid_alive(pid: int) -> bool:
-    """Whether ``pid`` is a running process of this user's.
+START_TIME_TOLERANCE = 1.0
+"""How far, in seconds, a process's start time may be from the recorded one and still be
+the same process. Linux derives it from the boot time, which a clock step can move a
+little; a later process given the same pid cannot start within a second of one that still
+held it."""
+
+
+def _owner(process: psutil.Process) -> int | str:
+    """Who runs ``process``: its real uid on POSIX, its user name on Windows."""
+    if sys.platform == "win32":  # pragma: no cover - Windows only
+        return process.username()
+    return process.uids().real
+
+
+def process_started(pid: int) -> float | None:
+    """When ``pid`` started (``psutil``'s ``create_time``), or ``None`` if it cannot be read."""
+    try:
+        return psutil.Process(pid).create_time()
+    except psutil.Error:
+        return None
+
+
+def pid_alive(pid: int, started: float | None = None) -> bool:
+    """Whether ``pid`` is a running process of this user's, and, given ``started``, the one
+    that started then.
 
     Another user's process counts as not alive: no server of ours runs under another user,
-    and the state file outlives a reboot, after which its pid can name anyone's process."""
+    and the state file outlives a reboot, after which its pid can name anyone's process. The
+    owner is compared, never inferred from being allowed to signal or open it, which root,
+    an elevated administrator or ``SYSTEM`` always is. ``started`` tells the recorded server
+    from a later process of this user's given the same pid, which Windows does quickly."""
     if pid <= 0:
         return False
     child = _children.get(pid)
     if child is not None:
         code = child.poll()
-        if code is None:
-            return True
-        _exit_codes[pid] = code
-        del _children[pid]
-        return False
-    if sys.platform == "win32":  # pragma: no cover - Windows only
-        import ctypes
-
-        process = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # type: ignore[attr-defined]
-        if not process:
+        if code is not None:
+            _exit_codes[pid] = code
+            del _children[pid]
             return False
-        code = ctypes.c_ulong()
-        ctypes.windll.kernel32.GetExitCodeProcess(process, ctypes.byref(code))  # type: ignore[attr-defined]
-        ctypes.windll.kernel32.CloseHandle(process)  # type: ignore[attr-defined]
-        return code.value == 259  # STILL_ACTIVE
+        if started is None:
+            return True
     try:
-        os.kill(pid, 0)
-    except (ProcessLookupError, PermissionError):
+        process = psutil.Process(pid)
+        if process.status() == psutil.STATUS_ZOMBIE:
+            return False
+        if _owner(process) != _owner(psutil.Process()):
+            return False
+        return started is None or abs(process.create_time() - started) <= START_TIME_TOLERANCE
+    except psutil.Error:
         return False
-    return True
 
 
 @contextlib.contextmanager

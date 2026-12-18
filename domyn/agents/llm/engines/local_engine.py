@@ -320,15 +320,18 @@ class LocalEngine:
     def current(self) -> srv.ServerState | None:
         """The server this machine runs, or ``None``.
 
-        Only the one the state file records, whose process is still alive and this user's,
-        and answers to the alias. A server found by scanning ports is never adopted: on a
-        shared machine anyone can bind a port of the range and answer as ``domyn-edge``, and
-        a session would send its conversation to it. The pid has to be this user's for the
-        same reason: the record outlives a reboot, its pid can then name another user's
-        process, and the freed port anyone's server."""
+        Only the one the state file records, whose process is still alive, this user's and
+        started when the record says, and answers to the alias. A server found by scanning
+        ports is never adopted: on a shared machine anyone can bind a port of the range and
+        answer as ``domyn-edge``, and a session would send its conversation to it. The pid
+        has to be the recorded process for the same reason: the record outlives a reboot,
+        its pid can then name another process, another user's or one of this user's that is
+        not the server, and the freed port anyone's server. The recorded process, still
+        running, is the one holding the port."""
         state = srv.read_state(self.state_file)
         if state is not None:
-            found = srv.probe(state.port) if srv.pid_alive(state.pid) else None
+            alive = srv.pid_alive(state.pid, started=state.process_started)
+            found = srv.probe(state.port) if alive else None
             if found is not None and found.alias == state.alias:
                 return state
             srv.remove_state(self.state_file)
@@ -568,6 +571,11 @@ class LocalEngine:
             # Nobody else knows of this server yet (its state is written below), so a
             # timeout here is not another session's request: it fails the start too.
             srv.check_answers(port, ENGINE_NAME, self.log_file)
+            started = srv.process_started(pid)
+            if started is None:
+                raise srv.ServerError(
+                    f"the server stopped right after starting; its log is {self.log_file}"
+                )
         except srv.ServerError as exc:
             srv.terminate(pid, grace=2.0)
             raise srv.ServerError(f"{exc} {SETUP_HINT}") from exc
@@ -582,6 +590,7 @@ class LocalEngine:
             model_path=str(path),
             idle_seconds=srv.IDLE_SECONDS,
             started_at=time.time(),
+            process_started=started,
         )
         srv.write_state(self.state_file, state)
         return RunningServer(
@@ -640,11 +649,11 @@ class LocalEngine:
     def stop(self, *, only: Collection[int] | None = None) -> bool:
         """Stop the recorded server. Whether one was stopped.
 
-        Only a process shown to be the server is signalled: the recorded pid, alive and
-        this user's, with the recorded port answering to the alias, as ``current()`` asks.
-        The record outlives the server (a reboot, a crash) and its pid can be reused, so a
-        record whose pid is gone, another user's, or whose port is free is cleared and
-        nothing is stopped. A port that is taken but does not answer as the server raises
+        Only a process shown to be the server is signalled: the recorded pid, alive, this
+        user's and started when the record says, with the recorded port answering to the
+        alias, as ``current()`` asks. The record outlives the server (a reboot, a crash) and
+        its pid can be reused, so a record whose pid is gone, another user's or another
+        process, or whose port is free is cleared and nothing is stopped. A port that is taken but does not answer as the server raises
         and keeps the record: it may be the server, hung, or something else.
 
         ``only``: the pids that may be stopped (a session stops the server it started and
@@ -661,7 +670,7 @@ class LocalEngine:
                 return False
             if only is not None and state.pid not in only:
                 return False
-            if not state.pid or not srv.pid_alive(state.pid):
+            if not state.pid or not srv.pid_alive(state.pid, started=state.process_started):
                 srv.remove_state(self.state_file)
                 return False
             found = srv.probe(state.port, timeout=self.STOP_PROBE_SECONDS)
