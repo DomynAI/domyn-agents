@@ -1,12 +1,15 @@
 """Runner-level tests for MCP tool authentication checks at TOOL_START time."""
 
+import json
 from collections.abc import AsyncGenerator
+from typing import Any
 from unittest.mock import patch
 
 import pytest
+from pydantic import Field
 
 from domyn.agents import Runner
-from domyn.agents.agents import Agent
+from domyn.agents.agents import Agent, DelegateAgent
 from domyn.agents.core import (
     AgentAction,
     ApprovalType,
@@ -20,7 +23,9 @@ from domyn.agents.core import (
     ToolAction,
 )
 from domyn.agents.llm import BaseLLMProvider, LLMMessage
-from domyn.agents.tools import ToolResult
+from domyn.agents.llm.base import LLMResponse
+from domyn.agents.runner import RunnerTransport
+from domyn.agents.tools import FunctionTool, ToolResult
 from domyn.agents.tools.mcp import MCPCredentialsCheckResult, MCPTool
 
 # ---------------------------------------------------------------------------
@@ -389,7 +394,10 @@ async def test_mcp_tool_auth_error_during_execution_yields_tool_needs_feedback(
         llm_provider=llm_provider,
         tools=[mcp_tool],
     )
-    agent._execute = async_gen_from_list([_tool_start_event("RootAgent")])
+    # The planner has an answer to give next: the run must stop before it is asked.
+    agent._execute = async_gen_from_list(
+        [_tool_start_event("RootAgent"), _response_event("RootAgent")]
+    )
 
     async def _401_execute(self, **kwargs):
         yield ToolResult(
@@ -415,6 +423,8 @@ async def test_mcp_tool_auth_error_during_execution_yields_tool_needs_feedback(
 
     tnf = next((e for e in events if e.event_type == ExecutionEventType.TOOL_NEEDS_FEEDBACK), None)
     assert tnf is not None, "Expected TOOL_NEEDS_FEEDBACK due to 401 during tool execution"
+    assert [e.event_type for e in events].count(ExecutionEventType.TOOL_NEEDS_FEEDBACK) == 1
+    assert events[-1] is tnf
     assert isinstance(tnf.action, AuthenticationAction)
     assert tnf.action.name == _MCP_TOOL_NAME
     assert tnf.action.authentication_metadata.server_url == _SERVER_URL
@@ -861,3 +871,207 @@ async def test_param_feedback_then_auth_success_uses_modified_params(
     # TOOL_START was already delivered on turn 1 — the resume path must not
     # forward (and thus duplicate) it a second time.
     assert ExecutionEventType.TOOL_START not in [e.event_type for e in turn2]
+
+
+# ---------------------------------------------------------------------------
+# a 401 during execution pauses the run as the check before it does
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedLLM(BaseLLMProvider):
+    """Asks for ``calls`` in its first response, then answers "done"."""
+
+    type: str = "mock"
+    name: str = "scripted"
+    model_name: str = "mock-model"
+    supported_structured_outputs: None = None
+    calls: list[tuple[str, dict[str, Any]]] = Field(default_factory=list)
+    requests: list[list[Any]] = Field(default_factory=list)
+
+    async def generate(self, messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:
+        self.requests.append(list(messages))
+        if len(self.requests) > 1:
+            return LLMResponse(content="done", generated_tokens=1, execution_time=0.1)
+        return LLMResponse(
+            content="",
+            generated_tokens=1,
+            execution_time=0.1,
+            tool_calls=[
+                {
+                    "id": f"c{i}",
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps({"reasoning": "r", **args})},
+                }
+                for i, (name, args) in enumerate(self.calls, 1)
+            ],
+        )
+
+    async def generate_streaming(self, messages: list[LLMMessage], **kwargs: Any):
+        yield None
+
+
+def _execute_with_401s(failures: int):
+    """An ``MCPTool.execute`` answering 401 ``failures`` times, then succeeding."""
+    runs: list[dict[str, Any]] = []
+
+    async def execute(self, **kwargs):
+        runs.append(kwargs)
+        if len(runs) <= failures:
+            return ToolResult(success=False, error="re-authenticate", error_code="401")
+        return ToolResult(success=True, data="ok")
+
+    return execute, runs
+
+
+def _scripted_agent(tools: list[Any], calls: list[tuple[str, dict[str, Any]]]) -> Agent:
+    return Agent(
+        name="RootAgent",
+        description="desc",
+        instruction="instr",
+        llm_provider=_ScriptedLLM(calls=calls),
+        tools=tools,
+        stream=False,
+    )
+
+
+async def _turn(runner: Runner, agent: Any, user_input: BaseEvent) -> list[BaseEvent]:
+    return [
+        e
+        async for e in runner.run(
+            application_name="app",
+            user_id="user",
+            root=agent,
+            user_input=user_input,
+            conversation_id="conv_401",
+        )
+    ]
+
+
+def _authenticated(call_id: str) -> BaseEvent:
+    return BaseEvent(
+        event_type=ExecutionEventType.TOOL_FEEDBACK,
+        author="user",
+        content=[],
+        action=AuthenticationAction(
+            call_id=call_id,
+            name=_MCP_TOOL_NAME,
+            parameters=None,
+            success=AuthenticationResult.SUCCESS,
+        ),
+    )
+
+
+def _of(events: list[BaseEvent], kind: ExecutionEventType) -> list[str]:
+    return [e.action.call_id for e in events if e.event_type == kind]
+
+
+@pytest.mark.asyncio
+async def test_401_holds_the_calls_after_it_until_authenticated(runner: Runner):
+    agent = _scripted_agent([_make_mcp_tool()], [(_MCP_TOOL_NAME, {}), (_MCP_TOOL_NAME, {})])
+    execute, runs = _execute_with_401s(1)
+    with patch.object(MCPTool, "execute", execute):
+        paused = await _turn(runner, agent, _user_input())
+
+        assert paused[-1].event_type == ExecutionEventType.TOOL_NEEDS_FEEDBACK
+        assert _of(paused, ExecutionEventType.TOOL_NEEDS_FEEDBACK) == ["c1"]
+        assert _of(paused, ExecutionEventType.TOOL_START) == ["c1"]
+        assert len(runs) == 1
+        assert len(agent.llm_provider.requests) == 1
+
+        resumed = await _turn(runner, agent, _authenticated("c1"))
+
+    assert _of(resumed, ExecutionEventType.TOOL_END) == ["c1", "c2"]
+    assert len(runs) == 3
+    assert len(agent.llm_provider.requests) == 2
+    results = [m.tool_call_id for m in agent.llm_provider.requests[1] if m.tool_call_id]
+    assert results == ["c1", "c2"]
+
+
+@pytest.mark.asyncio
+async def test_401_again_after_authenticating_pauses_again(runner: Runner):
+    agent = _scripted_agent([_make_mcp_tool()], [(_MCP_TOOL_NAME, {}), (_MCP_TOOL_NAME, {})])
+    execute, _ = _execute_with_401s(2)
+    with patch.object(MCPTool, "execute", execute):
+        await _turn(runner, agent, _user_input())
+        again = await _turn(runner, agent, _authenticated("c1"))
+        assert again[-1].event_type == ExecutionEventType.TOOL_NEEDS_FEEDBACK
+        assert _of(again, ExecutionEventType.TOOL_NEEDS_FEEDBACK) == ["c1"]
+        assert len(agent.llm_provider.requests) == 1
+
+        resumed = await _turn(runner, agent, _authenticated("c1"))
+    assert _of(resumed, ExecutionEventType.TOOL_END) == ["c1", "c2"]
+
+
+@pytest.mark.asyncio
+async def test_new_message_after_a_401_closes_the_waiting_calls(runner: Runner):
+    agent = _scripted_agent([_make_mcp_tool()], [(_MCP_TOOL_NAME, {}), (_MCP_TOOL_NAME, {})])
+    execute, runs = _execute_with_401s(1)
+    with patch.object(MCPTool, "execute", execute):
+        await _turn(runner, agent, _user_input())
+        await _turn(runner, agent, _user_input())
+    assert len(runs) == 1
+    results = [m.tool_call_id for m in agent.llm_provider.requests[1] if m.tool_call_id]
+    assert results == ["c1", "c2"]
+
+
+@pytest.mark.asyncio
+async def test_authenticated_call_keeps_its_own_parameters(runner: Runner):
+    """The answer to an earlier call of the response is not this call's."""
+
+    def gate(q: str) -> str:
+        """Gated."""
+        return q
+
+    gated = FunctionTool(func=gate, approval_type=ApprovalType.USER_CONFIRM)
+    agent = _scripted_agent(
+        [gated, _make_mcp_tool()], [("gate", {"q": "AAA"}), (_MCP_TOOL_NAME, {"query": "BBB"})]
+    )
+    execute, runs = _execute_with_401s(1)
+    with patch.object(MCPTool, "execute", execute):
+        await _turn(runner, agent, _user_input())
+        approval = BaseEvent(
+            event_type=ExecutionEventType.TOOL_FEEDBACK,
+            author="user",
+            content=[],
+            action=FeedbackAction(
+                name="gate",
+                parameters=[FeedbackParameters(name="q", value="AAA")],
+                approval_type=ApprovalType.USER_CONFIRM,
+                approve=True,
+            ),
+        )
+        paused = await _turn(runner, agent, approval)
+        assert _of(paused, ExecutionEventType.TOOL_NEEDS_FEEDBACK) == ["c2"]
+        await _turn(runner, agent, _authenticated("c2"))
+
+    assert [(r.get("query"), r.get("q")) for r in runs] == [("BBB", None), ("BBB", None)]
+
+
+@pytest.mark.asyncio
+async def test_401_in_a_delegate_agent_pauses_without_answering_it(runner: Runner):
+    """The remote agent gets the tool's result, never the request to authenticate."""
+    call = _tool_start_event("Remote")
+    sent: list[BaseEvent] = []
+
+    class _Transport(RunnerTransport):
+        async def execute(self, agent_name, context):
+            if not sent:
+                yield call
+            yield _response_event("Remote")
+
+        async def send_result(self, event, **kwargs):
+            sent.append(event)
+
+    agent = DelegateAgent(
+        name="Remote", description="d", transport=_Transport(), tools=[_make_mcp_tool()]
+    )
+    execute, _ = _execute_with_401s(1)
+    with patch.object(MCPTool, "execute", execute):
+        paused = await _turn(runner, agent, _user_input())
+        assert paused[-1].event_type == ExecutionEventType.TOOL_NEEDS_FEEDBACK
+        assert len(_of(paused, ExecutionEventType.TOOL_NEEDS_FEEDBACK)) == 1
+        assert sent == []
+
+        await _turn(runner, agent, _authenticated(call.action.call_id))
+    assert [e.event_type for e in sent] == [ExecutionEventType.TOOL_END]
+    assert sent[0].action.call_id == call.action.call_id

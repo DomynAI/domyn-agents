@@ -2209,25 +2209,21 @@ class Runner:
                 # If the user modified parameters before auth interrupted execution, a TOOL_FEEDBACK
                 # event was saved after the TOOL_START. Recover it and apply its parameters so the
                 # re-execution uses what the user actually approved.
+                # Only the answer given for this call: the response may have asked for
+                # others before it, whose answers come after its TOOL_START too. And
+                # only after that start: a provider may repeat a call id (`call_0`) in
+                # every response.
                 _history = context.interaction_history
-                _tool_start_idx = next(
+                _tool_start_idx = next(i for i, x in enumerate(_history) if x is previous_event)
+                _latest_tool_feedback = next(
                     (
-                        len(_history) - 1 - i
-                        for i, x in enumerate(reversed(_history))
-                        if x.event_type == ExecutionEventType.TOOL_START
+                        x
+                        for x in reversed(_history[_tool_start_idx + 1 :])
+                        if x.event_type == ExecutionEventType.TOOL_FEEDBACK
+                        and getattr(x.action, "call_id", None) == waiting_action.call_id
                     ),
                     None,
                 )
-                _latest_tool_feedback = None
-                if _tool_start_idx is not None:
-                    _latest_tool_feedback = next(
-                        (
-                            x
-                            for x in reversed(_history[_tool_start_idx + 1 :])
-                            if x.event_type == ExecutionEventType.TOOL_FEEDBACK
-                        ),
-                        None,
-                    )
 
                 auth_params_changed_msg = None
                 if _latest_tool_feedback is not None:
@@ -3043,6 +3039,18 @@ class Runner:
                                     ExecutionEventType.TOOL_ERROR,
                                 ]:
                                     yield tool_event
+                            if (
+                                should_continue
+                                and tool_event.event_type == ExecutionEventType.TOOL_NEEDS_FEEDBACK
+                            ):
+                                # The server refused the credentials (401): the same pause
+                                # as above. The delegate gets the result after the resume,
+                                # never the request to authenticate.
+                                if ExecutionEventType.TOOL_NEEDS_FEEDBACK in self.steering_triggers:
+                                    for steered_event in await self._absorb_pending(state, context):
+                                        yield steered_event
+                                await agent_iterator.aclose()
+                                break
                             event = tool_event
                             await self._add_event(state, event, context=context)
                             if state.current_agent.transport is not None:
@@ -3722,7 +3730,15 @@ class Runner:
                     return
 
             async for item in self._run_one_tool(tool, call, state, context, outcome):
+                if outcome.paused:
+                    # Before the question goes out, as in the two pauses above.
+                    await self._hold_tool_calls(call, calls[position + 1 :], state, context)
                 yield item
+            if outcome.paused:
+                if ExecutionEventType.TOOL_NEEDS_FEEDBACK in self.steering_triggers:
+                    for steered_event in await self._absorb_pending(state, context):
+                        yield "event", steered_event
+                return
             if not outcome.should_continue:
                 await self._close_tool_calls(calls[position + 1 :], state, context, _STOPPED)
                 return
@@ -3985,7 +4001,12 @@ class Runner:
         outcome: _ToolCallsOutcome,
     ) -> AsyncGenerator[tuple[str, BaseEvent], None]:
         """Execute one call that is cleared to run, with the agent's ON_AGENT_EVENT
-        hooks on each of its events, and store its result."""
+        hooks on each of its events, and store its result.
+
+        A call can still end on a question: an MCP server that refuses the
+        credentials (401) while the tool runs. It has no result then:
+        ``outcome.paused`` is set before the question, the last event, is yielded,
+        and the caller holds the calls and ends the run."""
         should_continue = True
         on_exec: Any = None
         tool_event: BaseEvent = call
@@ -4020,8 +4041,14 @@ class Runner:
             if tool_event.event_type not in [
                 ExecutionEventType.TOOL_END,
                 ExecutionEventType.TOOL_ERROR,
+                ExecutionEventType.TOOL_NEEDS_FEEDBACK,
             ]:
                 yield "event", tool_event
+        if should_continue and tool_event.event_type == ExecutionEventType.TOOL_NEEDS_FEEDBACK:
+            outcome.paused = True
+            outcome.close_iterator = True
+            yield "event", tool_event
+            return
         # The tool's last event is the one returned to the user, and saved
         await self._add_event(state, tool_event, context=context)
         if should_continue:
