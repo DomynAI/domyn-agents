@@ -336,3 +336,10 @@ async def test_a_sweep_counts_a_command_that_is_still_starting(shell: Run) -> No
     await shell(f"mkdir -p {record.dir} && echo {now} > {record.dir}/run.started")
     out = await shell(processes.build_sweep([record]))
     assert out.split()[1] == "1", out
+
+
+async def test_an_empty_pid_is_never_alive(shell: Run) -> None:
+    """bash refuses `kill -0 ""`; busybox reads it as pid 0, its own process group, and
+    succeeds, so a command with no pid file looked alive there for ever."""
+    out = await shell(f"P=; if {processes._alive('$P')}; then echo alive; else echo dead; fi")
+    assert out.strip() == "dead"

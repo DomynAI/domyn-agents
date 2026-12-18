@@ -248,8 +248,11 @@ def _alive(pid: str) -> str:
     and has init reaping for it. Builtins only, as ``build_discover`` runs it
     once per process and every program costs tens of milliseconds under Git Bash.
     """
+    # An empty pid is never alive. bash refuses `kill -0 ""`, but busybox reads it as
+    # pid 0, its own process group, and succeeds: a command whose pid file was not
+    # there yet was alive there for ever, and dead here (see `STARTUP_GRACE_S`).
     return (
-        f'{{ kill -0 "{pid}" 2>/dev/null && '
+        f'{{ [ -n "{pid}" ] && kill -0 "{pid}" 2>/dev/null && '
         f"{{ Z=; [ -r /proc/{pid}/stat ] && read -r Z < /proc/{pid}/stat; "
         f'Z=${{Z##*") "}}; [ "${{Z%% *}}" != Z ]; }}; }}'
     )
