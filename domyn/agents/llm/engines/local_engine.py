@@ -320,10 +320,12 @@ class LocalEngine:
     def current(self) -> srv.ServerState | None:
         """The server this machine runs, or ``None``.
 
-        Only the one the state file records, whose process is still alive and answers to
-        the alias. A server found by scanning ports is never adopted: on a shared machine
-        anyone can bind a port of the range and answer as ``domyn-edge``, and a session
-        would send its conversation to it."""
+        Only the one the state file records, whose process is still alive and this user's,
+        and answers to the alias. A server found by scanning ports is never adopted: on a
+        shared machine anyone can bind a port of the range and answer as ``domyn-edge``, and
+        a session would send its conversation to it. The pid has to be this user's for the
+        same reason: the record outlives a reboot, its pid can then name another user's
+        process, and the freed port anyone's server."""
         state = srv.read_state(self.state_file)
         if state is not None:
             found = srv.probe(state.port) if srv.pid_alive(state.pid) else None
@@ -659,7 +661,7 @@ class LocalEngine:
                 return False
             if only is not None and state.pid not in only:
                 return False
-            if not state.pid or not srv.pid_is_ours(state.pid):
+            if not state.pid or not srv.pid_alive(state.pid):
                 srv.remove_state(self.state_file)
                 return False
             found = srv.probe(state.port, timeout=self.STOP_PROBE_SECONDS)

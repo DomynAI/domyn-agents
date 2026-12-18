@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import os
 import sys
 import threading
 import time
@@ -336,6 +337,29 @@ class TestSharingTheServer:
         assert f"asks for {quant}, {context // 1024}k context" in message
         assert "domyn engine stop" in message
         assert srv.pid_alive(first.pid) and engine.current() is not None
+
+    @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root owns every pid")
+    def test_a_record_whose_pid_is_another_users_is_not_adopted(self, engine: LocalEngine) -> None:
+        # After a reboot the recorded pid can name another user's process (pid 1, root's,
+        # stands in for it), and anyone can serve the recorded port as `domyn-edge`.
+        impostor = write_fake_llama(engine.engines_dir / "impostor" / "llama-server")
+        port = engine.ports.start
+        pid = srv.spawn(
+            [str(impostor), "--port", str(port), "--alias", "domyn-edge"],
+            engine.engines_dir / "i.log",
+        )
+        try:
+            _wait_healthy(port)
+            srv.write_state(engine.state_file, _record(pid=1, port=port))
+
+            assert engine.current() is None
+            assert not engine.state_file.exists()
+
+            running = engine.ensure_running(**RUN)
+
+            assert running.started_here and running.port != port
+        finally:
+            srv.terminate(pid, grace=5)
 
 
 class TestWhatMayNotFit:
