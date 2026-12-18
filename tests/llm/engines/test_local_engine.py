@@ -81,11 +81,15 @@ def _stop_servers(engine: LocalEngine):
         engine.stop()
 
 
-def _record(*, pid: int, port: int) -> srv.ServerState:
-    """A state file's record of a q8_0 server at ``pid`` and ``port``."""
+def _record(*, pid: int, port: int, started: float | None = None) -> srv.ServerState:
+    """A state file's record of a q8_0 server at ``pid`` and ``port``, started when ``pid``
+    did unless ``started`` says otherwise."""
+    if started is None:
+        started = srv.process_started(pid) or 0.0
     return srv.ServerState(
         pid=pid, port=port, alias="domyn-edge", build=13304, quant="q8_0", context=SMALL,
         variant="metal", model_path="/m.gguf", idle_seconds=900, started_at=time.time(),
+        process_started=started,
     )  # fmt: skip
 
 
@@ -358,6 +362,64 @@ class TestSharingTheServer:
             running = engine.ensure_running(**RUN)
 
             assert running.started_here and running.port != port
+        finally:
+            srv.terminate(pid, grace=5)
+
+    def test_a_record_whose_pid_started_at_another_time_is_not_adopted_or_stopped(
+        self, engine: LocalEngine
+    ) -> None:
+        # After a reboot the recorded pid can name a process of this user's that is not the
+        # server (Windows reuses pids quickly), while anyone serves the recorded port.
+        impostor = write_fake_llama(engine.engines_dir / "impostor" / "llama-server")
+        port = engine.ports.start
+        pid = srv.spawn(
+            [str(impostor), "--port", str(port), "--alias", "domyn-edge"],
+            engine.engines_dir / "i.log",
+        )
+        try:
+            _wait_healthy(port)
+            started = srv.process_started(pid)
+            assert started is not None
+            stale = _record(pid=pid, port=port, started=started - 3600)
+            srv.write_state(engine.state_file, stale)
+
+            assert engine.current() is None
+            assert not engine.state_file.exists()
+
+            srv.write_state(engine.state_file, stale)
+
+            assert engine.stop() is False
+            assert srv.pid_alive(pid)
+            assert not engine.state_file.exists()
+
+            running = engine.ensure_running(**RUN)
+
+            assert running.started_here and running.port != port
+        finally:
+            srv.terminate(pid, grace=5)
+
+    def test_a_record_written_before_start_times_were_recorded_is_not_adopted(
+        self, engine: LocalEngine
+    ) -> None:
+        fake = write_fake_llama(engine.engines_dir / "old" / "llama-server")
+        port = engine.ports.start
+        pid = srv.spawn(
+            [str(fake), "--port", str(port), "--alias", "domyn-edge"],
+            engine.engines_dir / "o.log",
+        )
+        try:
+            _wait_healthy(port)
+            old = dataclasses.asdict(_record(pid=pid, port=port))
+            del old["process_started"]
+            engine.state_file.parent.mkdir(parents=True, exist_ok=True)
+            engine.state_file.write_text(json.dumps(old), encoding="utf-8")
+
+            assert engine.current() is None
+
+            running = engine.ensure_running(**RUN)
+
+            assert running.started_here and running.port != port
+            assert srv.pid_alive(pid)
         finally:
             srv.terminate(pid, grace=5)
 

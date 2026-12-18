@@ -1,5 +1,6 @@
 """The llama.cpp server as a process: state, ports, the lock, starting and stopping."""
 
+import dataclasses
 import http.server
 import json
 import os
@@ -10,6 +11,7 @@ import time
 from pathlib import Path
 from typing import ClassVar
 
+import psutil
 import pytest
 
 from domyn.agents.llm.engines import server as srv
@@ -23,7 +25,7 @@ def _state(**changes: object) -> srv.ServerState:
     values: dict[str, object] = {
         "pid": 123, "port": 19001, "alias": "domyn-edge", "build": 13304, "quant": "q8_0",
         "context": 65536, "variant": "metal", "model_path": "/m.gguf",
-        "idle_seconds": 900, "started_at": 1.0,
+        "idle_seconds": 900, "started_at": 1.0, "process_started": 1.0,
     }  # fmt: skip
     values.update(changes)
     return srv.ServerState(**values)  # type: ignore[arg-type]
@@ -44,6 +46,15 @@ class TestTheStateFile:
         assert srv.read_state(tmp_path / "missing.json") is None
         path = tmp_path / "state.json"
         path.write_text(content)
+        assert srv.read_state(path) is None
+
+    def test_a_record_without_the_process_start_time_is_no_server(self, tmp_path: Path) -> None:
+        # Written before the start time was recorded: nothing tells its pid from a later
+        # process given the same one, so it is not trusted.
+        old = dataclasses.asdict(_state())
+        del old["process_started"]
+        path = tmp_path / "state.json"
+        path.write_text(json.dumps(old))
         assert srv.read_state(path) is None
 
     def test_it_can_be_removed_twice(self, tmp_path: Path) -> None:
@@ -313,12 +324,56 @@ class TestProcesses:
         assert not srv.pid_alive(0)
         assert not srv.pid_alive(-1)
 
-    @posix_only
+    @pytest.mark.skipif(
+        sys.platform == "win32" and psutil.Process().username().endswith("\\SYSTEM"),
+        reason="SYSTEM owns the System process",
+    )
     @pytest.mark.skipif(sys.platform != "win32" and os.geteuid() == 0, reason="root owns every pid")
     def test_another_users_process_is_not_alive(self) -> None:
-        # pid 1 (init, launchd) belongs to root: `kill(1, 0)` is refused, not unknown, and
-        # a pid the state file records that now names it is not our server.
-        assert not srv.pid_alive(1)
+        # pid 1 (init, launchd) belongs to root, pid 4 (System) to SYSTEM on Windows: a pid
+        # the state file records that now names it is not our server.
+        assert not srv.pid_alive(4 if sys.platform == "win32" else 1)
+
+    def test_a_process_of_another_owner_is_not_alive_even_when_it_could_be_signalled(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The owner is compared, not inferred from being allowed to signal or open the
+        # process, which root, an elevated administrator or SYSTEM always is.
+        pid = srv.spawn([sys.executable, "-c", "import time; time.sleep(60)"], tmp_path / "x.log")
+        try:
+            real_owner = srv._owner
+            monkeypatch.setattr(
+                srv,
+                "_owner",
+                lambda process: "other" if process.pid == pid else real_owner(process),
+            )
+            started = srv.process_started(pid)
+
+            assert not srv.pid_alive(pid, started=started)
+        finally:
+            monkeypatch.undo()  # or terminate would take it for another user's, too
+            srv.terminate(pid, grace=5)
+
+    def test_a_process_is_the_recorded_one_only_when_it_started_then(self, tmp_path: Path) -> None:
+        # After a reboot the recorded pid can name a later process of this user's.
+        pid = srv.spawn([sys.executable, "-c", "import time; time.sleep(60)"], tmp_path / "x.log")
+        try:
+            started = srv.process_started(pid)
+            assert started is not None
+
+            assert srv.pid_alive(pid, started=started)
+            assert not srv.pid_alive(pid, started=started + 5)
+            assert not srv.pid_alive(pid, started=started - 5)
+        finally:
+            srv.terminate(pid, grace=5)
+
+    def test_a_process_that_is_gone_has_no_start_time(self, tmp_path: Path) -> None:
+        pid = srv.spawn([sys.executable, "-c", "pass"], tmp_path / "x.log")
+        deadline = time.monotonic() + 5
+        while srv.pid_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        assert srv.process_started(pid) is None
 
     def test_a_process_that_exited_is_dead_even_while_it_is_a_zombie(self, tmp_path: Path) -> None:
         pid = srv.spawn([sys.executable, "-c", "pass"], tmp_path / "x.log")
