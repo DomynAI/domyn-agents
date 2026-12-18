@@ -103,6 +103,7 @@ app.add_typer(
     engine_app,
     name="engine",
     help="Install, start, stop and remove the local Domyn Edge server (type: local)",
+    hidden=True,  # not offered yet, like the setup row; see SHOW_LOCAL_PROVIDER
 )
 app.command("run", help="Chat with an agent — interactively, or with a single prompt")(run_command)
 app.command(
