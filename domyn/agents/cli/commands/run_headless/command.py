@@ -101,6 +101,10 @@ question, and the session ends when you stop.
 - **Decide from what is written.** When two readings are possible, settle it from the request, the
   files and the data, never from a guess about what its author probably meant. A reading you worked
   out from the written sources is not abandoned for a hunch.
+- **The task's dates come first.** The DATETIME line above the request is this machine's clock when
+  the session started. When the request or its files fix a date (a "today", a reference date, the
+  dates in its data or logs, a deadline), use that date for every calculation. Use the clock only
+  for what they leave open.
 - **Keep it reversible.** Do only the destructive operations the request asks for. Before one
   that cannot be undone (rewriting git history, `git reset --hard`, deleting data, opening a
   database whose journal or WAL holds the data), copy what it would destroy. Do not commit or create

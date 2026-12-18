@@ -115,6 +115,7 @@ from domyn.agents.skills.runtime import (
 )
 from domyn.agents.skills.turn import skill_query_for
 from domyn.agents.tools.base import (
+    IGNORED_ARGUMENTS_METADATA_KEY,
     ToolResult,
     UpdateToolResult,
     model_arguments,
@@ -4858,6 +4859,9 @@ class Runner:
             get_logger().debug(
                 f"tool '{call_name}': arguments not in its schema dropped: {', '.join(dropped)}"
             )
+        # The model's own arguments the tool does not take: dropped as always, and named
+        # in its result, so a misnamed one is not taken for one that was used.
+        ignored = [name for name in dropped if name not in reserved]
         tool_args = {
             **model_args,
             # Read-only: the host's, for the whole turn; a tool or a hook that changed it
@@ -5024,6 +5028,15 @@ class Runner:
                 action_copy.observation = streamed_text
             else:
                 action_copy.observation = tool_result.data
+            result_metadata = dict(tool_result.metadata or {})
+            if ignored:
+                result_metadata[IGNORED_ARGUMENTS_METADATA_KEY] = ignored
+                # Only on text: a structured result stays as the tool returned it
+                # (FORWARD_VERBATIM reads into it), with the names in the metadata.
+                if isinstance(action_copy.observation, str):
+                    action_copy.observation = (
+                        f"{action_copy.observation}\n\n{tool.ignored_arguments_note(ignored)}"
+                    )
             auth_metadata = (
                 tool.format_auth_credentials_result_failed_execution()
                 if isinstance(tool, MCPTool) and tool.use_oauth and tool_result.error_code == "401"
@@ -5048,7 +5061,7 @@ class Runner:
                     # so the event content stays empty — nothing leaks to the user.
                     # Otherwise the agent keeps its emitted_content here.
                     content=[] if suppress_partials else [*(tool_result.emitted_content or [])],
-                    metadata=tool_result.metadata if tool_result.metadata else {},
+                    metadata=result_metadata,
                     error_code=tool_result.error_code,
                     error_message=tool_result.error,
                 )

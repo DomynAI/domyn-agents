@@ -38,8 +38,10 @@ be windows away.
 
 import asyncio
 import base64
+import contextlib
 import inspect
 import io
+import itertools
 import json
 import os
 import re
@@ -275,7 +277,15 @@ def _window(source: Iterable[str], start: int, count: int, start_char: int = 0) 
     return _Window(lines, more=False, last_seen=last)
 
 
-def _read_file(path: str, resolved: Path, start: int, count: int, start_char: int = 0) -> _Window:
+def _read_file(
+    path: str,
+    resolved: Path,
+    start: int,
+    count: int,
+    start_char: int = 0,
+    vision: bool = False,
+    shell: bool = False,
+) -> _Window:
     """A window of a file, read the way ``domyn.agents.core.documents`` reads files.
 
     A text file is read a window at a time, never whole. What has to be read
@@ -297,11 +307,11 @@ def _read_file(path: str, resolved: Path, start: int, count: int, start_char: in
             if size > MAX_DOCUMENT_BYTES:
                 if named not in (None, "csv"):
                     raise _too_large(path, size) from None
-                raise _binary(path) from None
+                raise _binary(path, resolved, vision=vision, shell=shell) from None
     try:
         extracted = documents.extract_text(resolved)
     except documents.NotTextError:
-        raise _binary(path) from None
+        raise _binary(path, resolved, vision=vision, shell=shell) from None
     except documents.DocumentError as error:
         raise _conversion_failure(path, error) from None
     if extracted.converted:
@@ -310,8 +320,158 @@ def _read_file(path: str, resolved: Path, start: int, count: int, start_char: in
     return _window(io.StringIO(extracted.text, newline=None), start, count, start_char)
 
 
-def _binary(path: str) -> WorkspaceError:
-    return WorkspaceError(f"'{path}' is not UTF-8 text. Binary files cannot be read here.")
+# The first bytes of the formats a model is likely to meet in a file that is not
+# text. Documents (PDF, docx, ...) are converted to text before this point; these
+# are the ones that are not.
+_MAGIC: list[tuple[bytes, str]] = [
+    (b"\x89PNG\r\n\x1a\n", "PNG image"),
+    (b"\xff\xd8\xff", "JPEG image"),
+    (b"GIF87a", "GIF image"),
+    (b"GIF89a", "GIF image"),
+    (b"SQLite format 3\x00", "SQLite database"),
+    (b"\x7fELF", "ELF binary"),
+    (b"\x1f\x8b", "gzip archive"),
+    (b"BZh", "bzip2 archive"),
+    (b"\xfd7zXZ\x00", "xz archive"),
+    (b"7z\xbc\xaf\x27\x1c", "7z archive"),
+    (b"PK\x03\x04", "ZIP archive"),
+    (b"PK\x05\x06", "ZIP archive"),
+    (b"%PDF-", "PDF document"),
+    (b"BM", "BMP image"),
+    (b"II*\x00", "TIFF image"),
+    (b"MM\x00*", "TIFF image"),
+    (b"\x00\x00\x01\x00", "ICO image"),
+    (b"OggS", "Ogg stream"),
+    (b"fLaC", "FLAC audio"),
+    (b"PAR1", "Parquet file"),
+    (b"MZ", "Windows executable"),
+    (b"\xfe\xed\xfa\xce", "Mach-O binary"),
+    (b"\xce\xfa\xed\xfe", "Mach-O binary"),
+    (b"\xcf\xfa\xed\xfe", "Mach-O binary"),
+]
+
+# How to get at the content of a format that is not text, for the error message.
+_INSPECT: dict[str, str] = {
+    "SQLite database": "sqlite3",
+    "ZIP archive": "unzip -l",
+    "gzip archive": "zcat",
+    "bzip2 archive": "bzcat",
+    "xz archive": "xzcat",
+    "7z archive": "7z l",
+    "Parquet file": "Python with pyarrow or pandas",
+    "ELF binary": "file, strings or objdump",
+    "Windows executable": "file or strings",
+    "Mach-O binary": "file, strings or objdump",
+}
+
+
+# What an ISO base media file (``....ftyp<brand>``) holds, by its major brand: the
+# same box starts an MP4, a QuickTime movie, an M4A, and a HEIC or AVIF photo.
+_FTYP_BRANDS: dict[bytes, str] = {
+    **dict.fromkeys(
+        (b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1"), "HEIC image"
+    ),
+    **dict.fromkeys((b"avif", b"avis"), "AVIF image"),
+    b"qt  ": "QuickTime video",
+    **dict.fromkeys((b"M4A ", b"M4B "), "M4A audio"),
+}
+
+
+def _sniff(head: bytes) -> str | None:
+    """The kind of file ``head`` (its first bytes) starts, or None if not known."""
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "WebP image"
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return "WAV audio"
+    if head[4:8] == b"ftyp":
+        return _FTYP_BRANDS.get(head[8:12], "MP4 video")
+    if len(head) > 262 and head[257:262] == b"ustar":
+        return "tar archive"
+    for magic, kind in _MAGIC:
+        if head.startswith(magic):
+            return kind
+    return None
+
+
+def _image_size(resolved: Path) -> tuple[int, int] | None:
+    """Width and height of an image, read from its header, or None.
+
+    Pillow reads only the header to answer this, whatever comes before the frame in
+    the file (a JPEG's EXIF block is often larger than any fixed number of bytes
+    read up front). It is imported here, not with the module: the file tools' host
+    imports this module for every call, and only an image needs it.
+    """
+    import warnings
+
+    from PIL import Image
+
+    try:
+        with warnings.catch_warnings():
+            # A huge image is only being measured here, never decoded.
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+            with Image.open(resolved) as image:
+                width, height = image.size
+    except Exception:  # any image Pillow cannot read just has no size
+        return None
+    return (width, height) if width and height else None
+
+
+def _size(size: int) -> str:
+    if size < 1024:
+        return f"{size} bytes"
+    if size < 1024 * 1024:
+        return f"{max(1, round(size / 1024))} KB"
+    return f"{size / (1024 * 1024):.1f} MB"
+
+
+def _binary(
+    path: str, resolved: Path, *, vision: bool = False, shell: bool = False
+) -> WorkspaceError:
+    """Say what a file that is not text is, and how to get at its content.
+
+    A model told only "not UTF-8 text" tries the same file again under another
+    name, or gives up. Naming the format — and, for an image, the one tool that
+    can show it or the way to work from its pixels — is the next step. A tool is
+    named only when this session has it: ``vision`` for ``read_image``, ``shell``
+    for ``run_command``.
+    """
+    try:
+        size = resolved.stat().st_size
+        with resolved.open("rb") as file:
+            head = file.read(512)
+    except OSError:
+        return WorkspaceError(f"'{path}' is not UTF-8 text. Binary files cannot be read here.")
+    kind = _sniff(head)
+    image = kind is not None and kind.endswith(" image")
+    details: list[str] = []
+    if image:
+        dimensions = _image_size(resolved)
+        if dimensions:
+            details.append(f"{dimensions[0]}x{dimensions[1]}")
+    details.append(_size(size))
+    description = f"{kind or 'binary file'} ({', '.join(details)})"
+    if image and vision:
+        return WorkspaceError(f"'{path}' is a {description}, not text. Look at it with read_image.")
+    if image and shell:
+        return WorkspaceError(
+            f"'{path}' is a {description}, not text, and this session cannot show you "
+            "images. Work from its data with run_command: for example Python with Pillow "
+            "for its pixels, or tesseract for any text in it. Install what is missing."
+        )
+    if image:
+        return WorkspaceError(
+            f"'{path}' is a {description}, not text, and no tool of this session can "
+            "show an image or run a command to read it."
+        )
+    if shell:
+        hint = _INSPECT.get(kind or "", "xxd or file")
+        return WorkspaceError(
+            f"'{path}' is a {description}, not text. Inspect it with run_command and a "
+            f"tool for its format, such as {hint}."
+        )
+    return WorkspaceError(
+        f"'{path}' is a {description}, not text, and no tool of this session can read it."
+    )
 
 
 def _too_large(path: str, size: int) -> WorkspaceError:
@@ -478,8 +638,138 @@ def _megabytes(size: int) -> str:
     return f"{size / (1024 * 1024):.1f} MB"
 
 
-def build_tools(workspace: Workspace) -> dict[str, Callable[..., str]]:
-    """Build every file callable bound to one workspace."""
+def _first_of(item: Mapping[str, Any], name: str, aliases: Sequence[str]) -> Any:
+    """``item[name]``, else the value of the first alias it has, else None."""
+    if name in item:
+        return item[name]
+    return next((item[alias] for alias in aliases if alias in item), None)
+
+
+def _replacements(
+    old: str | None,
+    new: str | None,
+    edits: object,
+) -> list[tuple[str, str]]:
+    """The (old, new) pairs an edit_file call asks for, checked for shape.
+
+    A missing ``new`` is an error, never an empty string: a model that leaves it
+    out means to put new code there, and defaulting it to "" would delete code.
+    """
+    if edits is not None:
+        if old is not None or new is not None:
+            raise WorkspaceError(
+                "Give either edits or old and new, not both. Put all changes to one "
+                'file in edits: [{"old": ..., "new": ...}, ...].'
+            )
+        if isinstance(edits, str):
+            # Some models send an array argument as its JSON text.
+            with contextlib.suppress(ValueError):
+                edits = json.loads(edits)
+        if not isinstance(edits, (list, tuple)):
+            raise WorkspaceError('edits must be a list of {"old": ..., "new": ...} replacements.')
+        if not edits:
+            raise WorkspaceError("edits is empty: give at least one replacement.")
+        total = len(edits)
+        pairs: list[tuple[str, str]] = []
+        for position, item in enumerate(edits, 1):
+            if not isinstance(item, dict):
+                raise WorkspaceError(
+                    f'edit {position} of {total}: each edit must be an object with "old" and "new".'
+                )
+            before = _first_of(item, "old", _OLD_ALIASES)
+            after = _first_of(item, "new", _NEW_ALIASES)
+            if not isinstance(before, str) or not before:
+                raise WorkspaceError(
+                    f'edit {position} of {total}: missing "old", the exact text to replace.'
+                )
+            if not isinstance(after, str):
+                raise WorkspaceError(
+                    f'edit {position} of {total}: missing "new", the text to put in its '
+                    "place. An edit that deletes text passes an empty string."
+                )
+            pairs.append((before, after))
+        return pairs
+    if old is None:
+        raise WorkspaceError(
+            'edit_file takes edits: [{"old": ..., "new": ...}, ...], or old and new for '
+            "one replacement."
+        )
+    if not isinstance(old, str) or not old:
+        raise WorkspaceError("old must be the exact text to replace, and not empty.")
+    if not isinstance(new, str):
+        raise WorkspaceError(
+            'Missing "new": the text to put in place of old. An edit that deletes text '
+            "passes new as an empty string."
+        )
+    return [(old, new)]
+
+
+def _apply_edits(
+    content: str,
+    pairs: list[tuple[str, str]],
+    display: str,
+) -> tuple[str, list[int]]:
+    """Apply every replacement to the original text, or none of them.
+
+    Each old text must match exactly once in the file as it was before the call,
+    and no two matches may overlap. Returns the new text and the line each
+    replacement starts on in it.
+    """
+    total = len(pairs)
+    found: list[tuple[int, int, str, int]] = []
+    for position, (old, new) in enumerate(pairs, 1):
+        occurrences = content.count(old)
+        if occurrences == 0:
+            raise WorkspaceError(
+                f"edit {position} of {total}: that text does not appear in {display}. "
+                "Read the file again — it may not be what you expect."
+            )
+        if occurrences > 1:
+            raise WorkspaceError(
+                f"edit {position} of {total}: that text appears {occurrences} times in "
+                f"{display}. Include more surrounding context so the match is unique."
+            )
+        start = content.index(old)
+        found.append((start, start + len(old), new, position))
+    ordered = sorted(found, key=lambda item: item[0])
+    for earlier, later in itertools.pairwise(ordered):
+        if later[0] < earlier[1]:
+            raise WorkspaceError(
+                f"edit {later[3]} of {total}: its old text overlaps edit {earlier[3]} "
+                f"of {total}. Make the two old texts distinct."
+            )
+    pieces: list[str] = []
+    lines: list[int] = []
+    cursor = 0
+    line = 1
+    for start, end, new, _ in ordered:
+        between = content[cursor:start]
+        pieces.append(between)
+        line += between.count("\n")
+        lines.append(line)
+        pieces.append(new)
+        line += new.count("\n")
+        cursor = end
+    pieces.append(content[cursor:])
+    return "".join(pieces), lines
+
+
+def _listed(lines: list[int]) -> str:
+    """Line numbers as a phrase: "line 12", "lines 12 and 40", "lines 12, 40 and 88"."""
+    if len(lines) == 1:
+        return f"line {lines[0]}"
+    return f"lines {', '.join(str(number) for number in lines[:-1])} and {lines[-1]}"
+
+
+def build_tools(
+    workspace: Workspace, vision: bool = False, shell: bool = False
+) -> dict[str, Callable[..., str]]:
+    """Build every file callable bound to one workspace.
+
+    ``vision`` says whether ``read_image`` is mounted in this session, and ``shell``
+    whether ``run_command`` is, so that a file that is not text points only at a
+    tool the session has.
+    """
 
     def read_file(path: str, start_line: int = 1, max_lines: int = 0, start_char: int = 0) -> str:
         """Read a text file or a document, or a range of lines from it.
@@ -515,7 +805,7 @@ def build_tools(workspace: Workspace) -> dict[str, Callable[..., str]]:
         count = _positive_int(max_lines, DEFAULT_READ_LINES)
         offset = _positive_int(start_char, 0)
 
-        window = _read_file(path, resolved, start, count, offset)
+        window = _read_file(path, resolved, start, count, offset, vision, shell)
 
         if window.line_length is not None:
             raise WorkspaceError(
@@ -685,35 +975,40 @@ def build_tools(workspace: Workspace) -> dict[str, Callable[..., str]]:
             handle.write(content)
         return f"Appended {len(content)} characters to {workspace.display(resolved)}."
 
-    def edit_file(path: str, old: str, new: str) -> str:
-        """Replace an exact piece of text in a file, once.
+    def edit_file(
+        path: str,
+        old: str | None = None,
+        new: str | None = None,
+        edits: list[dict[str, str]] | None = None,
+    ) -> str:
+        """Replace exact pieces of text in a file, several in one call.
 
-        The old text must appear exactly once, so include enough surrounding
-        context to make it unique.
+        Put all changes to one file in one call: pass edits, a list of
+        {"old": ..., "new": ...} replacements. Each old text must appear exactly
+        once in the file as it was before the call, so include enough surrounding
+        context to make it unique, and the edits must not overlap. It is all or
+        nothing: if one edit fails, none is written. A single replacement may
+        still be given as old and new.
 
         Args:
             path: File to edit, relative to the workspace root.
-            old: Exact text to replace.
-            new: Text to put in its place.
+            old (str): Exact text to replace, for a single edit.
+            new (str): Text to put in its place, for a single edit.
+            edits (list[dict[str, str]]): Several replacements, each an object
+                with "old" and "new".
         """
         workspace.refuse_write(path)
         resolved = workspace.resolve(path, must_exist=True)
         _refuse_hard_link(path, resolved)
         _refuse_text_over_document(path, resolved)
         content = _read_text(path, workspace)
-        occurrences = content.count(old)
-        if occurrences == 0:
-            raise WorkspaceError(
-                f"That text does not appear in {workspace.display(resolved)}. "
-                "Read the file again — it may not be what you expect."
-            )
-        if occurrences > 1:
-            raise WorkspaceError(
-                f"That text appears {occurrences} times in {workspace.display(resolved)}. "
-                "Include more surrounding context so the match is unique."
-            )
-        resolved.write_text(content.replace(old, new, 1), encoding="utf-8")
-        return f"Edited {workspace.display(resolved)}."
+        display = workspace.display(resolved)
+        replacements = _replacements(old, new, edits)
+        updated, lines = _apply_edits(content, replacements, display)
+        resolved.write_text(updated, encoding="utf-8")
+        count = len(replacements)
+        word = "replacement" if count == 1 else "replacements"
+        return f"Edited {display}: {count} {word}, at {_listed(lines)}."
 
     return {
         "read_file": read_file,
@@ -752,9 +1047,34 @@ def host_path(path: object, workspace: Workspace) -> object:
 
 _WRITE_OPERATIONS = frozenset({"write_file", "append_file", "edit_file"})
 
+# Names models send for a file tool's arguments, accepted when the declared name is
+# absent. Each tool declares its own: only the arguments it has.
+_PATH_ALIASES = ["file_path", "filePath", "filename", "file"]
+_OLD_ALIASES = ["old_string", "old_str"]
+_NEW_ALIASES = ["new_string", "new_str"]
+_CONTENT_ALIASES = ["contents", "text"]
+_FILE_ALIASES: dict[str, dict[str, list[str]]] = {
+    "read_file": {"path": _PATH_ALIASES},
+    "list_dir": {"path": _PATH_ALIASES},
+    "glob_files": {"path": _PATH_ALIASES},
+    "grep": {"path": _PATH_ALIASES},
+    "write_file": {"path": _PATH_ALIASES, "content": _CONTENT_ALIASES},
+    "append_file": {"path": _PATH_ALIASES, "content": _CONTENT_ALIASES},
+    "edit_file": {
+        "path": _PATH_ALIASES,
+        "old": _OLD_ALIASES,
+        "new": _NEW_ALIASES,
+    },
+}
+
 
 def _hosted(
-    name: str, func: Callable[..., str], workspace: Workspace, host: "CommandBackend"
+    name: str,
+    func: Callable[..., str],
+    workspace: Workspace,
+    host: "CommandBackend",
+    vision: bool = False,
+    shell: bool = False,
 ) -> Callable[..., Awaitable[str]]:
     """``func``, with its body run by ``host`` (see the end of this module) and the same signature.
 
@@ -783,6 +1103,8 @@ def _hosted(
                 arguments,
                 root=workspace.root,
                 extra_roots=workspace.extra_roots,
+                vision=vision,
+                shell=shell,
             )
         result = await host.run(
             where.command,
@@ -793,6 +1115,8 @@ def _hosted(
                 arguments,
                 root=workspace.root,
                 extra_roots=(*workspace.extra_roots, *where.roots),
+                vision=vision,
+                shell=shell,
             ),
         )
         return answer_of(result, name)
@@ -841,29 +1165,41 @@ def refuse_local_unless_allowed() -> None:
     refuse_if_disabled("local")
 
 
-def file_tools(workspace: Workspace, host: "CommandBackend | None" = None) -> list[Any]:
+def file_tools(
+    workspace: Workspace,
+    host: "CommandBackend | None" = None,
+    vision: bool = False,
+    shell: bool = False,
+) -> list[Any]:
     """Every file tool, gated according to what it can damage.
 
     With a ``host``, the bodies run where it runs commands; without one, here, which
-    the host must allow (``local`` in ``DOMYN_ALLOWED_BACKENDS``).
+    the host must allow (``local`` in ``DOMYN_ALLOWED_BACKENDS``). ``vision`` and
+    ``shell`` say whether ``read_image`` and ``run_command`` are mounted, so a file
+    that is not text points only at a tool the session has.
     """
     from domyn.agents.tools.function_tool import FunctionTool
 
     if host is None:
         refuse_local_unless_allowed()
 
-    built = build_tools(workspace)
+    built = build_tools(workspace, vision=vision, shell=shell)
     gated = _WRITE_OPERATIONS
 
     tools: list[Any] = []
     for name, func in built.items():
         tools.append(
             FunctionTool(
-                func=func if host is None else _hosted(name, func, workspace, host),
+                func=(
+                    func
+                    if host is None
+                    else _hosted(name, func, workspace, host, vision=vision, shell=shell)
+                ),
                 approval_type=ApprovalType.USER_CONFIRM if name in gated else None,
                 # The path, so "keep editing this file" is expressible and
                 # "write anywhere" is not.
                 approval_subject=["path"] if name in gated else None,
+                argument_aliases=_FILE_ALIASES.get(name, {}),
             )
         )
     return tools
@@ -902,6 +1238,8 @@ def run_file_operation(
     *,
     root: str | Path,
     extra_roots: Sequence[str | Path] = (),
+    vision: bool = False,
+    shell: bool = False,
 ) -> str:
     """Run one file tool against a workspace, in this process."""
     workspace = Workspace.at(root, also=extra_roots)
@@ -912,7 +1250,7 @@ def run_file_operation(
 
         image, media_type = load_image(workspace=workspace, **arguments)
         return f"data:{media_type};base64,{base64.b64encode(image).decode()}"
-    tools = build_tools(workspace)
+    tools = build_tools(workspace, vision=vision, shell=shell)
     if operation not in tools:
         raise OperationError(f"unknown file operation: {operation}")
     return tools[operation](**arguments)
@@ -926,6 +1264,8 @@ def serve(request: Mapping[str, Any]) -> dict[str, Any]:
             request["arguments"],
             root=request["root"],
             extra_roots=request.get("extra_roots", ()),
+            vision=bool(request.get("vision", False)),
+            shell=bool(request.get("shell", False)),
         )
     except WorkspaceError as exc:
         return {"ok": False, "error": str(exc), "workspace": True}
@@ -967,6 +1307,8 @@ def request_text(
     *,
     root: Path,
     extra_roots: Sequence[PurePath],
+    vision: bool = False,
+    shell: bool = False,
 ) -> str:
     return json.dumps(
         {
@@ -974,6 +1316,8 @@ def request_text(
             "arguments": dict(arguments),
             "root": str(root),
             "extra_roots": [str(one) for one in extra_roots],
+            "vision": vision,
+            "shell": shell,
         }
     )
 

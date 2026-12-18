@@ -34,7 +34,7 @@ from domyn.agents.core import (
 )
 from domyn.agents.planner_strategy import ToolUseContextManager
 from domyn.agents.tools.builtin import Workspace, WorkspaceError, bundle, is_ignored
-from domyn.agents.tools.builtin.files import MAX_READ_CHARS
+from domyn.agents.tools.builtin.files import MAX_READ_CHARS, file_tools
 
 
 @pytest.fixture
@@ -202,7 +202,39 @@ class TestReadingAndSearching:
         self, tools: dict, workspace: Workspace
     ) -> None:
         (workspace.root / "blob.bin").write_bytes(b"\xff\xfe\x00\x01")
-        assert "not UTF-8" in await _call(tools, "read_file", path="blob.bin")
+        out = await _call(tools, "read_file", path="blob.bin")
+        assert "is a binary file" in out
+        assert "not text" in out
+        assert "xxd" in out
+
+    @pytest.mark.asyncio
+    async def test_an_image_without_read_image_says_what_it_is_and_how_to_work(
+        self, tools: dict, workspace: Workspace
+    ) -> None:
+        (workspace.root / "shot.png").write_bytes(_png(640, 640))
+        out = await _call(tools, "read_file", path="shot.png")
+        assert "PNG image (640x640" in out
+        assert "cannot show you images" in out
+        assert "Pillow" in out
+        assert "tesseract" in out
+
+    @pytest.mark.asyncio
+    async def test_an_image_with_read_image_points_at_it(self, workspace: Workspace) -> None:
+        (workspace.root / "shot.png").write_bytes(_png(16, 8))
+        tools = {tool.name: tool for tool in file_tools(workspace, vision=True)}
+        out = await _call(tools, "read_file", path="shot.png")
+        assert "PNG image (16x8" in out
+        assert "read_image" in out
+        assert "cannot show you images" not in out
+
+    @pytest.mark.asyncio
+    async def test_a_sqlite_file_names_its_format_and_tool(
+        self, tools: dict, workspace: Workspace
+    ) -> None:
+        (workspace.root / "data.db").write_bytes(b"SQLite format 3\x00" + b"\xff\xfe\x80" * 700)
+        out = await _call(tools, "read_file", path="data.db")
+        assert "SQLite database" in out
+        assert "sqlite3" in out
 
     @pytest.mark.asyncio
     async def test_a_huge_single_line_is_cut(self, tools: dict, workspace: Workspace) -> None:
@@ -1304,3 +1336,295 @@ class TestWritingOverDocuments:
 
         assert set(BUNDLE_DESCRIPTIONS) == set(BUNDLES)
         assert all(BUNDLE_DESCRIPTIONS[name] for name in BUNDLES)
+
+
+def _png(width: int, height: int) -> bytes:
+    """A real PNG, ``width`` by ``height``."""
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height)).save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+class TestSeveralEditsInOneCall:
+    @pytest.mark.asyncio
+    async def test_all_the_changes_land_and_the_lines_are_named(
+        self, tools: dict, workspace: Workspace
+    ) -> None:
+        (workspace.root / "app.py").write_text(
+            "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n", encoding="utf-8"
+        )
+        out = await _call(
+            tools,
+            "edit_file",
+            path="app.py",
+            edits=[
+                {"old": "two", "new": "TWO"},
+                {"old": "four", "new": "FOUR"},
+                {"old": "seven", "new": "SEVEN"},
+            ],
+        )
+        assert out == "Edited app.py: 3 replacements, at lines 2, 4 and 7."
+        assert (workspace.root / "app.py").read_text(encoding="utf-8") == (
+            "one\nTWO\nthree\nFOUR\nfive\nsix\nSEVEN\neight\n"
+        )
+
+    @pytest.mark.asyncio
+    async def test_one_failed_edit_writes_none_of_them(
+        self, tools: dict, workspace: Workspace
+    ) -> None:
+        (workspace.root / "app.py").write_text("one\ntwo\nthree\n", encoding="utf-8")
+        out = await _call(
+            tools,
+            "edit_file",
+            path="app.py",
+            edits=[
+                {"old": "one", "new": "ONE"},
+                {"old": "missing", "new": "X"},
+            ],
+        )
+        assert "edit 2 of 2" in out
+        assert "does not appear" in out
+        assert (workspace.root / "app.py").read_text(encoding="utf-8") == "one\ntwo\nthree\n"
+
+    @pytest.mark.asyncio
+    async def test_a_missing_new_is_an_error_not_a_deletion(
+        self, tools: dict, workspace: Workspace
+    ) -> None:
+        (workspace.root / "app.py").write_text("keep me\n", encoding="utf-8")
+        out = await _call(tools, "edit_file", path="app.py", old="keep me")
+        assert "new" in out
+        assert (workspace.root / "app.py").read_text(encoding="utf-8") == "keep me\n"
+
+    @pytest.mark.asyncio
+    async def test_an_empty_new_deletes_on_purpose(self, tools: dict, workspace: Workspace) -> None:
+        (workspace.root / "app.py").write_text("a\nb\nc\n", encoding="utf-8")
+        out = await _call(tools, "edit_file", path="app.py", old="b\n", new="")
+        assert out.startswith("Edited"), out
+        assert (workspace.root / "app.py").read_text(encoding="utf-8") == "a\nc\n"
+
+    @pytest.mark.asyncio
+    async def test_overlapping_edits_are_refused(self, tools: dict, workspace: Workspace) -> None:
+        (workspace.root / "app.py").write_text("abcdef\n", encoding="utf-8")
+        out = await _call(
+            tools,
+            "edit_file",
+            path="app.py",
+            edits=[{"old": "abcd", "new": "X"}, {"old": "cdef", "new": "Y"}],
+        )
+        assert "overlaps" in out
+        assert (workspace.root / "app.py").read_text(encoding="utf-8") == "abcdef\n"
+
+
+class TestArgumentErrorsNameTheParameters:
+    @pytest.mark.asyncio
+    async def test_a_missing_argument_lists_what_the_tool_takes(self, tools: dict) -> None:
+        result = await tools["read_file"].execute()
+        assert not result.success
+        assert result.error.startswith('read_file: missing required argument "path".')
+        assert "read_file takes:" in result.error
+        assert "path (string, required)" in result.error
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_argument_is_dropped_and_the_tool_runs(
+        self, tools: dict, workspace: Workspace
+    ) -> None:
+        """The note naming it is the runner's, on what the model sent."""
+        (workspace.root / "hello.txt").write_text("hi\n", encoding="utf-8")
+        result = await tools["read_file"].execute(path="hello.txt", offsett=2)
+        assert result.success, result.error
+        assert "hi" in result.data
+
+    @pytest.mark.asyncio
+    async def test_a_declared_alias_is_taken_for_the_argument(
+        self, tools: dict, workspace: Workspace
+    ) -> None:
+        (workspace.root / "hello.txt").write_text("hi\n", encoding="utf-8")
+        out = await _call(tools, "read_file", file_path="hello.txt")
+        assert "hi" in out
+
+    @pytest.mark.asyncio
+    async def test_the_declared_name_wins_over_an_alias(
+        self, tools: dict, workspace: Workspace
+    ) -> None:
+        (workspace.root / "one.txt").write_text("one\n", encoding="utf-8")
+        (workspace.root / "two.txt").write_text("two\n", encoding="utf-8")
+        out = await _call(tools, "read_file", path="one.txt", file_path="two.txt")
+        assert "one" in out
+
+
+class TestCutOutputNamesTheLog:
+    def test_a_cut_keeps_a_third_from_the_start_and_two_from_the_end(self) -> None:
+        from domyn.agents.tools.builtin.shell import MAX_OUTPUT_CHARS, _clip
+
+        text = "".join(f"line {number}\n" for number in range(1, 20_001))
+        out = _clip(text, "output", log_path="/tmp/out.log", total_lines=20_000)
+        head, _, rest = out.partition("\n\n... [")
+        _, _, tail = rest.partition("] ...\n\n")
+        assert len(head) <= MAX_OUTPUT_CHARS // 3
+        assert len(tail) <= MAX_OUTPUT_CHARS - MAX_OUTPUT_CHARS // 3
+        assert len(tail) > len(head)
+        assert head.startswith("line 1\n")
+        assert tail.endswith("line 20000\n")
+        assert "/tmp/out.log" in rest
+        assert "grep -n PATTERN /tmp/out.log" in rest
+        assert "lines " in rest
+        assert " of 20,000)" in rest
+
+
+class TestEditsAsModelsSendThem:
+    @pytest.mark.asyncio
+    async def test_edits_sent_as_json_text_are_read(
+        self, tools: dict, workspace: Workspace
+    ) -> None:
+        (workspace.root / "app.py").write_text("a\nb\n", encoding="utf-8")
+        out = await _call(tools, "edit_file", path="app.py", edits='[{"old": "a", "new": "A"}]')
+        assert out.startswith("Edited"), out
+        assert (workspace.root / "app.py").read_text(encoding="utf-8") == "A\nb\n"
+
+    @pytest.mark.asyncio
+    async def test_an_edit_may_name_its_texts_with_the_aliases(
+        self, tools: dict, workspace: Workspace
+    ) -> None:
+        (workspace.root / "app.py").write_text("a\nb\n", encoding="utf-8")
+        out = await _call(
+            tools,
+            "edit_file",
+            path="app.py",
+            edits=[{"old_string": "a", "new_string": "A"}, {"old_str": "b", "new_str": "B"}],
+        )
+        assert out.startswith("Edited"), out
+        assert (workspace.root / "app.py").read_text(encoding="utf-8") == "A\nB\n"
+
+    @pytest.mark.asyncio
+    async def test_json_text_that_is_not_a_list_is_refused(
+        self, tools: dict, workspace: Workspace
+    ) -> None:
+        (workspace.root / "app.py").write_text("a\n", encoding="utf-8")
+        out = await _call(tools, "edit_file", path="app.py", edits="not json")
+        assert "edits must be a list" in out
+
+
+class TestWhatAFileThatIsNotTextSays:
+    @pytest.mark.asyncio
+    async def test_without_a_shell_no_command_is_suggested(self, workspace: Workspace) -> None:
+        (workspace.root / "shot.png").write_bytes(_png(16, 8))
+        (workspace.root / "data.db").write_bytes(b"SQLite format 3\x00" + b"\xff\xfe\x80" * 700)
+        tools = {tool.name: tool for tool in file_tools(workspace)}
+        image = await _call(tools, "read_file", path="shot.png")
+        database = await _call(tools, "read_file", path="data.db")
+        assert "PNG image" in image and "SQLite database" in database
+        for out in (image, database):
+            assert "run_command" not in out
+            assert "no tool of this session" in out
+
+    @pytest.mark.asyncio
+    async def test_the_bundle_says_whether_the_shell_is_mounted(self, workspace: Workspace) -> None:
+        (workspace.root / "data.db").write_bytes(b"SQLite format 3\x00" + b"\xff\xfe\x80" * 700)
+        alone = {t.name: t for t in bundle("files", workspace=workspace)}
+        both = {t.name: t for t in bundle("files", "shell", workspace=workspace)}
+        assert "run_command" not in await _call(alone, "read_file", path="data.db")
+        assert "run_command" in await _call(both, "read_file", path="data.db")
+
+    @pytest.mark.asyncio
+    async def test_a_jpeg_with_a_large_exif_block_still_has_its_size(
+        self, tools: dict, workspace: Workspace
+    ) -> None:
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (320, 200)).save(buffer, "JPEG", exif=b"Exif\x00\x00" + b"\x00" * 20_000)
+        (workspace.root / "photo.jpg").write_bytes(buffer.getvalue())
+        out = await _call(tools, "read_file", path="photo.jpg")
+        assert "JPEG image (320x200" in out
+
+    @pytest.mark.parametrize(
+        ("brand", "kind"),
+        [
+            (b"heic", "HEIC image"),
+            (b"avif", "AVIF image"),
+            (b"qt  ", "QuickTime video"),
+            (b"M4A ", "M4A audio"),
+            (b"isom", "MP4 video"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_the_brand_of_an_iso_media_file_names_what_it_holds(
+        self, tools: dict, workspace: Workspace, brand: bytes, kind: str
+    ) -> None:
+        # Bytes that are not UTF-8, as in any real media file: NULs alone are text.
+        body = b"\x00\x00\x00\x18ftyp" + brand + b"\xff\xfe\x80" * 100
+        (workspace.root / "media.bin").write_bytes(body)
+        out = await _call(tools, "read_file", path="media.bin")
+        assert f"is a {kind} (" in out
+
+
+class TestTheCommandLineUnderAnotherName:
+    @pytest.mark.asyncio
+    async def test_commandline_runs_as_the_command(self, tools: dict) -> None:
+        """What a model sends goes through `model_arguments`, as in the runner."""
+        from domyn.agents.tools.base import model_arguments
+
+        arguments, dropped = model_arguments(tools["run_command"], {"CommandLine": "echo hi"})
+        assert arguments == {"command": "echo hi"} and dropped == []
+        out = await _call(tools, "run_command", **arguments)
+        assert "exit code: 0" in out and "hi" in out
+
+
+class TestTheCutNoteNamesLinesOfTheLog:
+    @pytest.mark.asyncio
+    async def test_a_real_cut_names_the_log_and_the_lines_it_left_out(
+        self, tools: dict, workspace: Workspace
+    ) -> None:
+        out = await _call(
+            tools, "run_command", command="for i in $(seq 1 5000); do echo line $i; done"
+        )
+        match = re.search(
+            r"omitted \(lines ([\d,]+)-([\d,]+) of 5,000\)\. Full output: (\S+)\.", out
+        )
+        assert match, out[:500]
+        first, last = (int(group.replace(",", "")) for group in match.groups()[:2])
+        # Relative to where commands run, which is where the model would grep it.
+        log = (workspace.root / match.group(3)).read_text(encoding="utf-8").splitlines()
+        head, _, rest = out.partition("\n\n... [")
+        tail = rest.partition("] ...\n\n")[2]
+        assert head.rstrip().endswith(log[first - 2])
+        assert tail.startswith(log[last] + "\n")
+
+    def test_a_folded_run_is_counted_as_the_lines_it_stands_for(self) -> None:
+        from domyn.agents.tools.builtin.processes import _body
+
+        text = "same\n" * 3000 + "".join(f"line {n}\n" for n in range(3001, 6001))
+        out = _body(text, "output", tail_only=False, log_path="/x/out.log", total_lines=6000)
+        match = re.search(r"lines ([\d,]+)-([\d,]+) of 6,000", out)
+        assert match, out[:300]
+        first = int(match.group(1).replace(",", ""))
+        shown_head = out.split("\n", 1)[1].split("\n…\n")[0]
+        assert shown_head.rstrip("\n").endswith(f"line {first - 1}")
+
+    def test_two_identical_lines_are_both_shown(self) -> None:
+        from domyn.agents.tools.builtin.processes import collapse_repeats
+
+        assert collapse_repeats("a\nb\nb\nc\n") == "a\nb\nb\nc"
+        assert collapse_repeats("a\nb\nb\nb\nc\n") == "a\nb\n    ... (x 3)\nc"
+
+    def test_a_last_line_without_a_newline_counts(self) -> None:
+        from domyn.agents.tools.builtin.shell import _clip
+
+        text = "".join(f"line {n}\n" for n in range(1, 5000)) + "line 5000"
+        out = _clip(text, "output", log_path="/x/out.log", total_lines=4999)
+        match = re.search(r"lines ([\d,]+)-([\d,]+) of 5,000", out)
+        assert match, out[6000:7000]
+        last = int(match.group(2).replace(",", ""))
+        tail = out.partition("] ...\n\n")[2]
+        assert tail.startswith(f"line {last + 1}\n")
+
+    def test_no_range_is_given_across_a_gap_in_the_readback(self) -> None:
+        from domyn.agents.tools.builtin.processes import gap_note
+        from domyn.agents.tools.builtin.shell import _clip
+
+        text = "x" * 3000 + "\n" + f"\n{gap_note(99_999)}\n\n" + "y\n" * 9000
+        out = _clip(text, "output", log_path="/x/out.log", total_lines=60_000)
+        assert "/x/out.log" in out
+        assert "(lines" not in out

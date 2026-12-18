@@ -31,6 +31,12 @@ class StreamableFunctionTool(FunctionTool):
     ) -> AsyncGenerator[StreamableToolResult | UpdateToolResult | ToolResult, ToolResult]:
         """Call the generator function."""
 
+        kwargs = self._resolve_aliases(kwargs)
+        problem = self._argument_error(kwargs)
+        if problem is not None:
+            yield ToolResult(success=False, error=problem, error_code="TypeError")
+            return
+
         state = kwargs.get("state")
 
         kwargs = bind_tool_context(

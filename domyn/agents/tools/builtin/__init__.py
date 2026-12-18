@@ -199,15 +199,17 @@ def bundle(
 
     tools: list[Any] = []
     sessions: BrowserSessions | None = None
+    # `is True`, on a real provider: a mocked one answers every attribute
+    # with something truthy, and one mocked to the class has no fields.
+    vision = (
+        isinstance(llm_provider, BaseLLMProvider) and getattr(llm_provider, "vision", False) is True
+    )
+    # Whether `run_command` is mounted beside the file tools, which name it only then.
+    shell = "shell" in names
     for name in names:
         if name == "files":
-            tools.extend(file_tools(space, host=resolved))
-            # `is True`, on a real provider: a mocked one answers every attribute
-            # with something truthy, and one mocked to the class has no fields.
-            if (
-                isinstance(llm_provider, BaseLLMProvider)
-                and getattr(llm_provider, "vision", False) is True
-            ):
+            tools.extend(file_tools(space, host=resolved, vision=vision, shell=shell))
+            if vision and llm_provider is not None:
                 tools.extend(image_tools(space, llm_provider, backend=resolved))
         elif name == "shell":
             resolved = resolved or build_backend("local", space, allowed_env=allowed_env)
