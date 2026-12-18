@@ -54,6 +54,7 @@ from domyn.agents.core import (
 )
 from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.logger import get_logger, url_origin
+from domyn.agents.runner.relay_cursor import RelayCursor, earlier_request
 from domyn.agents.runner.transport import RunnerTransport
 
 
@@ -169,10 +170,12 @@ class WebSocketTransport(RunnerTransport):
             connect_kwargs["ping_interval"] = self._ping_interval
 
         # Resume cursor: sent as the `last-event-id` handshake header on every
-        # (re)connect so the relay replays only forward events after it. Local to this
-        # execute() call. With log replay on reconnect the connected-but-unread loss
-        # during a local tool is recovered, giving WS parity with SSE.
-        last_event_id: str | None = None
+        # (re)connect so the relay replays only forward events after it. Kept in
+        # context.state (`runner/relay_cursor.py`), so the first connection of
+        # a delegation resumes after the last event an earlier one read on this channel
+        # instead of getting the whole window back. With log replay on reconnect the
+        # connected-but-unread loss during a local tool is recovered, giving WS parity
+        # with SSE.
 
         # First connection sends AGENT_START unless send_result() was called before
         # execute() (HITL resume), in which case there's a pending event for this
@@ -186,6 +189,8 @@ class WebSocketTransport(RunnerTransport):
                 del self._pending_queues[conversation_id]
         if outbound is None:
             outbound = agent_start
+        earlier = earlier_request(context, agent_name, outbound)
+        cursor = RelayCursor(context, agent_name, read=seen)
 
         # Tracks depth of remote sub-agent calls so that intermediate AGENT_END
         # events (sub-agent completions) are not mistaken for the root session end.
@@ -202,6 +207,7 @@ class WebSocketTransport(RunnerTransport):
             headers = dict(self._headers)
             if conversation_id:
                 headers["conversation-id"] = conversation_id
+            last_event_id = cursor.value
             if last_event_id:
                 headers["last-event-id"] = last_event_id
 
@@ -225,18 +231,25 @@ class WebSocketTransport(RunnerTransport):
                         if conversation_id:
                             self._running[conversation_id] = agent_name
 
-                    async for event in self._relay(ws, agent_name):
+                    async for event in self._relay(ws, agent_name, cursor):
                         # Drop events from another turn before the nesting logic, so a
                         # replayed AGENT_CALL/AGENT_END never double-counts nesting. The
                         # relay's retained log is keyed by channel and shared by every
                         # turn (and, on the WS route, by every conversation) of that
-                        # channel, and it replays the whole window on a cursor-less
-                        # connect — which is every first connect, since the transport is
-                        # rebuilt per turn.
+                        # channel, and it replays the whole window on a connect without
+                        # a cursor, or with one it no longer holds.
                         if not self._is_current_turn(event, turn_id):
                             get_logger().debug(
                                 f"[WS transport] Skipping {event.event_type.value} from turn "
                                 f"{event.turn_id} (expected {turn_id})"
+                            )
+                            continue
+                        # A leftover of the delegation before this one (its closing
+                        # AGENT_END, past where the cursor stopped).
+                        if earlier is not None and earlier.is_named_by(event):
+                            get_logger().debug(
+                                f"[WS transport] Skipping {event.event_type.value} "
+                                f"of an earlier delegation"
                             )
                             continue
                         # Dedup by event_id before the nesting logic so replayed
@@ -246,8 +259,6 @@ class WebSocketTransport(RunnerTransport):
                                 f"[WS transport] Dropping duplicate event {event.event_id}"
                             )
                             continue
-                        if event.event_id:
-                            last_event_id = event.event_id
                         etype = event.event_type
                         if etype == ExecutionEventType.AGENT_CALL:
                             if _remote_nesting == 0:
@@ -381,10 +392,13 @@ class WebSocketTransport(RunnerTransport):
         self,
         ws: ws_client.ClientConnection,
         agent_name: str,
+        cursor: RelayCursor,
     ) -> AsyncGenerator[BaseEvent, None]:
         """Receive events from the WebSocket and yield them verbatim.
 
-        Author normalisation happens in execute().
+        Each new event parsed off the wire moves the delegation's resume ``cursor``;
+        the timeout event this method makes up does not, as the relay does not know
+        its id. Author normalisation happens in execute().
         """
         while True:
             try:
@@ -416,6 +430,7 @@ class WebSocketTransport(RunnerTransport):
                 get_logger().debug(f"[WS transport] Unparseable event: {raw!r}")
                 continue
 
+            cursor.advance(event)
             get_logger().debug(f"[WS transport] Received {event.event_type.value}")
             yield event
 

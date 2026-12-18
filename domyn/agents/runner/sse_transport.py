@@ -50,6 +50,7 @@ from httpx_sse import aconnect_sse
 from domyn.agents.core import BaseEvent, ExecutionEventType, InteractionContext, Part, RelayMessage
 from domyn.agents.core.user_agent import http_client
 from domyn.agents.logger import get_logger, url_origin
+from domyn.agents.runner.relay_cursor import RelayCursor, earlier_request
 from domyn.agents.runner.transport import RunnerTransport
 from domyn.agents.tracing import inject_trace_headers
 
@@ -147,18 +148,19 @@ class SSETransport(RunnerTransport):
 
         A terminal event (AGENT_END or final RESPONSE) ends the session.
 
-        Replays are filtered on two axes: ``_open_sse`` drops events from other turns
-        (cross-turn, stateless — see ``RunnerTransport._is_current_turn``), and every
-        event surviving that is deduped by ``event_id`` here (intra-turn, since a
-        mid-turn reconnect replays events carrying this turn's id). ``seen`` and
-        ``last_event_id`` are locals for the lifetime of this call; ``seen`` is seeded
-        from ``interaction_history`` so a fresh-transport resume still dedups replays.
+        Every connection sends the relay the resume cursor kept in ``context.state``
+        (``RelayCursor``, `runner/relay_cursor.py`), so it replays only what came after the
+        last event read on this channel, by an earlier delegation or turn included.
+        What still comes back is filtered on two axes: ``_open_sse`` drops events from
+        other turns (cross-turn, stateless — see ``RunnerTransport._is_current_turn``),
+        and every event surviving that is deduped by ``event_id`` here (intra-turn).
+        ``seen`` is a local for the lifetime of this call, seeded from
+        ``interaction_history`` so a fresh-transport resume still dedups replays.
         """
         conversation_id: str = context.conversation_id or ""
 
         # Local dedup state (no instance attribute, no cleanup needed).
         seen: set[str] = self._seed_seen(context)
-        last_event_id: str | None = None
 
         agent_start = self._build_outbound_event(agent_name, context)
 
@@ -169,6 +171,8 @@ class SSETransport(RunnerTransport):
         # Preserve a TOOL_END pre-set by send_result() before execute() was called
         # (HITL resume path). Fall back to AGENT_START for a normal fresh start.
         self._pending_send = self._pending_send or agent_start
+        earlier = earlier_request(context, agent_name, self._pending_send)
+        cursor = RelayCursor(context, agent_name, read=seen)
 
         get_logger().info(
             f"[SSE transport] Opening session for agent '{agent_name}' (conv={conversation_id})"
@@ -206,10 +210,18 @@ class SSETransport(RunnerTransport):
                         turn_id=turn_id,
                         body=self._pending_send,
                         run_config=run_config,
-                        last_event_id=last_event_id,
+                        cursor=cursor,
                     ):
                         self._pending_send = None
 
+                        # A leftover of the delegation before this one (its closing
+                        # AGENT_END, past where the cursor stopped).
+                        if earlier is not None and earlier.is_named_by(event):
+                            get_logger().debug(
+                                f"[SSE transport] Skipping {event.event_type.value} "
+                                f"of an earlier delegation"
+                            )
+                            continue
                         # Dedup by event_id BEFORE the nesting logic so replayed
                         # AGENT_CALL/AGENT_END never double-count nesting. Events from
                         # other turns were already dropped in _open_sse.
@@ -218,8 +230,6 @@ class SSETransport(RunnerTransport):
                                 f"[SSE transport] Dropping duplicate event {event.event_id}"
                             )
                             continue
-                        if event.event_id:
-                            last_event_id = event.event_id
 
                         etype = event.event_type
                         if etype == ExecutionEventType.AGENT_CALL:
@@ -386,15 +396,17 @@ class SSETransport(RunnerTransport):
         turn_id: str = "",
         body: BaseEvent | None = None,
         run_config: dict[str, Any] | None = None,
-        last_event_id: str | None = None,
+        cursor: RelayCursor | None = None,
     ) -> AsyncGenerator[BaseEvent, None]:
         """Open one SSE connection, optionally forwarding *body* to the relay.
 
         The POST body is wrapped in a ``RelayMessage`` whose ``run_config`` field
         carries the visibility-filtered ``run_config`` (kept out of the ``BaseEvent``
         payload).
-        ``last_event_id`` is the caller's resume cursor for the ``Last-Event-ID``
-        header; the caller owns dedup, so this connection yields every parsed event.
+        ``cursor`` is the delegation's resume cursor: sent as the ``Last-Event-ID``
+        header, and moved to every new event parsed off this connection, those the
+        filters below drop included, since the relay's log holds them too.
+        The caller owns dedup, so this connection yields every event that passes them.
         """
         params: dict[str, str] = {
             "channelId": self._channel_id,
@@ -408,11 +420,11 @@ class SSETransport(RunnerTransport):
         )
 
         headers: dict[str, str] = {}
-        # Resume cursor: the relay replays only events after this id, trimming the
-        # replay. Absent (the first connect of every turn, since the transport is
-        # rebuilt per turn) the relay replays its whole retained window for this
-        # conversation — correctness then rests entirely on the turn filter + dedup
-        # below, not on the cursor.
+        # Resume cursor: the relay replays only events after this id. Absent (the first
+        # delegation to this agent in the conversation) or no longer in the relay's
+        # window, the relay replays its whole retained window for this conversation —
+        # correctness then rests on the turn filter + dedup, not on the cursor.
+        last_event_id = cursor.value if cursor is not None else None
         if last_event_id:
             headers["Last-Event-ID"] = last_event_id
 
@@ -448,6 +460,8 @@ class SSETransport(RunnerTransport):
                             f"[SSE transport] Unparseable SSE event: {sse_event.data!r}"
                         )
                         continue
+                    if cursor is not None:
+                        cursor.advance(event)
 
                     if (
                         conversation_id
@@ -463,12 +477,11 @@ class SSETransport(RunnerTransport):
                     # Drop every event belonging to another turn, not just terminal ones.
                     # The relay's retained log is keyed by channel — deterministic per
                     # (conversation, agent), so shared by every turn of the conversation —
-                    # and a connect without a resume cursor replays the whole window. Since
-                    # the transport is rebuilt per turn it has no cursor to send on its
-                    # first connect, so a new turn's stream routinely opens with the
-                    # previous turn's events. Terminal ones used to be the only visible
-                    # symptom (a stale AGENT_END ended the new session early); the rest
-                    # surfaced as duplicated events on the next user message.
+                    # and a connect without a resume cursor, or with one the relay no
+                    # longer holds, replays the whole window, so a new turn's stream can
+                    # open with the previous turn's events. Terminal ones used to be the
+                    # only visible symptom (a stale AGENT_END ended the new session early);
+                    # the rest surfaced as duplicated events on the next user message.
                     #
                     # This also drops a background delegation that completed after its own
                     # turn had closed: it belongs to that turn, not to this one.
