@@ -746,7 +746,7 @@ async def compact_context(
     every message stay. This saves the output tokens. "summarize" has another model
     summarize everything from call first to the results of call last into one message,
     the messages between them included. "replace" replaces that same stretch with your
-    own text, given in keep, and calls no model: use it when what you still need of the
+    own small text, given in keep, and calls no model: use it when what you still need of the
     calls is short and you know it already. Both summarize and replace also save the
     call tokens: use them for finished work you need only the gist of. Neither can
     include the user's latest request: compact the calls before it and those after it
