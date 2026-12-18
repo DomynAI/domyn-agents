@@ -36,6 +36,7 @@ from domyn.agents.interfaces.cli.config import (
     unique_paths,
     with_builtin_skills_read_only,
 )
+from domyn.agents.interfaces.cli.global_state import banner_is_due, touch_last_session
 from domyn.agents.interfaces.cli.local_engine import (
     ALLOW_DOWNLOAD_ENV,
     ALLOW_DOWNLOAD_HELP,
@@ -1055,7 +1056,11 @@ def run_command(
     # Drawn first, before the agent is even resolved: on a fresh install the next
     # thing on screen is the setup wizard, and starting that with no branding at
     # all makes the tool feel like it crashed into a form.
-    if not no_banner:
+    # Skipped when a session, in any project or terminal, started or ended in the last
+    # five minutes: it has just been seen. Decided before this session moves the clock.
+    show_banner = not no_banner and banner_is_due()
+    touch_last_session()
+    if show_banner:
         # The project is the one thing on screen saying which configuration, keys and
         # history this session uses, so it sits under the logo with the version.
         selected = active_project()
@@ -1150,3 +1155,7 @@ def run_command(
     except Exception as e:
         typer.echo(f"Error running agent: {type(e).__name__}: {e}", err=True)
         sys.exit(1)
+    finally:
+        # The end of a session counts as an interaction too: a long one is not
+        # "five minutes ago" because it started long before.
+        touch_last_session()
