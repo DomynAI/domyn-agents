@@ -89,7 +89,7 @@ class TestOnceADay:
         update_check.update_notice()
         update_checks = _update_checks()
         update_checks["checked_at"] = time.time() - update_check.CHECK_INTERVAL_SECONDS - 1
-        update_check._write_update_checks(update_checks)
+        update_check._FILE.update(lambda _: update_checks)
         update_check.update_notice()
         assert calls == [1, 1]
 
