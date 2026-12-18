@@ -120,6 +120,10 @@ def exit_code(pid: int) -> int | None:
 
 
 def pid_alive(pid: int) -> bool:
+    """Whether ``pid`` is a running process of this user's.
+
+    Another user's process counts as not alive: no server of ours runs under another user,
+    and the state file outlives a reboot, after which its pid can name anyone's process."""
     if pid <= 0:
         return False
     child = _children.get(pid)
@@ -140,25 +144,6 @@ def pid_alive(pid: int) -> bool:
         ctypes.windll.kernel32.GetExitCodeProcess(process, ctypes.byref(code))  # type: ignore[attr-defined]
         ctypes.windll.kernel32.CloseHandle(process)  # type: ignore[attr-defined]
         return code.value == 259  # STILL_ACTIVE
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def pid_is_ours(pid: int) -> bool:
-    """Whether ``pid`` is alive and belongs to this user: the only processes a stop may signal.
-
-    ``pid_alive`` counts another user's process as alive (``kill`` refuses it), which is
-    right for "is something there", never for "may it be stopped"."""
-    if not pid_alive(pid):
-        return False
-    if sys.platform == "win32":  # pragma: no cover - Windows only
-        # OpenProcess, in pid_alive, already failed for a process this user cannot query.
-        return True
     try:
         os.kill(pid, 0)
     except (ProcessLookupError, PermissionError):

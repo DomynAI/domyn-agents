@@ -308,21 +308,17 @@ class TestProcesses:
         time.sleep(0.2)
         assert not srv.pid_alive(pid)
 
-    def test_only_a_live_process_of_this_user_is_ours(self, tmp_path: Path) -> None:
-        pid = srv.spawn([sys.executable, "-c", "import time; time.sleep(60)"], tmp_path / "x.log")
-        try:
-            assert srv.pid_is_ours(pid)
-        finally:
-            srv.terminate(pid, grace=5)
-        assert not srv.pid_is_ours(pid)
-        assert not srv.pid_is_ours(0)
+    def test_no_pid_is_alive_below_one(self) -> None:
+        # `kill(0, …)` and `kill(-n, …)` name process groups, never a process.
+        assert not srv.pid_alive(0)
+        assert not srv.pid_alive(-1)
 
     @posix_only
     @pytest.mark.skipif(sys.platform != "win32" and os.geteuid() == 0, reason="root owns every pid")
-    def test_another_users_process_is_alive_but_not_ours(self) -> None:
-        # pid 1 (init, launchd) belongs to root: `kill(1, 0)` is refused, not unknown.
-        assert srv.pid_alive(1)
-        assert not srv.pid_is_ours(1)
+    def test_another_users_process_is_not_alive(self) -> None:
+        # pid 1 (init, launchd) belongs to root: `kill(1, 0)` is refused, not unknown, and
+        # a pid the state file records that now names it is not our server.
+        assert not srv.pid_alive(1)
 
     def test_a_process_that_exited_is_dead_even_while_it_is_a_zombie(self, tmp_path: Path) -> None:
         pid = srv.spawn([sys.executable, "-c", "pass"], tmp_path / "x.log")
