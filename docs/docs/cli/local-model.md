@@ -52,7 +52,7 @@ Both keys are required, and a value the model does not have is refused when the 
 
 If the server does not start, the error says why, with the end of its log, and suggests `domyn setup` to choose a smaller quant or context window.
 
-Whenever a download is needed, an interactive session says what and how large, and asks once. A session nobody can answer (`run-headless`, `serve`, `connect`, or a pipe) stops instead, naming the two ways forward: run `domyn engine install` first, or pass `--allow-local-download` (or set `DOMYN_ALLOW_LOCAL_DOWNLOAD=1`).
+Whenever a download is needed, an interactive session says what and how large, and asks once. A session nobody can answer (`serve`, `connect`, or a pipe) stops instead, naming the two ways forward: run `domyn engine install` first, or pass `--allow-local-download` (or set `DOMYN_ALLOW_LOCAL_DOWNLOAD=1`). `run-headless` downloads without asking, since nobody answers it even when a terminal is attached; `--no-allow-local-download` (or `DOMYN_ALLOW_LOCAL_DOWNLOAD=0`) makes it stop instead.
 
 ## It stays running
 
@@ -68,7 +68,7 @@ Domyn Edge is still running on port 19003 (128k context, about 21.1 GiB; it unlo
 
 After 15 minutes without a request the server unloads the model and frees its memory. The process stays, and the next request reloads the model, which takes a few seconds. To free everything at once, run `domyn engine stop`.
 
-To stop it when a command ends, give `--stop-local-engine` (or `DOMYN_STOP_LOCAL_ENGINE=1`). It stops the server only if that command started it; a server that was already running, or that another command started meanwhile, is left alone. This is meant for one-shot jobs and CI.
+To stop it when a command ends, give `--stop-local-engine` (or `DOMYN_STOP_LOCAL_ENGINE=1`). It stops the server only if that command started it; a server that was already running, or that another command started meanwhile, is left alone. This is meant for one-shot jobs and CI, which is why `run-headless` does it by default; `--no-stop-local-engine` (or `DOMYN_STOP_LOCAL_ENGINE=0`) leaves the server running.
 
 ## `domyn engine`
 

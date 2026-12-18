@@ -4,7 +4,7 @@ Two things that were only checked by hand: that an exported project of the local
 imports as it was written (it names nothing a machine decides), and that
 `--allow-local-download` / `--stop-local-engine` and their environment variables arrive in
 the session or the service of `run`, `run-headless`, `serve` and `connect`, not only of
-`engine start`.
+`engine start`. `run-headless` has both on by default, since nobody is there to answer.
 """
 
 from pathlib import Path
@@ -144,7 +144,7 @@ def _service_policy(
     return seen["policy"]
 
 
-@pytest.fixture(params=["run", "run-headless", "serve", "connect"])
+@pytest.fixture(params=["run", "serve", "connect"])
 def policy_of(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """``policy_of(flags, env)``: the `LocalEnginePolicy` the command in question ends up with."""
 
@@ -152,8 +152,6 @@ def policy_of(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, t
         match request.param:
             case "run":
                 return _run_policy(monkeypatch, flags, env)  # type: ignore[no-any-return]
-            case "run-headless":
-                return _headless_policy(monkeypatch, flags, env, tmp_path)  # type: ignore[no-any-return]
             case "serve":
                 return _service_policy(monkeypatch, ["serve", "agent.py", *flags], env)  # type: ignore[no-any-return]
             case _:
@@ -187,3 +185,31 @@ class TestTheFlagsReachEveryCommand:
     def test_a_variable_set_to_false_is_off(self, policy_of) -> None:  # type: ignore[no-untyped-def]
         env = {ALLOW_DOWNLOAD_ENV: "0", STOP_ENGINE_ENV: "false"}
         assert policy_of([], env) == LocalEnginePolicy(allow_download=False, stop_on_exit=False)
+
+
+class TestRunHeadlessHasBothOnByDefault:
+    """Nobody answers a headless run, even with a terminal attached (`docker run -t`,
+    tmux, CI): asking before downloading would wait forever."""
+
+    def test_without_flags_it_downloads_and_stops_what_it_started(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        assert _headless_policy(monkeypatch, [], {}, tmp_path) == LocalEnginePolicy(
+            allow_download=True, stop_on_exit=True
+        )
+
+    def test_the_no_flags_turn_them_off(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        flags = ["--no-allow-local-download", "--no-stop-local-engine"]
+        assert _headless_policy(monkeypatch, flags, {}, tmp_path) == LocalEnginePolicy(
+            allow_download=False, stop_on_exit=False
+        )
+
+    def test_a_variable_set_to_false_turns_them_off(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        env = {ALLOW_DOWNLOAD_ENV: "0", STOP_ENGINE_ENV: "false"}
+        assert _headless_policy(monkeypatch, [], env, tmp_path) == LocalEnginePolicy(
+            allow_download=False, stop_on_exit=False
+        )
