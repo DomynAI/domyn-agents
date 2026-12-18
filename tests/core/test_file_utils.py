@@ -57,3 +57,17 @@ class TestUpdating:
         blocker = tmp_path / "file"
         blocker.write_text("x", encoding="utf-8")
         JsonFile(lambda: blocker / "s.json").update(lambda s: {**s, "a": 1})
+
+
+class TestThePlatformIsNotLookedUpPerCall:
+    """A test that patches `sys.platform` to check a message must not break the lock:
+    on Windows it once asked for `fcntl`, which does not exist there."""
+
+    def test_json_file_works_with_any_platform_name(self, tmp_path: Path, monkeypatch) -> None:
+        import sys
+
+        path = tmp_path / "s.json"
+        for name in ("darwin", "linux", "win32"):
+            monkeypatch.setattr(sys, "platform", name)
+            JsonFile(lambda: path).update(lambda s, n=name: {**s, n: 1})
+        assert JsonFile(lambda: path).read() == {"darwin": 1, "linux": 1, "win32": 1}
