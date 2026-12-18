@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 from pydantic import Field, field_validator
 
 from domyn.agents.resources.base import (
+    FindQuery,
     Resource,
     ResourceEntry,
     ResourceError,
@@ -176,8 +177,36 @@ class RemoteStoreResource(Resource):
         entry = self._entry(info)
         return ResourceEntry(relative, entry.is_dir, entry.size)
 
+    def _find_sync(self, query: FindQuery) -> builtins.list[ResourceEntry]:
+        # One `find` instead of a listing per folder. The backend knows no hidden
+        # folders, skipped names or file names, so `searched` applies them on what it
+        # gives; `maxdepth` counts the files directly in the folder as level 1.
+        maxdepth = None if query.max_depth is None else query.max_depth + 1
+        try:
+            infos = self._fs.find(
+                self._full(query.base), maxdepth=maxdepth, withdirs=False, detail=True
+            )
+        except FileNotFoundError:
+            return []
+        # `find` on a file gives the file itself, which `searched` leaves out: it is
+        # not under the folder searched.
+        return query.searched((self._entry(info) for info in infos.values()), self.id)
+
     async def _list(self, relative: str) -> builtins.list[ResourceEntry]:
         return await asyncio.to_thread(self._list_sync, relative)
+
+    async def _find(
+        self,
+        relative: str,
+        names: frozenset[str],
+        max_depth: int | None,
+        skip_dirs: frozenset[str],
+        limit: int | None,
+    ) -> builtins.list[ResourceEntry]:
+        query = FindQuery(
+            base=relative, names=names, max_depth=max_depth, skip_dirs=skip_dirs, limit=limit
+        )
+        return await asyncio.to_thread(self._find_sync, query)
 
     async def _read(self, relative: str) -> bytes:
         return await asyncio.to_thread(self._read_sync, relative)
