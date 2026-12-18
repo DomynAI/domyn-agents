@@ -30,7 +30,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -110,7 +110,8 @@ class RunningServer:
     quant: str
     started_here: bool
     """Whether this call started the server, as opposed to finding it running."""
-    pid: int = 0
+    pid: int
+    """The server's process: what a session that started it may stop (``stop(only=...)``)."""
 
 
 @dataclass
@@ -154,6 +155,10 @@ def default_models_dir() -> Path:
 
 
 class LocalEngine:
+    STOP_PROBE_SECONDS = 10.0
+    """How long ``stop`` waits for the recorded server to answer before it is not taken for
+    ours: longer than a session's probe, as a server busy with a long answer is slow to."""
+
     def __init__(
         self,
         *,
@@ -630,23 +635,45 @@ class LocalEngine:
             log=self.log_file,
         )
 
-    def stop(self) -> bool:
-        """Stop the server. Whether one was running."""
+    def stop(self, *, only: Collection[int] | None = None) -> bool:
+        """Stop the recorded server. Whether one was stopped.
+
+        Only a process shown to be the server is signalled: the recorded pid, alive and
+        this user's, with the recorded port answering to the alias, as ``current()`` asks.
+        The record outlives the server (a reboot, a crash) and its pid can be reused, so a
+        record whose pid is gone, another user's, or whose port is free is cleared and
+        nothing is stopped. A port that is taken but does not answer as the server raises
+        and keeps the record: it may be the server, hung, or something else.
+
+        ``only``: the pids that may be stopped (a session stops the server it started and
+        no other); a recorded server not among them is left running, record included."""
         with srv.file_lock(self.lock_file):
             state = srv.read_state(self.state_file)
-            port: int | None
-            if state is not None:  # noqa: SIM108
-                port = state.port
-            else:
+            if state is None:
                 port = srv.find_running(ENGINE_NAME, self.ports)
-            stopped = False
-            if state is not None and state.pid:
-                stopped = srv.terminate(state.pid)
-            elif port is not None:
+                if port is not None:
+                    raise LocalEngineError(
+                        f"a Domyn Edge server answers on port {port} but its process is not "
+                        "recorded, so it cannot be stopped from here."
+                    )
+                return False
+            if only is not None and state.pid not in only:
+                return False
+            if not state.pid or not srv.pid_is_ours(state.pid):
+                srv.remove_state(self.state_file)
+                return False
+            found = srv.probe(state.port, timeout=self.STOP_PROBE_SECONDS)
+            if found is None or found.alias != state.alias:
+                if srv.port_is_free(state.port):
+                    # The server would be listening there: its pid now names another process.
+                    srv.remove_state(self.state_file)
+                    return False
                 raise LocalEngineError(
-                    f"a Domyn Edge server answers on port {port} but its process is not "
-                    "recorded, so it cannot be stopped from here."
+                    f"the recorded Domyn Edge server (pid {state.pid}) does not answer on port "
+                    f"{state.port}, so it was left alone. If that process is llama-server, stop "
+                    f"it yourself. Its log is {self.log_file}"
                 )
+            stopped = srv.terminate(state.pid)
             srv.remove_state(self.state_file)
             return stopped
 

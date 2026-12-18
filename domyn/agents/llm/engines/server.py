@@ -149,6 +149,23 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+def pid_is_ours(pid: int) -> bool:
+    """Whether ``pid`` is alive and belongs to this user: the only processes a stop may signal.
+
+    ``pid_alive`` counts another user's process as alive (``kill`` refuses it), which is
+    right for "is something there", never for "may it be stopped"."""
+    if not pid_alive(pid):
+        return False
+    if sys.platform == "win32":  # pragma: no cover - Windows only
+        # OpenProcess, in pid_alive, already failed for a process this user cannot query.
+        return True
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
 @contextlib.contextmanager
 def file_lock(path: Path, timeout: float = 1800.0) -> Iterator[None]:
     """An exclusive lock on ``path`` that the operating system drops if the process dies.

@@ -185,14 +185,20 @@ def stopped_or_hint(
     engine = LocalEngine()
     style = theme.style("meta")
     if policy.stop_on_exit:
-        if any(server.started_here for server in servers):
+        # Only the server this session started: another session may have started a new
+        # one since (after a `domyn engine stop`), and is using it.
+        mine = {server.pid for server in servers if server.started_here}
+        if mine:
             try:
-                stopped = engine.stop()
-                console.print(
-                    "  Domyn Edge stopped." if stopped else "  Domyn Edge was no longer running.",
-                    style=style,
-                    highlight=False,
-                )
+                if engine.stop(only=mine):
+                    message = "  Domyn Edge stopped."
+                elif engine.current() is not None:
+                    message = (
+                        "  Domyn Edge was restarted by another session, so it was left running."
+                    )
+                else:
+                    message = "  Domyn Edge was no longer running."
+                console.print(message, style=style, highlight=False)
             except LocalEngineError as exc:
                 console.print(f"  {exc}", style=theme.style("warning"), highlight=False)
         else:
