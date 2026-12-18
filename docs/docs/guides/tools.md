@@ -90,7 +90,7 @@ async def search_documents(query: str) -> str:
     ...
 ```
 
-`name` and `description` override the defaults: `@tool(name="search", description="Search documents")`.
+`name` and `description` override the defaults: `@tool(name="search", description="Search documents")`, or `FunctionTool(func=search_documents, name="search", description="Search documents")`. The parameters' descriptions still come from the docstring.
 
 :::warning
 Always write the parentheses. A bare `@tool` without them does not raise an error, but leaves a function that is not a tool.
