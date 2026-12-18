@@ -309,3 +309,30 @@ async def test_a_noisy_log_is_kept_under_its_cap(
     assert int(size) <= 20_000, f"{size} bytes kept"
     assert int(cut) > 0
     assert last == "line-19999", "the end of the log was lost"
+
+
+async def test_a_command_whose_wrapper_has_not_started_yet_is_not_finished(shell: Run) -> None:
+    """A launch returns before the wrapper writes its first line, `run.pid`. On a slow
+    machine (Git Bash on a loaded Windows runner) a look in that gap found no pid and
+    no exit file and called the command finished, with no exit code: a test read the
+    log before the command had run."""
+    record = _record("true")
+    now = (await shell("echo ${EPOCHSECONDS:-$(date +%s)}")).strip()
+    await shell(
+        f"mkdir -p {record.dir} && echo {now} > {record.dir}/run.started && "
+        f": > {record.dir}/out.log && : > {record.dir}/err.log"
+    )
+    state = await _probe(shell, record)
+    assert state.running and state.exit_code is None
+
+    # Bounded: a wrapper that never starts must not look alive for ever.
+    await shell(f"echo 1 > {record.dir}/run.started")
+    assert not (await _probe(shell, record)).running
+
+
+async def test_a_sweep_counts_a_command_that_is_still_starting(shell: Run) -> None:
+    record = _record("true")
+    now = (await shell("echo ${EPOCHSECONDS:-$(date +%s)}")).strip()
+    await shell(f"mkdir -p {record.dir} && echo {now} > {record.dir}/run.started")
+    out = await shell(processes.build_sweep([record]))
+    assert out.split()[1] == "1", out
