@@ -1502,7 +1502,7 @@ class TestTargetsFile:
     def test_relay_hands_the_file_to_the_supervisor(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        from domyn.agents.cli.commands.serve.command import _serve_relay
+        from domyn.agents.cli.commands.serve.command import _prepare_local_async, _serve_relay
 
         monkeypatch.setenv("DOMYN_API_KEY", "key")
         path = tmp_path / "targets.yaml"
@@ -1528,13 +1528,15 @@ class TestTargetsFile:
             "cfg",
         )
         assert supervisor.call_args.kwargs["fixed"] == []
+        # A space with a local model needs its server prepared before it serves.
+        assert supervisor.call_args.kwargs["prepare"] is _prepare_local_async
         supervisor.return_value.run.assert_awaited_once()
         supervisor.return_value.close.assert_awaited_once()
 
     def test_multi_serves_its_chat_channels_with_an_agent_of_their_own(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        from domyn.agents.cli.commands.serve.command import _serve_multi
+        from domyn.agents.cli.commands.serve.command import _prepare_local_async, _serve_multi
 
         monkeypatch.setenv("DOMYN_API_KEY", "key")
         monkeypatch.setenv("DOMYN_SPACE_ID", "env-space")
@@ -1560,6 +1562,10 @@ class TestTargetsFile:
         assert [t.space_id for t in targets] == ["env-space"]
         [fixed] = supervisor.call_args.kwargs["fixed"]
         assert fixed.channel is telegram
+        # Both the chat channels' agent and every relay space are prepared.
+        [shared_call] = build_targets.await_args_list
+        assert shared_call.kwargs["prepare"] is _prepare_local_async
+        assert supervisor.call_args.kwargs["prepare"] is _prepare_local_async
         telegram.close.assert_awaited_once()
 
     @pytest.mark.parametrize("unset", ["DOMYN_SPACE_ID", "DOMYN_CHANNEL_ID", "DOMYN_BASE_URL"])

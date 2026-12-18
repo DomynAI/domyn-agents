@@ -279,6 +279,7 @@ class TargetsSupervisor:
         fixed_loaded: tuple[LoadedTarget, ...] = (),
         poll_seconds: float = POLL_SECONDS,
         console: Console | None = None,
+        prepare: Callable[[Any], Awaitable[None]] | None = None,
     ) -> None:
         self._entrypoint = entrypoint
         self._path = path
@@ -304,6 +305,7 @@ class TargetsSupervisor:
         # a space failing as soon as it starts would be rebuilt over and over.
         self._restarting: dict[str, float] = {}
         self._warned: str | None = None
+        self._prepare = prepare
 
     @property
     def serving(self) -> list[RelayTarget]:
@@ -334,6 +336,7 @@ class TargetsSupervisor:
             max_concurrency=self._max_concurrency,
             attach_new_tools=self._attach_new_tools,
             loaded=self._fixed_loaded,
+            prepare=self._prepare,
         )
         for one in served:
             self._serve(one)
@@ -465,6 +468,7 @@ class TargetsSupervisor:
                 attach_new_tools=self._attach_new_tools,
                 loaded=loaded,
                 fresh=True,
+                prepare=self._prepare,
             )
         except Exception as exc:
             self._not_started(target, exc)
