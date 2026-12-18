@@ -671,7 +671,6 @@ class TestBundles:
         class P(BaseLLMProvider):
             type: str = "p"
             model_name: str = "m"
-            supported_structured_outputs: None = None
 
             async def generate(self, messages, **kwargs):  # type: ignore[no-untyped-def]
                 raise NotImplementedError

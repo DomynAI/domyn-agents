@@ -49,8 +49,6 @@ RUNNER_STATE_KEYS: frozenset[str] = frozenset(
         "declined_summary",
         "context_anchors",
         "context_usage",
-        # The summarizing context managers' cache (`context_management/summary.py`).
-        "summaries",
         # The runner's own bookkeeping (`runner/__init__.py`, `runner/branches.py`).
         "held_tool_calls",
         "running_turn",

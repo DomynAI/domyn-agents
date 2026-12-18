@@ -21,8 +21,6 @@ from domyn.agents.llm import (
     BaseLLMProvider,
     LLMMessage,
     LLMResponse,
-    StructuredOutput,
-    StructuredOutputType,
 )
 from domyn.agents.registry import (
     AgentRegistry,
@@ -250,12 +248,9 @@ class TestLLMProviderDecorator:
         class TestLLMProvider(BaseLLMProvider):
             """Test LLM provider."""
 
-            supported_structured_outputs: None = None
-
             async def generate(
                 self,
                 messages: list[LLMMessage],
-                structured_outputs: StructuredOutput | None,
                 **kwargs,
             ) -> LLMResponse:
                 return LLMResponse(
@@ -292,7 +287,6 @@ class TestLLMProviderDecorator:
             async def generate(
                 self,
                 messages: list[LLMMessage],
-                structured_outputs: StructuredOutput | None,
                 **kwargs,
             ) -> LLMResponse:
                 return LLMResponse(
@@ -334,7 +328,6 @@ class TestLLMProviderDecorator:
             async def generate(
                 self,
                 messages: list[LLMMessage],
-                structured_outputs: StructuredOutput | None,
                 **kwargs,
             ) -> LLMResponse:
                 return LLMResponse(content="v1", usage={}, generated_tokens=1, execution_time=0.01)
@@ -354,12 +347,9 @@ class TestLLMProviderDecorator:
         class TestLLMProvider(BaseLLMProvider):  # noqa: F811 — the overwrite under test
             """Second version."""
 
-            supported_structured_outputs: None = None
-
             async def generate(
                 self,
                 messages: list[LLMMessage],
-                structured_outputs: StructuredOutput | None,
                 **kwargs,
             ) -> LLMResponse:
                 return LLMResponse(content="v2", usage={}, generated_tokens=2, execution_time=0.02)
@@ -395,12 +385,9 @@ class TestLLMProviderDecorator:
         class SingletonLLMProvider(BaseLLMProvider):
             """LLM provider to test singleton behavior."""
 
-            supported_structured_outputs: None = None
-
             async def generate(
                 self,
                 messages: list[LLMMessage],
-                structured_outputs: StructuredOutput | None,
                 **kwargs,
             ) -> LLMResponse:
                 return LLMResponse(
@@ -454,12 +441,9 @@ class TestRegistryConsistency:
         class TestLLM(BaseLLMProvider):
             """Test LLM."""
 
-            supported_structured_outputs: None = None
-
             async def generate(
                 self,
                 messages: list[LLMMessage],
-                structured_outputs: StructuredOutput | None,
                 **kwargs,
             ) -> LLMResponse:
                 return LLMResponse(

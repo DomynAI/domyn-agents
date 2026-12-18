@@ -114,7 +114,7 @@ class TestAnthropicProvider:
             return_value=httpx.Response(200, json=mock_response_data)
         )
 
-        response = await provider.generate(messages, structured_outputs=None)
+        response = await provider.generate(messages)
 
         assert isinstance(response, LLMResponse)
         assert response.content == "Hi there! How can I help you?"
@@ -143,7 +143,7 @@ class TestAnthropicProvider:
             return_value=httpx.Response(200, json=mock_response_data)
         )
 
-        response = await provider.generate(messages, structured_outputs=None)
+        response = await provider.generate(messages)
 
         assert response.content == "Hi!"
 
@@ -176,7 +176,7 @@ class TestAnthropicProvider:
             return_value=httpx.Response(200, json=mock_response_data)
         )
 
-        response = await provider.generate(messages, structured_outputs=None)
+        response = await provider.generate(messages)
 
         # Should concatenate all text blocks
         assert response.content == "Hello! How can I assist you today?"
@@ -194,7 +194,7 @@ class TestAnthropicProvider:
         )
 
         with pytest.raises(httpx.HTTPStatusError):
-            await provider.generate(messages, structured_outputs=None)
+            await provider.generate(messages)
 
     @pytest.mark.asyncio
     @respx.mock
@@ -456,7 +456,7 @@ class TestAnthropicProvider:
             return_value=httpx.Response(200, json=mock_response_data)
         )
 
-        await provider.generate(messages, structured_outputs=None)
+        await provider.generate(messages)
 
         # Verify that top_k (which is None) was filtered out
         request = route.calls.last.request

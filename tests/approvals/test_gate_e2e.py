@@ -39,7 +39,6 @@ class _AsksForTheTool(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
     command: str = "git status"
     tool_name: str = "run_command"
     arguments: dict[str, Any] | None = None
@@ -81,7 +80,6 @@ class _AsksInTurn(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
     commands: tuple[str, ...] = ()
 
     async def generate(self, messages: Any, **kwargs: Any) -> LLMResponse:

@@ -12,9 +12,7 @@ from domyn.agents.logger import get_logger
 # ---------------------------------------------------------------------------
 # Forward-verbatim: shared prompt fragments
 # ---------------------------------------------------------------------------
-# Used by both React (SpecialAction in BasePrompting) and ToolUse
-# (FunctionDeclaration in ToolUseContextManager) so the LLM sees a
-# consistent description regardless of planner strategy.
+# The FORWARD_VERBATIM tool's declaration in ToolUseContextManager.
 
 FORWARD_VERBATIM_TOOL_NAME = "FORWARD_VERBATIM"
 
@@ -56,8 +54,7 @@ FORWARD_VERBATIM_SOURCE_KEY_DESCRIPTION = (
 EVENT_ID_HEADER_FMT = "[event_id: {event_id}]"
 """Format string for the event_id header injected into tool observations.
 
-Both React and ToolUse context managers use this so the LLM sees a
-consistent header regardless of planner strategy.  Usage::
+Usage::
 
     header = EVENT_ID_HEADER_FMT.format(event_id=event.event_id)
 """
@@ -152,10 +149,10 @@ class VerbatimResolution:
     source_key_miss: bool = False
 
 
-def resolve_verbatim(
+def resolve_verbatim_detailed(
     context: InteractionContext, source_id: str, source_key: str | None = None
-) -> tuple[str, bool]:
-    """Look up a tool/agent result in the interaction history.
+) -> VerbatimResolution:
+    """Look up a tool/agent result in the interaction history, with miss diagnostics.
 
     *source_id* is **required** — it must match the ``event_id`` of a
     ``TOOL_END`` or ``AGENT_END`` event in the current interaction or visible
@@ -175,17 +172,9 @@ def resolve_verbatim(
     *source_key* is ``None`` or empty, the full observation is forwarded as-is
     (stringified if dict/list).
 
-    Returns ``(text, found)`` — *found* is ``True`` when the observation was
-    successfully resolved and should be flagged for forward-verbatim.
+    ``found`` is ``True`` when the observation was resolved and should be
+    flagged for forward-verbatim.
     """
-    result = resolve_verbatim_detailed(context, source_id, source_key)
-    return result.text, result.found
-
-
-def resolve_verbatim_detailed(
-    context: InteractionContext, source_id: str, source_key: str | None = None
-) -> VerbatimResolution:
-    """Resolve a FORWARD_VERBATIM source with miss diagnostics."""
     logger = get_logger()
 
     visible_history = [*context.interaction_history, *context.conversation_history]

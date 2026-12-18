@@ -39,8 +39,8 @@ _MINIMAL_LLM = {
 }
 
 _MINIMAL_PLANNER = {
-    "name": "react",
-    "type": "react",
+    "name": "tool_use_thought",
+    "type": "tool_use_thought",
 }
 
 
@@ -50,7 +50,7 @@ def _agent_cfg(**extra) -> dict:
         "description": "Test agent",
         "instruction": "You are a test agent",
         "llm_provider": "test-provider",
-        "planner_strategy": "react",
+        "planner_strategy": "tool_use_thought",
     }
     base.update(extra)
     return base

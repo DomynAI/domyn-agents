@@ -213,18 +213,6 @@ class DelegateAgent(BaseAgent):
             "required": ["task"],
         }
 
-    @property
-    def invocation_json_schema(self) -> dict:
-        schema = {
-            "properties": {
-                self.name_string: {"const": self.name, "type": "string"},
-                self.parameters_string: self.invocation_parameters,
-            },
-            "required": [self.parameters_string],
-            "description": self.description,
-        }
-        return schema
-
     def get_tool_by_name(self, tool_name: str) -> FunctionTool | DelegateTool | None:
         return next((t for t in self.tools if t.name == tool_name), None)
 
@@ -232,7 +220,6 @@ class DelegateAgent(BaseAgent):
         return AgentDescription(
             name=self.name,
             description=self.description,
-            invocation_json_schema=self.invocation_json_schema,
             invocation_parameters=self.invocation_parameters,
         )
 

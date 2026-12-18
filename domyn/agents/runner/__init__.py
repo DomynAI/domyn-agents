@@ -609,9 +609,6 @@ class ContextBuilder:
                 for agent in handoff_targets
                 if agent != state.current_agent
             ],
-            visible_agent_names=[
-                agent.name for agent in context_agents if agent != state.current_agent
-            ],
             state=state.conversation_info.state or {},
             run_config=state.run_config,
             is_subagent=state.current_agent is not state.entrypoint_agent,
@@ -5092,12 +5089,6 @@ class Runner:
             text = SUBAGENT_NEEDS_INFO_TEMPLATE.format(agent_name=event.author, question=text)
             content = [Part(text=text)]
 
-        # Shape the action like the planner's use_stop stop event so the
-        # prompting layer renders it identically to a real stop.
-        planner = getattr(state.current_agent, "planner", None)
-        prompting = getattr(getattr(planner, "context_manager", None), "prompting", None)
-        stop_name = getattr(getattr(prompting, "stop_action", None), "name", None) or "stop"
-
         forwarded_metadata = {
             key: event.metadata[key]
             for key in (
@@ -5111,7 +5102,7 @@ class Runner:
             event_type=ExecutionEventType.AGENT_END,
             author=event.author,
             action=ToolAction(
-                name=stop_name,
+                name="stop",
                 parameters={"info": text},
                 thought=event.action.thought if event.action else None,
             ),
@@ -5312,10 +5303,10 @@ class Runner:
         not reliably resumable once it has produced a final answer:
         ``ToolUsePlannerStrategy`` and ``ToolUseWithThoughtPlannerStrategy`` both
         ``return`` immediately after yielding it, so ``asend()`` raises
-        ``StopAsyncIteration`` and the turn ends anyway. Only ``react`` loops.
-        Calling ``execute()`` again is the one mechanism that works for all three,
-        and it costs nothing: the planner rebuilds its messages from ``context``,
-        which is why appending to a history is all it takes to be read.
+        ``StopAsyncIteration`` and the turn ends anyway. Calling ``execute()`` again
+        works for any planner, and it costs nothing: the planner rebuilds its
+        messages from ``context``, which is why appending to a history is all it
+        takes to be read.
         """
         return state.current_agent.execute(
             context, **self._execute_kwargs(state, state.current_agent)

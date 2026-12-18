@@ -93,21 +93,10 @@ llm_provider = {
     "url": "http://mock_url/chat/completions",
 }
 
-context_manager = {
-    "name": "summary",
-    "type": "agents_summary",
-    "min_events_for_summary": 5,
-    "prompting": {"type": "structural_tags"},
-    "llm_provider": llm_provider,
-}
-
 planner_strategy = {
     "name": "basic",
-    "type": "react",
+    "type": "tool_use_thought",
     "max_iterations": 10,
-    "verbose": True,
-    "use_stop": False,
-    "context_manager": context_manager,
 }
 
 agent_testdata = [

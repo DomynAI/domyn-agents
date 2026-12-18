@@ -16,7 +16,6 @@ from domyn.agents.llm import (
     LLMMessage,
     LLMProviderFactory,
     LLMResponse,
-    StructuredOutputType,
 )
 from domyn.agents.tools import DelegateTool, ToolResult
 
@@ -44,7 +43,6 @@ def make_llm_provider(response: LLMResponse) -> BaseLLMProvider:
         type: str = "mock"
         name: str = "mock"
         model_name: str = "mock"
-        supported_structured_outputs: None = None
 
         async def generate(self, messages: Any, **kwargs: Any) -> LLMResponse:
             return response
@@ -383,7 +381,6 @@ async def test_runner_delegate_llm_with_wrapped_streaming(runner: Runner):
         type: str = "streaming_mock"
         name: str = "streaming_mock"
         model_name: str = "mock"
-        supported_structured_outputs: None = None
 
         async def generate(self, messages: Any, **kwargs: Any) -> LLMResponse:
             return LLMResponse(

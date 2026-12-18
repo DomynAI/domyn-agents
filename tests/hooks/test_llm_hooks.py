@@ -51,7 +51,6 @@ from domyn.agents.llm.base import (
     takes_run_config,
 )
 from domyn.agents.loader import ConfigurationV1
-from domyn.agents.planner_strategy import ReactPlannerStrategy
 from domyn.agents.registry import get_hook_registry, get_llm_registry
 
 USER = [LLMMessage(role="user", content="hi")]
@@ -709,11 +708,6 @@ class TestTheFactory:
 # The planners hand over the turn's context
 # ---------------------------------------------------------------------------
 
-_REACT_ANSWER = (
-    "<thought>Nothing to look up.</thought>"
-    '<action>{"name": "RESPOND", "arguments": {"text": "hello"}}</action>'
-)
-
 
 class _Model(BaseLLMProvider):
     """Names ``run_config`` and runs its hooks with it, like the package's providers."""
@@ -721,8 +715,6 @@ class _Model(BaseLLMProvider):
     type: str = "fake"
     name: str = "fake"
     model_name: str = "fake"
-    supported_structured_outputs: None = None
-    answer: str = "hello"
     run_configs_seen: list[Any] = Field(default_factory=list)
 
     async def generate(
@@ -730,14 +722,14 @@ class _Model(BaseLLMProvider):
     ) -> LLMResponse:
         self.run_configs_seen.append(run_config)
         await self._apply_request_hooks(self._llm_request({}, {}, stream=False), run_config)
-        return LLMResponse(content=self.answer, generated_tokens=1, execution_time=0.0)
+        return LLMResponse(content="hello", generated_tokens=1, execution_time=0.0)
 
     async def generate_streaming(
         self, messages: Any, *, run_config: dict[str, Any] | None = None, **kwargs: Any
     ) -> AsyncGenerator[LLMResponse, None]:
         self.run_configs_seen.append(run_config)
         await self._apply_request_hooks(self._llm_request({}, {}, stream=True), run_config)
-        yield LLMResponse(content=self.answer, generated_tokens=1, execution_time=0.0)
+        yield LLMResponse(content="hello", generated_tokens=1, execution_time=0.0)
 
 
 class _LegacyModel(BaseLLMProvider):
@@ -747,19 +739,17 @@ class _LegacyModel(BaseLLMProvider):
     type: str = "legacy"
     name: str = "legacy"
     model_name: str = "legacy"
-    supported_structured_outputs: None = None
-    answer: str = "hello"
     kwargs_seen: list[dict[str, Any]] = Field(default_factory=list)
 
     async def generate(self, messages: Any, **kwargs: Any) -> LLMResponse:
         self.kwargs_seen.append(dict(kwargs))
-        return LLMResponse(content=self.answer, generated_tokens=1, execution_time=0.0)
+        return LLMResponse(content="hello", generated_tokens=1, execution_time=0.0)
 
     async def generate_streaming(
         self, messages: Any, **kwargs: Any
     ) -> AsyncGenerator[LLMResponse, None]:
         self.kwargs_seen.append(dict(kwargs))
-        yield LLMResponse(content=self.answer, generated_tokens=1, execution_time=0.0)
+        yield LLMResponse(content="hello", generated_tokens=1, execution_time=0.0)
 
 
 async def _turn(
@@ -779,17 +769,9 @@ async def _turn(
 
 
 class TestThePlanners:
-    @pytest.mark.parametrize(
-        "planner,stream",
-        [
-            ("tool_use_thought", False),
-            ("tool_use_thought", True),
-            ("react", False),
-            ("react", True),
-        ],
-    )
+    @pytest.mark.parametrize("stream", [False, True])
     @pytest.mark.asyncio
-    async def test_the_hook_gets_the_turns_run_config(self, planner: str, stream: bool) -> None:
+    async def test_the_hook_gets_the_turns_run_config(self, stream: bool) -> None:
         seen: list[Any] = []
 
         def capture(request, run_config):
@@ -797,20 +779,10 @@ class TestThePlanners:
             return request
 
         model = _Model(
-            hooks=[_hook(capture)],
-            answer=_REACT_ANSWER if planner == "react" else "hello",
-            run_configs_seen=[],
-            visibility=VisibilityScope.TRUSTED,
+            hooks=[_hook(capture)], run_configs_seen=[], visibility=VisibilityScope.TRUSTED
         )
-        agent = Agent(
-            name="A",
-            description="d",
-            instruction="i",
-            llm_provider=model,
-            stream=stream,
-            **({"planner": ReactPlannerStrategy()} if planner == "react" else {}),
-        )
-        await _turn(agent, f"c-{planner}-{stream}", run_config={"tenant": "acme"})
+        agent = Agent(name="A", description="d", instruction="i", llm_provider=model, stream=stream)
+        await _turn(agent, f"c-{stream}", run_config={"tenant": "acme"})
         assert seen and all(config == {"tenant": "acme"} for config in seen)
 
     @pytest.mark.asyncio
@@ -829,26 +801,12 @@ class TestThePlanners:
         assert model.run_configs_seen and all(config == {} for config in model.run_configs_seen)
 
     @pytest.mark.parametrize("stream", [False, True])
-    @pytest.mark.parametrize("planner", ["tool_use_thought", "react"])
     @pytest.mark.asyncio
-    async def test_a_provider_not_naming_run_config_never_gets_it(
-        self, planner: str, stream: bool
-    ) -> None:
+    async def test_a_provider_not_naming_run_config_never_gets_it(self, stream: bool) -> None:
         # Hooks configured or not: the signature decides.
-        model = _LegacyModel(
-            hooks=[_hook(add_tenant)],
-            answer=_REACT_ANSWER if planner == "react" else "hello",
-            kwargs_seen=[],
-        )
-        agent = Agent(
-            name="A",
-            description="d",
-            instruction="i",
-            llm_provider=model,
-            stream=stream,
-            **({"planner": ReactPlannerStrategy()} if planner == "react" else {}),
-        )
-        await _turn(agent, f"c-legacy-{planner}-{stream}", run_config={"tenant": "acme"})
+        model = _LegacyModel(hooks=[_hook(add_tenant)], kwargs_seen=[])
+        agent = Agent(name="A", description="d", instruction="i", llm_provider=model, stream=stream)
+        await _turn(agent, f"c-legacy-{stream}", run_config={"tenant": "acme"})
         assert model.kwargs_seen
         assert all("run_config" not in kwargs for kwargs in model.kwargs_seen)
 

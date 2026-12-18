@@ -70,7 +70,6 @@ class _Script(BaseLLMProvider):
     type: str = "script"
     name: str = "script"
     model_name: str = "script"
-    supported_structured_outputs: list[Any] | None = None
     replies: list[Any] = Field(default_factory=list)
     delay: float = 0.0
     # Any, so the list is the caller's and not a copy: the agents write to one log.
@@ -1558,16 +1557,13 @@ class TestNoCallOfAResponseIsDropped:
 
 
 class TestItsDefault:
-    """On by default for the tool-use planners; off where it cannot work, without
-    refusing a configuration that never asked for it."""
+    """On by default; off where it cannot work, without refusing a configuration
+    that never asked for it."""
 
     @pytest.mark.parametrize("planner", PLANNERS)
     def test_on_unless_asked_otherwise(self, planner: str) -> None:
         assert _planner(planner).parallel_handoffs is True
         assert _planner(planner, parallel_handoffs=False).parallel_handoffs is False
-
-    def test_off_for_react(self) -> None:
-        assert _planner("react").parallel_handoffs is False
 
     @pytest.mark.parametrize("planner", PLANNERS)
     def test_off_with_batches_off_when_not_asked_for(self, planner: str) -> None:
@@ -1589,10 +1585,6 @@ class TestItsDefault:
 
 
 class TestWhatRefusesIt:
-    def test_react_with_parallel_handoffs_does_not_load(self) -> None:
-        with pytest.raises(ValueError, match="parallel_handoffs"):
-            _planner("react", parallel_handoffs=True)
-
     @pytest.mark.parametrize("planner", PLANNERS)
     def test_it_does_not_load_without_the_batch_it_needs(self, planner: str) -> None:
         with pytest.raises(ValueError, match="parallel_tool_calls"):

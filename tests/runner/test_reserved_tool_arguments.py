@@ -59,7 +59,6 @@ class _Calls(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
     calls: list[tuple[str, dict[str, Any]]] = []  # noqa: RUF012 (a pydantic field)
 
     async def generate(self, messages: Any, **kwargs: Any) -> LLMResponse:
@@ -478,7 +477,6 @@ def test_every_key_the_runner_keeps_in_state_is_protected() -> None:
         HELD_TOOL_CALLS_KEY,
         RUNNING_TURN_KEY,
         WAITING_BRANCHES_KEY,
-        "summaries",
     } <= RUNNER_STATE_KEYS
 
 

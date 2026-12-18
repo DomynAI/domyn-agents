@@ -45,7 +45,6 @@ class _ToolThenAnswer(BaseLLMProvider):
 
     type: str = "tool-then-answer"
     model_name: str = "tool-then-answer"
-    supported_structured_outputs: list[Any] | None = None
     rounds: int = 1
     calls: int = 0
     seen: list[list[str]] = Field(default_factory=list)

@@ -39,7 +39,6 @@ class _ToolCallingProvider(BaseLLMProvider):
 
     type: str = "tool-calling"
     model_name: str = "tool-calling"
-    supported_structured_outputs: list[Any] | None = None
     rounds: int = 4
     calls: int = 0
 
@@ -73,7 +72,6 @@ class _CountingProvider(BaseLLMProvider):
 
     type: str = "counting"
     model_name: str = "counting"
-    supported_structured_outputs: list[Any] | None = None
     calls: int = 0
 
     async def generate(self, messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:
@@ -334,13 +332,11 @@ class TestThroughTheRunner:
 
     @pytest.mark.asyncio
     async def test_a_planner_without_a_compactor_says_so(self) -> None:
-        """Not every planner has one — the react branch does not. A silent no-op
+        """Not every planner has one — a custom planner may not. A silent no-op
         would be indistinguishable from a compaction that worked."""
         planner = ToolUsePlannerStrategy()
-        # Stands in for the planners that have no compactor — the react branch
-        # is one. Reached through the instance dict because the field is typed,
-        # and building a react planner takes a full nested configuration that
-        # would say nothing about what is under test here.
+        # Stands in for a planner with no compactor. Reached through the
+        # instance dict because the field is typed.
         planner.__dict__["compactor"] = None
 
         agent = Agent(

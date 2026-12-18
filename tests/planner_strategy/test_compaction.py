@@ -1620,7 +1620,6 @@ class _Script(BaseLLMProvider):
 
     type: str = "script"
     model_name: str = "script"
-    supported_structured_outputs: list[Any] | None = None
     replies: list[Any]
     seen: list[list[LLMMessage]]
     limit: int | None = 15_000

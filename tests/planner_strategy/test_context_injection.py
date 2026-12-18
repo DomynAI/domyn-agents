@@ -14,7 +14,11 @@ from domyn.agents import BaseEvent, ExecutionEventType, Part
 from domyn.agents.core import InteractionContext
 from domyn.agents.llm import LLMMessage
 from domyn.agents.memory.managers.base import BaseMemoryManager, Memory
-from domyn.agents.planner_strategy.context_injection import inject_turn_context, with_skills
+from domyn.agents.planner_strategy.context_injection import (
+    insert_turn_context,
+    turn_context_messages,
+    with_skills,
+)
 
 
 class _Memory(BaseMemoryManager):
@@ -61,6 +65,15 @@ def _context(**kwargs: Any) -> InteractionContext:
             content=[Part(text="what is the policy?")],
         ),
         **kwargs,
+    )
+
+
+async def inject_turn_context(
+    messages: list[LLMMessage], agent: Any, context: InteractionContext, skills_payload: str = ""
+) -> list[LLMMessage]:
+    """The helpers as the planner puts them together, with nothing measured in between."""
+    return insert_turn_context(
+        with_skills(messages, skills_payload), await turn_context_messages(agent, context)
     )
 
 
@@ -169,7 +182,7 @@ class TestAllPlannersUseIt:
 
         assert ToolUseWithThoughtPlannerStrategy.execute is ToolUsePlannerStrategy.execute
 
-    @pytest.mark.parametrize("module", ["react", "tool_use"])
+    @pytest.mark.parametrize("module", ["tool_use"])
     def test_planner_takes_the_payload_and_never_resolves_it(self, module: str) -> None:
         from pathlib import Path
 
@@ -177,7 +190,7 @@ class TestAllPlannersUseIt:
         assert "skills_payload" in source, f"{module} never takes a skills payload"
         assert "resolve_skills_payload" not in source, f"{module} resolves skills itself"
 
-    @pytest.mark.parametrize("module", ["react", "tool_use", "tool_use_thought"])
+    @pytest.mark.parametrize("module", ["tool_use", "tool_use_thought"])
     def test_planner_has_no_private_copy(self, module: str) -> None:
         from pathlib import Path
 

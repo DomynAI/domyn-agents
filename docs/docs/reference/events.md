@@ -89,7 +89,6 @@ A parent usually arrives before its children, but not always: an `on_agent_event
 | `response` | The reply, when it is not streamed; text a streaming tool shows right away (`is_partial`); a reply forwarded unchanged with `FORWARD_VERBATIM` (`metadata["forward_verbatim"]`); the message of a hook that stops the turn; a question to the user (`need_feedback`). | `content`: the text. |
 | `response_token` | A piece of a streamed reply, for an agent with `stream=True`. | `content`: the next piece; `is_partial` is `True`. |
 | `external_part` | Content pushed into a running turn with `Runner.push_parts`, from outside the agent. | `content`; the model sees it only when its `metadata` marks it visible. |
-| `llm_provider_error` | The model's API failed, with the `react` planner only. | `error_message`. |
 
 ### Tools
 

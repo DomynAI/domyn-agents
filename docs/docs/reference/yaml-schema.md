@@ -18,7 +18,7 @@ Any string value can contain `${NAME}`, replaced with the environment variable `
 | `entrypoint` | `str` | the last agent, in dependency order | Name of the agent the user talks to. |
 | `llm_providers` | list | `[]` | See [`llm_providers`](#llm_providers). |
 | `planner_strategies` | list | `[]` | See [`planner_strategies`](#planner_strategies). |
-| `context_managers` | list | `[]` | Context managers referenced by name from `planner_strategies`. Each needs `name` and `type`, and the `react` ones more keys. See [Planner strategies](../guides/planner-strategies.md). |
+| `context_managers` | list | `[]` | Context managers referenced by name from `planner_strategies`. Each needs `name` and `type` (`thought_tool_use` or `tool_use`). See [Planner strategies](../guides/planner-strategies.md). |
 | `tools` | list | `[]` | See [`tools`](#tools). |
 | `resources` | list | `[]` | See [`resources`](#resources). |
 | `tool_bundles` | list | `[]` | See [`tool_bundles`](#tool_bundles). |
@@ -48,7 +48,7 @@ The other keys depend on `type` (`url`, `api_key`, `generation_params`, `context
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `name` | `str` | the `type` | Name agents refer to. |
-| `type` | `tool_use_thought` \| `tool_use` \| `react` | required | The strategy. |
+| `type` | `tool_use_thought` \| `tool_use` | required | The strategy. |
 | `context_manager` | `str` | per type | Name of an entry of `context_managers`. |
 
 The other options (`max_iterations`, `compactor`, …) are listed in [Planner strategies](../guides/planner-strategies.md).

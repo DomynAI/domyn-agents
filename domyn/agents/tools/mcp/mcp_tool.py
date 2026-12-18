@@ -329,30 +329,6 @@ class MCPTool(FunctionTool):
                     break
 
     @property
-    def invocation_json_schema(self) -> dict[str, Any]:
-        if self._tool_schema is None:
-            return {
-                "properties": {
-                    self.name_string: {"const": self.name, "type": "string"},
-                    self.parameters_string: {},
-                },
-                "required": [self.parameters_string],
-                "description": self.name,
-            }
-
-        return {
-            "properties": {
-                self.name_string: {"const": self.name, "type": "string"},
-                self.parameters_string: {
-                    "properties": self._tool_schema.get("properties", {}),
-                    "required": self._tool_schema.get("required", []),
-                },
-            },
-            "required": [self.parameters_string],
-            "description": self._tool_schema.get("description", ""),
-        }
-
-    @property
     def tool_definition(self) -> dict[str, Any]:
         """Native tool definition carrying the server's JSON Schema as is.
 

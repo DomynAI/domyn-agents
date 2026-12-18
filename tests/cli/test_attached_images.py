@@ -28,7 +28,6 @@ class Model(BaseLLMProvider):
 
     type: str = "scripted"
     model_name: str = "scripted"
-    supported_structured_outputs: list[Any] | None = None
     asked: list[list[LLMMessage]] = Field(default_factory=list)
 
     async def generate(self, messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:

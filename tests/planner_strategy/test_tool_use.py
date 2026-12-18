@@ -24,7 +24,7 @@ from domyn.agents.core import (
 from domyn.agents.llm import LLMMessage, LLMResponse, LLMToolCall, ToolCallFunction
 from domyn.agents.planner_strategy import ToolUseWithThoughtPlannerStrategy
 from domyn.agents.planner_strategy.context_management.tool_use import (
-    _REACT_THOUGHT_INSTRUCTION,
+    _THOUGHT_INSTRUCTION,
     ToolUseContextManager,
     ToolUseWithThoughtContextManager,
 )
@@ -34,7 +34,7 @@ from domyn.agents.planner_strategy.tool_use import (
 )
 from domyn.agents.planner_strategy.utils import (
     reorder_messages_around_tool_calls,
-    resolve_verbatim,
+    resolve_verbatim_detailed,
 )
 
 # --- Fixtures ---
@@ -376,7 +376,7 @@ class TestToolUseContextManager:
         agent_desc = MagicMock()
         agent_desc.name = "helper_agent"
         agent_desc.description = "A helper"
-        agent_desc.invocation_json_schema = {
+        agent_desc.invocation_parameters = {
             "type": "object",
             "properties": {"task": {"type": "string"}},
         }
@@ -1548,7 +1548,7 @@ class TestToolUseWithThoughtContextManager:
         system_msg = messages[0]
         assert system_msg.role == "system"
         assert "You are a helpful assistant." in system_msg.content
-        assert _REACT_THOUGHT_INSTRUCTION in system_msg.content
+        assert _THOUGHT_INSTRUCTION in system_msg.content
 
     @pytest.mark.asyncio
     async def test_system_prompt_thought_instruction_absent_in_plain_tool_use(self):
@@ -1559,7 +1559,7 @@ class TestToolUseWithThoughtContextManager:
 
         messages = await ctx_mgr.get_context(context=context, agent=agent)
 
-        assert _REACT_THOUGHT_INSTRUCTION not in messages[0].content
+        assert _THOUGHT_INSTRUCTION not in messages[0].content
 
     @pytest.mark.asyncio
     async def test_thought_instruction_appended_after_agent_instruction(self):
@@ -1572,14 +1572,14 @@ class TestToolUseWithThoughtContextManager:
 
         system_content = messages[0].content
         instruction_pos = system_content.index("Custom agent instruction.")
-        thought_pos = system_content.index(_REACT_THOUGHT_INSTRUCTION)
+        thought_pos = system_content.index(_THOUGHT_INSTRUCTION)
         assert instruction_pos < thought_pos
 
     @pytest.mark.asyncio
     async def test_tool_definitions_identical_to_base(self):
         """ToolUseWithThoughtContextManager must expose the same tool definitions as the base."""
         base_ctx = ToolUseContextManager()
-        react_ctx = ToolUseWithThoughtContextManager()
+        thought_ctx = ToolUseWithThoughtContextManager()
         tool = make_mock_tool("calc", "A calculator")
         agent = make_mock_agent(tools=[tool])
         agent.planner = MagicMock()
@@ -1587,12 +1587,12 @@ class TestToolUseWithThoughtContextManager:
         context = make_context()
 
         base_defs = base_ctx.get_tool_definitions(agent, context)
-        react_defs = react_ctx.get_tool_definitions(agent, context)
+        thought_defs = thought_ctx.get_tool_definitions(agent, context)
 
-        assert base_defs == react_defs
+        assert base_defs == thought_defs
 
     @pytest.mark.asyncio
-    async def test_react_strategy_uses_react_context_manager_by_default(self):
+    async def test_thought_strategy_uses_thought_context_manager_by_default(self):
         """ToolUseWithThoughtPlannerStrategy must default to ToolUseWithThoughtContextManager."""
         from domyn.agents.planner_strategy import ToolUseWithThoughtPlannerStrategy
 
@@ -1600,7 +1600,7 @@ class TestToolUseWithThoughtContextManager:
         assert isinstance(strategy.context_manager, ToolUseWithThoughtContextManager)
 
     @pytest.mark.asyncio
-    async def test_react_strategy_doesnt_emit_thought_in_llm_end(self):
+    async def test_thought_strategy_doesnt_emit_thought_in_llm_end(self):
         """ToolUseWithThoughtPlannerStrategy must not emit Part(thought=...) in LLM_END event."""
         from domyn.agents.planner_strategy import ToolUseWithThoughtPlannerStrategy
 
@@ -2056,7 +2056,7 @@ class TestToolUseWithThoughtPlannerStrategy:
 
     # ── factory registration ──────────────────────────────────────────────────
 
-    def test_factory_creates_react_tool_use_strategy(self):
+    def test_factory_creates_tool_use_thought_strategy(self):
         from domyn.agents.planner_strategy import (
             PlannerStrategyFactory,
             ToolUseWithThoughtContextManager,
@@ -2067,7 +2067,7 @@ class TestToolUseWithThoughtPlannerStrategy:
         assert isinstance(strategy, ToolUseWithThoughtPlannerStrategy)
         assert isinstance(strategy.context_manager, ToolUseWithThoughtContextManager)
 
-    def test_factory_react_tool_use_with_custom_max_iterations(self):
+    def test_factory_tool_use_thought_with_custom_max_iterations(self):
         from domyn.agents.planner_strategy import PlannerStrategyFactory
 
         strategy = PlannerStrategyFactory.from_config(
@@ -3012,7 +3012,7 @@ class TestToolUsePlannerStrategy:
         agent_desc = MagicMock()
         agent_desc.name = "helper_agent"
         agent_desc.description = "A helper"
-        agent_desc.invocation_json_schema = None
+        agent_desc.invocation_parameters = None
         context.handoff_targets_description = [agent_desc]
 
         events = []
@@ -3540,7 +3540,7 @@ class TestToolUsePlannerStrategy:
 
 class TestResolveVerbatimAgentEndFallback:
     """Regression tests for the AGENT_END → content fallback in
-    ``resolve_verbatim``.
+    ``resolve_verbatim_detailed``.
 
     Sub-agents terminating via STOP emit AGENT_END events whose ``action``
     has ``observation=None`` and the forwarded payload in ``content``.
@@ -3558,7 +3558,8 @@ class TestResolveVerbatimAgentEndFallback:
         )
         context = make_context(interaction_history=[agent_end])
 
-        text, found = resolve_verbatim(context, source_id="evt_sub")
+        resolution = resolve_verbatim_detailed(context, source_id="evt_sub")
+        text, found = resolution.text, resolution.found
 
         assert found is True
         assert text == "sub-agent verbatim output"
@@ -3576,7 +3577,8 @@ class TestResolveVerbatimAgentEndFallback:
         )
         context = make_context(interaction_history=[agent_end])
 
-        text, found = resolve_verbatim(context, source_id="evt_multi")
+        resolution = resolve_verbatim_detailed(context, source_id="evt_multi")
+        text, found = resolution.text, resolution.found
 
         assert found is True
         assert text == "part one part two"
@@ -3590,7 +3592,8 @@ class TestResolveVerbatimAgentEndFallback:
         )
         context = make_context(interaction_history=[agent_end])
 
-        text, found = resolve_verbatim(context, source_id="evt_empty")
+        resolution = resolve_verbatim_detailed(context, source_id="evt_empty")
+        text, found = resolution.text, resolution.found
 
         assert found is False
         assert text == ""
@@ -3605,7 +3608,8 @@ class TestResolveVerbatimAgentEndFallback:
         )
         context = make_context(interaction_history=[tool_end])
 
-        text, found = resolve_verbatim(context, source_id="evt_tool")
+        resolution = resolve_verbatim_detailed(context, source_id="evt_tool")
+        text, found = resolution.text, resolution.found
 
         assert found is True
         assert text == "tool output"
@@ -3625,7 +3629,8 @@ class TestResolveVerbatimAgentEndFallback:
         )
         context = make_context(interaction_history=[agent_end])
 
-        text, found = resolve_verbatim(context, source_id="evt_direct")
+        resolution = resolve_verbatim_detailed(context, source_id="evt_direct")
+        text, found = resolution.text, resolution.found
 
         assert found is True
         assert text == "direct observation"
@@ -3644,23 +3649,26 @@ class TestResolveVerbatimAgentEndFallback:
         )
         context = make_context(interaction_history=[first, second])
 
-        text, found = resolve_verbatim(context, source_id="evt_first")
+        resolution = resolve_verbatim_detailed(context, source_id="evt_first")
+        text, found = resolution.text, resolution.found
         assert found is True
         assert text == "old result"
 
-        text2, found2 = resolve_verbatim(context, source_id="evt_second")
+        resolution = resolve_verbatim_detailed(context, source_id="evt_second")
+        text2, found2 = resolution.text, resolution.found
         assert found2 is True
         assert text2 == "most recent result"
 
 
 class TestResolveVerbatimLogging:
-    """Logging on every failure / success path of ``resolve_verbatim``."""
+    """Logging on every failure / success path of ``resolve_verbatim_detailed``."""
 
     def test_warning_when_source_id_not_found(self, caplog):
         context = make_context(interaction_history=[])
 
         with caplog.at_level("WARNING", logger="domyn.agents"):
-            text, found = resolve_verbatim(context, source_id="missing_call_id")
+            resolution = resolve_verbatim_detailed(context, source_id="missing_call_id")
+            text, found = resolution.text, resolution.found
 
         assert found is False
         assert text == ""
@@ -3679,7 +3687,8 @@ class TestResolveVerbatimLogging:
         context = make_context(interaction_history=[tool_end])
 
         with caplog.at_level("WARNING", logger="domyn.agents"):
-            text, found = resolve_verbatim(context, source_id="evt_none")
+            resolution = resolve_verbatim_detailed(context, source_id="evt_none")
+            text, found = resolution.text, resolution.found
 
         assert found is False
         assert text == ""
@@ -3694,7 +3703,10 @@ class TestResolveVerbatimLogging:
         context = make_context(interaction_history=[tool_end])
 
         with caplog.at_level("WARNING", logger="domyn.agents"):
-            text, found = resolve_verbatim(context, source_id="evt_key", source_key="missing.path")
+            resolution = resolve_verbatim_detailed(
+                context, source_id="evt_key", source_key="missing.path"
+            )
+            text, found = resolution.text, resolution.found
 
         assert found is False
         assert text == ""
@@ -3713,7 +3725,8 @@ class TestResolveVerbatimLogging:
         context = make_context(interaction_history=[tool_end])
 
         with caplog.at_level("INFO", logger="domyn.agents"):
-            text, found = resolve_verbatim(context, source_id="evt-success")
+            resolution = resolve_verbatim_detailed(context, source_id="evt-success")
+            text, found = resolution.text, resolution.found
 
         assert found is True
         assert text == "final answer"
@@ -3730,7 +3743,7 @@ class TestForwardVerbatimDispatch:
     """End-to-end dispatch tests for FORWARD_VERBATIM in execute().
 
     These tests verify the full path: LLM returns a FORWARD_VERBATIM tool
-    call → resolve_verbatim looks up the observation → a RESPONSE event
+    call → resolve_verbatim_detailed looks up the observation → a RESPONSE event
     is yielded with METADATA_FORWARD_VERBATIM.
     """
 
@@ -4519,7 +4532,7 @@ class TestForwardVerbatimDispatchUseStop:
 
 class TestForwardVerbatimDispatchAcrossStrategies:
     """Smoke tests verifying FORWARD_VERBATIM dispatch works identically
-    in all three tool-use strategy variants."""
+    in both tool-use strategies."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -4527,8 +4540,6 @@ class TestForwardVerbatimDispatchAcrossStrategies:
         [
             ToolUsePlannerStrategy,
             ToolUseWithThoughtPlannerStrategy,
-            # ReactToolUsePlannerStrategy skipped: ReactToolUseContextManager
-            # not yet defined in context_management/tool_use.py
         ],
     )
     async def test_forward_verbatim_smoke(self, strategy_cls):

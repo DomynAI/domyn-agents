@@ -12,8 +12,6 @@ from domyn.agents.llm.base import (
     LLMMessage,
     LLMResponse,
     LLMToolCall,
-    StructuredOutput,
-    StructuredOutputType,
     ToolCallFunction,
     log_inference_request,
     log_inference_response,
@@ -48,7 +46,6 @@ class CustomLLMProvider(BaseLLMProvider):
         "the default, waits however long the model takes; a dead connection is still "
         "found by TCP keepalive.",
     )
-    supported_structured_outputs: list[StructuredOutputType] | None = None
 
     # The OpenAI-compatible servers of thinking models (vLLM, SGLang, DeepSeek's
     # API) read the reasoning back from the assistant messages.
@@ -66,8 +63,6 @@ class CustomLLMProvider(BaseLLMProvider):
     async def generate(
         self,
         messages: list[LLMMessage],
-        structured_outputs: StructuredOutput
-        | None = None,  # TODO: Add support or add a warning if structured_outputs is provided but not supported
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         *,
@@ -150,7 +145,6 @@ class CustomLLMProvider(BaseLLMProvider):
     async def generate_streaming(
         self,
         messages: list[LLMMessage],
-        structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         *,

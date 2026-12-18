@@ -528,7 +528,6 @@ class _Script(BaseLLMProvider):
     type: str = "script"
     name: str = "script"
     model_name: str = "script"
-    supported_structured_outputs: list[Any] | None = None
     reasoning_content_key: ClassVar[str | None] = "reasoning_content"
     model_config = ConfigDict(arbitrary_types_allowed=True)
 

@@ -33,7 +33,6 @@ class _Replies(BaseLLMProvider):
     type: str = "replies"
     name: str = "replies"
     model_name: str = "replies"
-    supported_structured_outputs: list[Any] | None = None
     replies: list[LLMResponse] = Field(default_factory=list)
     asked: int = 0
 

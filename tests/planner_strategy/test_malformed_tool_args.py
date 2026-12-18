@@ -90,7 +90,6 @@ class _RecoveringProvider(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
     _calls: int = PrivateAttr(default=0)
     _seen: list = PrivateAttr(default_factory=list)
 

@@ -629,9 +629,9 @@ class TestAskingForTheBackground:
         waiting two minutes before the handle came back. What a model can choose
         is what its schema and description offer, so that is what is pinned."""
         tool = {t.name: t for t in bundle("shell", root=tmp_path)}["run_command"]
-        schema = tool.invocation_json_schema
+        schema = tool.tool_definition["function"]
 
-        assert "background" in schema["properties"]["arguments"]["properties"]
+        assert "background" in schema["parameters"]["properties"]
         assert "background=true" in schema["description"]
 
     @pytest.mark.asyncio

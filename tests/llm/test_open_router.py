@@ -65,15 +65,6 @@ class TestOpenRouterProvider:
             "usage": {"completion_tokens": 10},
         }
 
-        respx.get(
-            url__regex=r"https://openrouter\.ai/api/v1/models\?supported_parameters=\w+"
-        ).mock(
-            return_value=httpx.Response(
-                200,
-                content=b'{"data":[]}',
-            )
-        )
-
         respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
             return_value=httpx.Response(200, json=mock_response_data)
         )
@@ -91,15 +82,6 @@ class TestOpenRouterProvider:
         """Test generation with HTTP error."""
         messages = [LLMMessage(role="user", content="Hello")]
 
-        respx.get(
-            url__regex=r"https://openrouter\.ai/api/v1/models\?supported_parameters=\w+"
-        ).mock(
-            return_value=httpx.Response(
-                200,
-                content=b'{"data":[]}',
-            )
-        )
-
         respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
             return_value=httpx.Response(500, json={"error": "Internal Server Error"})
         )
@@ -110,9 +92,6 @@ class TestOpenRouterProvider:
     @pytest.mark.asyncio
     @respx.mock
     async def test_an_assistant_messages_reasoning_is_sent_back_as_reasoning(self):
-        respx.get(
-            url__regex=r"https://openrouter\.ai/api/v1/models\?supported_parameters=\w+"
-        ).mock(return_value=httpx.Response(200, content=b'{"data":[]}'))
         post_route = respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
             return_value=httpx.Response(
                 200,
@@ -143,9 +122,6 @@ class TestOpenRouterProvider:
         via generation_params must NOT reach the model — the merge happens after the
         gate, so the key has to be stripped (else a hard 400 on models without
         thinking support)."""
-        respx.get(
-            url__regex=r"https://openrouter\.ai/api/v1/models\?supported_parameters=\w+"
-        ).mock(return_value=httpx.Response(200, content=b'{"data":[]}'))
         post_route = respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
             return_value=httpx.Response(
                 200,
@@ -173,9 +149,6 @@ class TestOpenRouterProvider:
         """`reasoning_supported=True` → the `reasoning` param is sent (default effort
         medium). Capability comes from config (set upstream by the platform), not a
         runtime probe."""
-        respx.get(
-            url__regex=r"https://openrouter\.ai/api/v1/models\?supported_parameters=\w+"
-        ).mock(return_value=httpx.Response(200, content=b'{"data":[]}'))
         post_route = respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
             return_value=httpx.Response(
                 200,
@@ -212,15 +185,6 @@ class TestOpenRouterProvider:
                 # which is what the wire actually sends.
                 yield (r + "\n\n").encode() if r else b"\n\n"
 
-        respx.get(
-            url__regex=r"https://openrouter\.ai/api/v1/models\?supported_parameters=\w+"
-        ).mock(
-            return_value=httpx.Response(
-                200,
-                content=b'{"data":[]}',
-            )
-        )
-
         respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
             return_value=httpx.Response(
                 200,
@@ -245,14 +209,6 @@ class TestOpenRouterProvider:
         provider = OpenRouterProvider(model_name="fake/model", api_key="test-api-key")
 
         content = 'data: {"id":"chatcmpl-CVFRmyERIuYQw9r6Oi3d1FxDzOkLn","object":"chat.completion.chunk","created":1761563582,"model":"anthropic/claude-3-sonnet","service_tier":"default","system_fingerprint":null,"choices":[{"index":0,"delta":{"role":"assistant","content":"","refusal":null},"finish_reason":null}],"obfuscation":"5R"}\n\ndata: {"id":"chatcmpl-CVFRmyERIuYQw9r6Oi3d1FxDzOkLn","object":"chat.completion.chunk","created":1761563582,"model":"anthropic/claude-3-sonnet","service_tier":"default","system_fingerprint":null,"choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}],"obfuscation":"6M"}\n\ndata: {"id":"chatcmpl-CVFRmyERIuYQw9r6Oi3d1FxDzOkLn","object":"chat.completion.chunk","created":1761563582,"model":"anthropic/claude-3-sonnet","service_tier":"default","system_fingerprint":null,"choices":[{"index":0,"delta":{"content":" there"},"finish_reason":null}],"obfuscation":"OEMj4VXzW6eg6C"}\n\ndata: [DONE]\n\n'
-        respx.get(
-            url__regex=r"https://openrouter\.ai/api/v1/models\?supported_parameters=\w+"
-        ).mock(
-            return_value=httpx.Response(
-                200,
-                content=b'{"data":[]}',
-            )
-        )
         respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
             return_value=httpx.Response(
                 200,
@@ -281,15 +237,6 @@ class TestOpenRouterProvider:
             "data: [DONE]\n\n"
         )
 
-        respx.get(
-            url__regex=r"https://openrouter\.ai/api/v1/models\?supported_parameters=\w+"
-        ).mock(
-            return_value=httpx.Response(
-                200,
-                content=b'{"data":[]}',
-            )
-        )
-
         respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
             return_value=httpx.Response(
                 200, content=streaming_content, headers={"Content-Type": "text/event-stream"}
@@ -316,15 +263,6 @@ class TestOpenRouterProvider:
             "data: {invalid json}\r\n"
             'data: {"choices":[{"delta":{"content":" response"}}]}\r\n'
             "data: [DONE]\r\n"
-        )
-
-        respx.get(
-            url__regex=r"https://openrouter\.ai/api/v1/models\?supported_parameters=\w+"
-        ).mock(
-            return_value=httpx.Response(
-                200,
-                content=b'{"data":[]}',
-            )
         )
 
         respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
@@ -357,15 +295,6 @@ class TestOpenRouterProvider:
             "data: [DONE]\n\n"
         )
 
-        respx.get(
-            url__regex=r"https://openrouter\.ai/api/v1/models\?supported_parameters=\w+"
-        ).mock(
-            return_value=httpx.Response(
-                200,
-                content=b'{"data":[]}',
-            )
-        )
-
         respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
             return_value=httpx.Response(
                 200, content=streaming_content, headers={"Content-Type": "text/event-stream"}
@@ -386,15 +315,6 @@ class TestOpenRouterProvider:
         """Test generation with wrong API key."""
         provider = OpenRouterProvider(model_name="anthropic/claude-3-haiku", api_key="wrong-key")
         messages = [LLMMessage(role="user", content="Hello")]
-
-        respx.get(
-            url__regex=r"https://openrouter\.ai/api/v1/models\?supported_parameters=\w+"
-        ).mock(
-            return_value=httpx.Response(
-                200,
-                content=b'{"data":[]}',
-            )
-        )
 
         route = respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
             return_value=httpx.Response(401, text="Unauthorized")
@@ -457,8 +377,6 @@ SAMPLE_TOOLS = [
     }
 ]
 
-MOCK_MODELS_RESPONSE = b'{"data":[]}'
-
 
 class TestOpenRouterProviderToolCalling:
     """Tests for tool-calling support in OpenRouterProvider."""
@@ -466,16 +384,10 @@ class TestOpenRouterProviderToolCalling:
     def setup_method(self):
         self.provider = OpenRouterProvider(model_name="fake/model", api_key="test-api-key")
 
-    def _mock_models(self):
-        respx.get(
-            url__regex=r"https://openrouter\.ai/api/v1/models\?supported_parameters=\w+"
-        ).mock(return_value=httpx.Response(200, content=MOCK_MODELS_RESPONSE))
-
     @pytest.mark.asyncio
     @respx.mock
     async def test_generate_sends_tools_in_payload(self):
         """Tools list must be forwarded as-is in the request payload."""
-        self._mock_models()
         messages = [LLMMessage(role="user", content="What is the weather in Rome?")]
 
         captured_request = None
@@ -503,7 +415,6 @@ class TestOpenRouterProviderToolCalling:
     @respx.mock
     async def test_generate_sends_tool_choice(self):
         """tool_choice must be forwarded in the payload when provided."""
-        self._mock_models()
         messages = [LLMMessage(role="user", content="Get weather")]
 
         captured_request = None
@@ -529,7 +440,6 @@ class TestOpenRouterProviderToolCalling:
     @respx.mock
     async def test_generate_no_tools_not_in_payload(self):
         """When tools=None the payload must not contain a 'tools' key."""
-        self._mock_models()
         messages = [LLMMessage(role="user", content="Hello")]
 
         captured_request = None
@@ -558,7 +468,6 @@ class TestOpenRouterProviderToolCalling:
         """Tool calls in the LLM response must be parsed into LLMToolCall objects."""
         from domyn.agents.llm import LLMToolCall
 
-        self._mock_models()
         messages = [LLMMessage(role="user", content="What is the weather in Rome?")]
 
         mock_response = {
@@ -600,7 +509,6 @@ class TestOpenRouterProviderToolCalling:
     @respx.mock
     async def test_generate_parses_multiple_tool_calls(self):
         """Multiple tool calls in one response must all be parsed."""
-        self._mock_models()
         messages = [LLMMessage(role="user", content="Compare weather in Rome and Paris")]
 
         mock_response = {
@@ -648,7 +556,6 @@ class TestOpenRouterProviderToolCalling:
     @respx.mock
     async def test_generate_tool_call_response_has_empty_content(self):
         """When model only returns tool calls, content must be empty string (not None)."""
-        self._mock_models()
         messages = [LLMMessage(role="user", content="What is the weather?")]
 
         mock_response = {
@@ -685,7 +592,6 @@ class TestOpenRouterProviderToolCalling:
     @respx.mock
     async def test_generate_no_tool_calls_returns_empty_list(self):
         """When model returns plain text with no tool calls, tool_calls must be []."""
-        self._mock_models()
         messages = [LLMMessage(role="user", content="Hello")]
 
         mock_response = {
@@ -706,7 +612,6 @@ class TestOpenRouterProviderToolCalling:
     @respx.mock
     async def test_generate_retries_on_empty_response_then_succeeds(self):
         """If the first response is empty, the provider must retry and return the second."""
-        self._mock_models()
         messages = [LLMMessage(role="user", content="Hello")]
 
         call_count = 0
@@ -744,9 +649,6 @@ class TestAppAttribution:
 
     @staticmethod
     def _mock_openrouter(stream: bool) -> respx.Route:
-        respx.get(
-            url__regex=r"https://openrouter\.ai/api/v1/models\?supported_parameters=\w+"
-        ).mock(return_value=httpx.Response(200, content=b'{"data":[]}'))
         if stream:
             response = httpx.Response(
                 200, content=b"data: [DONE]\n\n", headers={"Content-Type": "text/event-stream"}

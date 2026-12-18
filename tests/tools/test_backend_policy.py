@@ -62,7 +62,6 @@ class _OwnBackend(CommandBackend):
 
 class _Model(BaseLLMProvider):
     model_name: str = "m"
-    supported_structured_outputs: list[Any] | None = None
     asked: list[Any] = Field(default_factory=list)
 
     async def generate(self, messages: list[LLMMessage], *args: Any, **kwargs: Any) -> LLMResponse:

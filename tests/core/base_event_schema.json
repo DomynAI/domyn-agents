@@ -234,7 +234,6 @@
         "llm_end",
         "response",
         "response_token",
-        "llm_provider_error",
         "context_compaction_start",
         "context_compacted",
         "decision_made",

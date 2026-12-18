@@ -30,7 +30,6 @@ class _Model(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
     requests: ClassVar[list[Any]] = []
 
     async def generate(self, messages: Any, **kwargs: Any) -> LLMResponse:

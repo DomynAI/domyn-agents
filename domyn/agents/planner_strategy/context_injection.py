@@ -1,11 +1,8 @@
 """Shared per-turn context injection for every planner strategy.
 
-Memory recall used to be copy-pasted, identically, into all three planners
-(``react``, ``tool_use``, ``tool_use_thought``). Every new kind of injected
-context would have become a fourth, fifth and sixth copy — and any planner whose
-copy was forgotten would silently lose the feature. One helper, called from each
-planner, means adding a source of context is a single edit and no planner is left
-behind.
+Memory recall used to be copy-pasted, identically, into every planner, and a
+planner whose copy was forgotten silently lost the feature. One helper, called by
+the planner, means adding a source of context is a single edit.
 
 Memory is added as a **message**, not folded into the system prompt: the page
 recalled is picked by the user's words, so it can differ from one turn to the next.
@@ -88,18 +85,3 @@ def insert_turn_context(messages: list[LLMMessage], injected: list[LLMMessage]) 
     """Insert ``injected`` into ``messages`` in place, and return the same list."""
     messages[_INJECT_AT:_INJECT_AT] = injected
     return messages
-
-
-async def inject_turn_context(
-    messages: list[LLMMessage],
-    agent: BaseAgent,
-    context: InteractionContext,
-    skills_payload: str = "",
-) -> list[LLMMessage]:
-    """Put the skills in the system prompt and insert this turn's context, in place.
-
-    For a planner with nothing to measure in between; returns the same list.
-    """
-    return insert_turn_context(
-        with_skills(messages, skills_payload), await turn_context_messages(agent, context)
-    )

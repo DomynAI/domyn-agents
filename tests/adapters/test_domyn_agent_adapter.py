@@ -47,7 +47,6 @@ class _FixedLLM(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
 
     def __init__(self, texts: list[str]) -> None:
         super().__init__(model_name="mock")
@@ -76,7 +75,6 @@ class _ToolCallLLM(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
 
     def __init__(self, tool_name: str, final_text: str, reasoning: str | None = None) -> None:
         super().__init__(model_name="mock")

@@ -27,7 +27,6 @@ class _LLM(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
 
     async def generate(self, messages: list[LLMMessage], **kwargs) -> LLMResponse:
         return LLMResponse(content="x", usage={}, generated_tokens=1, execution_time=0.0)

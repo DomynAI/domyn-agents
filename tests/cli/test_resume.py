@@ -22,7 +22,6 @@ from domyn.agents.llm import BaseLLMProvider, LLMMessage, LLMResponse
 class _Scripted(BaseLLMProvider):
     type: str = "scripted"
     model_name: str = "scripted"
-    supported_structured_outputs: list[Any] | None = None
 
     async def generate(self, messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:
         return LLMResponse(content="an answer", generated_tokens=0, execution_time=0.0)

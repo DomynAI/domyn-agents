@@ -189,7 +189,7 @@ class TestWiring:
 
         assert in_container.keys() == here.keys()
         for name, tool in in_container.items():
-            assert tool.invocation_json_schema == here[name].invocation_json_schema
+            assert tool.tool_definition == here[name].tool_definition
             assert tool.approval_type == here[name].approval_type
 
     def test_only_docker_and_auto_have_a_lifecycle_to_manage(self, tmp_path: Path) -> None:

@@ -75,7 +75,7 @@ main_agent = Agent(
 )
 ```
 
-It is an option of `tool_use` and `tool_use_thought`, and needs `parallel_tool_calls` (on by default): turning that off turns this off too, unless it is set. `react` has it off and refuses it. When they run together, everything else works as it does for a single handoff: the same events, the same conversation, the same `context_visibility` and `handoff_scope`. What changes:
+It is an option of `tool_use` and `tool_use_thought`, and needs `parallel_tool_calls` (on by default): turning that off turns this off too, unless it is set. When they run together, everything else works as it does for a single handoff: the same events, the same conversation, the same `context_visibility` and `handoff_scope`. What changes:
 
 - **They run together.** The sub-agents called in the response, and the tools called with them that need no approval, start at the same time. At most `max_parallel_tool_calls` tool calls run at once in the whole turn, however many sub-agents are running (a `Runner` option, 8 by default); a sub-agent takes no place of its own, so one waiting for its tools never holds up another. The calling agent resumes once all of them have finished, and reads their answers in the order it called them, whichever finished first.
 - **They do not see each other at work.** A sub-agent does not read what another one of the same response is doing; once that one has finished, its work is visible as usual, according to `context_visibility`.

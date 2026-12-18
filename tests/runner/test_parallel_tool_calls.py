@@ -49,7 +49,6 @@ class _Calls(BaseLLMProvider):
     type: str = "calls"
     name: str = "calls"
     model_name: str = "calls"
-    supported_structured_outputs: list[Any] | None = None
     batch: list[tuple[str, str]] = Field(default_factory=list)
     calls: int = 0
     shown: list[list[LLMMessage]] = Field(default_factory=list)
