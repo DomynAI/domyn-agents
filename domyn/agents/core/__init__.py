@@ -106,7 +106,10 @@ class FeedbackAction(ToolAction):
             "Widen the remembered approval to everything matching this glob, "
             "instead of only this exact call. Meaningful only with "
             "remember_scope, and only ever set from a pattern the human saw and "
-            "accepted: it grants more than the line they were shown."
+            "accepted: it grants more than the line they were shown. The runner "
+            "keeps it only when it is the pattern suggested for the call "
+            "(metadata['approval_pattern']) or a narrower one still covering it; "
+            "otherwise it remembers the call alone."
         ),
     )
     type: Literal["FeedbackAction"] = "FeedbackAction"
