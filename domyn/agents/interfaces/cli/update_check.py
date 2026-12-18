@@ -8,10 +8,7 @@ keeps the answer in ``~/.domyn/update-check.json`` with whether the check is on
 there is one installation to update, whichever project a session uses.
 """
 
-import json
-import os
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -21,6 +18,7 @@ import httpx
 from packaging.version import InvalidVersion, Version
 
 import domyn.agents
+from domyn.agents.core.file_utils import JsonFile
 from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.interfaces.cli import config as cli_config
 from domyn.agents.logger import get_logger
@@ -40,27 +38,11 @@ def _update_checks_path() -> Path:
     return cli_config.GLOBAL_DIR / UPDATE_CHECKS_FILENAME
 
 
+_FILE = JsonFile(lambda: _update_checks_path())
+
+
 def _read_update_checks() -> dict[str, Any]:
-    try:
-        update_checks = json.loads(_update_checks_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return update_checks if isinstance(update_checks, dict) else {}
-
-
-def _write_update_checks(update_checks: dict[str, Any]) -> None:
-    path = _update_checks_path()
-    tmp: str | None = None
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(update_checks, handle)
-        os.replace(tmp, path)
-    except OSError as exc:
-        if tmp is not None:
-            Path(tmp).unlink(missing_ok=True)
-        get_logger().debug(f"cannot save {UPDATE_CHECKS_FILENAME}: {type(exc).__name__}: {exc}")
+    return _FILE.read()
 
 
 def is_enabled() -> bool:
@@ -68,7 +50,7 @@ def is_enabled() -> bool:
 
 
 def set_enabled(enabled: bool) -> None:
-    _write_update_checks({**_read_update_checks(), "enabled": enabled})
+    _FILE.update(lambda checks: {**checks, "enabled": enabled})
 
 
 def latest_version() -> str | None:
@@ -86,14 +68,14 @@ def latest_version() -> str | None:
 def _refresh_latest() -> None:
     """Ask PyPI and save the answer, for the next run to show."""
     latest = latest_version()
-    # Read again after the request, so an `/update-check` given meanwhile is kept.
-    update_checks = _read_update_checks()
-    # Saved even when the check failed, so an offline machine asks once a day.
-    _write_update_checks(
-        {
-            **update_checks,
+    # Changed under the lock, from what the file holds then, so an `/update-check` given
+    # while PyPI was answering is kept. Saved even when the check failed, so an offline
+    # machine asks once a day.
+    _FILE.update(
+        lambda checks: {
+            **checks,
             "checked_at": time.time(),
-            "latest": latest or update_checks.get("latest"),
+            "latest": latest or checks.get("latest"),
         }
     )
 

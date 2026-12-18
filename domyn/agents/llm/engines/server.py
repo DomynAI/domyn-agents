@@ -17,10 +17,11 @@ import time
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import BinaryIO
 
 import httpx
 
+from domyn.agents.core.file_utils import LockTimeoutError
+from domyn.agents.core.file_utils import file_lock as hold_file_lock
 from domyn.agents.core.user_agent import with_user_agent
 from domyn.agents.llm.engines.errors import LocalEngineError
 from domyn.agents.logger import get_logger
@@ -153,53 +154,15 @@ def pid_alive(pid: int) -> bool:
 def file_lock(path: Path, timeout: float = 1800.0) -> Iterator[None]:
     """An exclusive lock on ``path`` that the operating system drops if the process dies.
 
-    ``fcntl`` on POSIX, ``msvcrt`` on Windows. Waits up to ``timeout`` seconds: whoever
-    holds it may be downloading the model.
+    Waits up to ``timeout`` seconds: whoever holds it may be downloading the model.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a+b") as handle:
-        _acquire(handle, path, timeout)
-        try:
-            yield
-        finally:
-            _release(handle)
-
-
-def _acquire(handle: BinaryIO, path: Path, timeout: float) -> None:
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            if sys.platform == "win32":  # pragma: no cover - Windows only
-                import msvcrt
-
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return
-        except OSError:
-            if time.monotonic() >= deadline:
-                raise ServerError(
-                    f"another domyn is starting Domyn Edge and did not finish ({path})"
-                ) from None
-            time.sleep(0.2)
-
-
-def _release(handle: BinaryIO) -> None:
     try:
-        if sys.platform == "win32":  # pragma: no cover - Windows only
-            import msvcrt
-
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
-        else:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-    except OSError:
-        pass
+        with hold_file_lock(path, timeout):
+            yield
+    except LockTimeoutError:
+        raise ServerError(
+            f"another domyn is starting Domyn Edge and did not finish ({path})"
+        ) from None
 
 
 def port_is_free(port: int) -> bool:
