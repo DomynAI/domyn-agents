@@ -6,6 +6,7 @@ when nobody can be asked, and the last line about the server when the session en
 """
 
 import io
+from collections.abc import Collection
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -45,6 +46,14 @@ def _server(started_here: bool = True, port: int = 19003) -> RunningServer:
     )  # fmt: skip
 
 
+def _record(pid: int = 42) -> srv.ServerState:
+    """The state file's record of a server with ``pid`` (``_server()``'s by default)."""
+    return srv.ServerState(
+        pid=pid, port=19003, alias="domyn-edge", build=13304, quant="q8_0", context=262144,
+        variant="metal", model_path="/m", idle_seconds=900, started_at=0.0,
+    )  # fmt: skip
+
+
 class _Engine:
     """What the session asks of ``LocalEngine``."""
 
@@ -63,8 +72,10 @@ class _Engine:
     def current(self) -> srv.ServerState | None:
         return self.state
 
-    def stop(self) -> bool:
+    def stop(self, *, only: Collection[int] | None = None) -> bool:
         self.stops += 1
+        if only is not None and (self.state is None or self.state.pid not in only):
+            return False
         return self._stopped
 
 
@@ -321,6 +332,7 @@ class TestTheLastLine:
     ) -> None:
         console, shown = _console()
         engine = _Engine()
+        engine.state = _record()
         monkeypatch.setattr(ui, "LocalEngine", lambda: engine)
 
         stopped_or_hint(
@@ -329,6 +341,20 @@ class TestTheLastLine:
 
         assert engine.stops == 1
         assert "Domyn Edge stopped." in shown.getvalue()
+
+    def test_the_stop_flag_leaves_a_server_another_session_started_since_alone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        console, shown = _console()
+        engine = _Engine()
+        engine.state = _record(pid=7)
+        monkeypatch.setattr(ui, "LocalEngine", lambda: engine)
+
+        stopped_or_hint(
+            console, THEME, [_server(started_here=True)], LocalEnginePolicy(stop_on_exit=True)
+        )
+
+        assert "restarted by another session" in shown.getvalue()
 
     def test_the_stop_flag_leaves_a_server_it_did_not_start_alone(
         self, monkeypatch: pytest.MonkeyPatch

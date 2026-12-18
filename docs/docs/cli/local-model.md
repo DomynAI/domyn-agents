@@ -68,7 +68,7 @@ Domyn Edge is still running on port 19003 (128k context, about 21.1 GiB; it unlo
 
 After 15 minutes without a request the server unloads the model and frees its memory. The process stays, and the next request reloads the model, which takes a few seconds. To free everything at once, run `domyn engine stop`.
 
-To stop it when a command ends, give `--stop-local-engine` (or `DOMYN_STOP_LOCAL_ENGINE=1`). It stops the server only if that command started it; a server that was already running is left alone. This is meant for one-shot jobs and CI.
+To stop it when a command ends, give `--stop-local-engine` (or `DOMYN_STOP_LOCAL_ENGINE=1`). It stops the server only if that command started it; a server that was already running, or that another command started meanwhile, is left alone. This is meant for one-shot jobs and CI.
 
 ## `domyn engine`
 
@@ -77,7 +77,7 @@ To stop it when a command ends, give `--stop-local-engine` (or `DOMYN_STOP_LOCAL
 | `domyn engine install` | Downloads llama.cpp and the model: `--quant`, else the one suggested for this machine. Starts nothing, asks nothing. |
 | `domyn engine start` | Starts the server with `--quant` and `--context` (else the suggestion for this machine), or finds it running, and leaves it up. |
 | `domyn engine status` | Shows whether it runs, its port, quant and context, what is installed and where the log is. |
-| `domyn engine stop` | Stops the server. |
+| `domyn engine stop` | Stops the server. Only the one recorded in `~/.domyn/engines/` that still answers as Domyn Edge: a record left behind by a crash or a reboot is cleared and nothing is stopped, since its process number may now belong to another program. |
 | `domyn engine remove` | Stops it and deletes llama.cpp and the model. `--keep-model` keeps the 4 GB file; `--yes` skips the question. |
 
 ## Where things are

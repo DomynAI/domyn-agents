@@ -2,6 +2,7 @@
 
 import http.server
 import json
+import os
 import socket
 import sys
 import threading
@@ -306,6 +307,22 @@ class TestProcesses:
         assert srv.terminate(pid, grace=0.5) is True
         time.sleep(0.2)
         assert not srv.pid_alive(pid)
+
+    def test_only_a_live_process_of_this_user_is_ours(self, tmp_path: Path) -> None:
+        pid = srv.spawn([sys.executable, "-c", "import time; time.sleep(60)"], tmp_path / "x.log")
+        try:
+            assert srv.pid_is_ours(pid)
+        finally:
+            srv.terminate(pid, grace=5)
+        assert not srv.pid_is_ours(pid)
+        assert not srv.pid_is_ours(0)
+
+    @posix_only
+    @pytest.mark.skipif(sys.platform != "win32" and os.geteuid() == 0, reason="root owns every pid")
+    def test_another_users_process_is_alive_but_not_ours(self) -> None:
+        # pid 1 (init, launchd) belongs to root: `kill(1, 0)` is refused, not unknown.
+        assert srv.pid_alive(1)
+        assert not srv.pid_is_ours(1)
 
     def test_a_process_that_exited_is_dead_even_while_it_is_a_zombie(self, tmp_path: Path) -> None:
         pid = srv.spawn([sys.executable, "-c", "pass"], tmp_path / "x.log")
