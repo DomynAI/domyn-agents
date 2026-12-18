@@ -18,8 +18,9 @@ import json
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from pydantic import BaseModel, PrivateAttr
+from pydantic import PrivateAttr
 
+from domyn.agents.core.tagged import TaggedModel
 from domyn.agents.logger import get_logger
 from domyn.agents.skills.models import Selection, SkillIndex, SkillQuery, SkillRef
 
@@ -27,21 +28,10 @@ if TYPE_CHECKING:
     from domyn.agents.llm import BaseLLMProvider
 
 
-class SkillSelector(BaseModel, ABC):
+class SkillSelector(TaggedModel, ABC):
     """Base class for selection strategies, registered by ``type`` tag."""
 
     _registry: ClassVar[dict[str, type[SkillSelector]]] = {}
-
-    type: str
-
-    @classmethod
-    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
-        # See SkillSource for why this reads model_fields rather than annotations.
-        super().__pydantic_init_subclass__(**kwargs)
-        field = cls.model_fields.get("type")
-        tag = getattr(field, "default", None)
-        if isinstance(tag, str) and tag:
-            SkillSelector._registry[tag] = cls
 
     @abstractmethod
     async def select(self, index: SkillIndex, query: SkillQuery) -> Selection:
@@ -74,7 +64,7 @@ class IndexSelector(SkillSelector):
     cost proportional to what is actually used.
     """
 
-    type: str = "index"
+    type: ClassVar[str] = "index"
 
     async def select(self, index: SkillIndex, query: SkillQuery) -> Selection:
         return Selection(index=list(index.skills), expand=[], rationale="index only")
@@ -89,7 +79,7 @@ class AllSkillsSelector(SkillSelector):
     or not.
     """
 
-    type: str = "all"
+    type: ClassVar[str] = "all"
 
     async def select(self, index: SkillIndex, query: SkillQuery) -> Selection:
         refs = [SkillRef(name=s.name) for s in index.skills if s.available]
@@ -103,7 +93,7 @@ class ExplicitSelector(SkillSelector):
     it. Useful when token budget or auditability matters more than autonomy.
     """
 
-    type: str = "explicit"
+    type: ClassVar[str] = "explicit"
 
     async def select(self, index: SkillIndex, query: SkillQuery) -> Selection:
         requested = query.context.get("requested_skills")
@@ -151,7 +141,7 @@ class LLMSelector(SkillSelector):
     that hid what it did not pick would turn its own mistakes into dead ends.
     """
 
-    type: str = "llm"
+    type: ClassVar[str] = "llm"
 
     provider: str | None = None
     """Name of an LLM provider in the registry. When unset, the owning agent's
@@ -347,7 +337,7 @@ class DecisionSelector(SkillSelector):
     That is also why it needs nothing stronger than a stated confidence.
     """
 
-    type: str = "decision"
+    type: ClassVar[str] = "decision"
 
     max_expansions: int = 3
     """Ceiling on what selection may pull in, highest confidence first."""

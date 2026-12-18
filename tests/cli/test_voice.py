@@ -9,7 +9,7 @@ import asyncio
 import io
 import wave
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from pydantic import Field
@@ -54,7 +54,7 @@ class FakeRecorder:
 
 
 class FakeTranscriber(Transcriber):
-    type: str = "fake-cli-voice"
+    type: ClassVar[str] = "fake-cli-voice"
     text: str = "Domani alle dieci."
     error: str | None = None
     heard: list[bytes] = Field(default_factory=list)

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import builtins
 import posixpath
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import Field, PrivateAttr
 
@@ -17,7 +17,7 @@ from domyn.agents.resources import Resource, ResourceEntry, relative_path
 
 
 class InMemoryResource(Resource):
-    type: str = "test_memory"
+    type: ClassVar[str] = "test_memory"
     files: dict[str, str] = Field(default_factory=dict)
 
     _data: dict[str, bytes] = PrivateAttr(default_factory=dict)

@@ -7,7 +7,7 @@ asked* — the selector, the expansion, and the refusal when a required skill
 cannot be produced.
 """
 
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
 import pytest
@@ -31,7 +31,7 @@ from domyn.agents.skills import (
 class PreloadingSource(SkillSource):
     """Local-shaped, and loudly refuses to be fetched from."""
 
-    type: str = "agent_preloading"
+    type: ClassVar[str] = "agent_preloading"
 
     async def index(self, query: SkillQuery) -> SkillIndex:
         return (await self.load(query)).index
@@ -51,7 +51,7 @@ class PreloadingSource(SkillSource):
 class RequiredButMissingSource(SkillSource):
     """Advertises a ``required`` skill whose body cannot be read."""
 
-    type: str = "agent_required_missing"
+    type: ClassVar[str] = "agent_required_missing"
 
     async def index(self, query: SkillQuery) -> SkillIndex:
         return SkillIndex(
@@ -74,7 +74,7 @@ class UnavailableRequiredSource(SkillSource):
     anything is expanded.
     """
 
-    type: str = "agent_unavailable_required"
+    type: ClassVar[str] = "agent_unavailable_required"
 
     async def load(self, query: SkillQuery) -> LoadedSkills:
         return LoadedSkills(index=await self.index(query))
@@ -99,7 +99,7 @@ class UnavailableRequiredSource(SkillSource):
 class ExplodingSource(SkillSource):
     """A source that is simply down."""
 
-    type: str = "agent_exploding"
+    type: ClassVar[str] = "agent_exploding"
 
     async def index(self, query: SkillQuery) -> SkillIndex:
         raise OSError("skills backend unreachable")
@@ -170,7 +170,7 @@ class TestThePayloadReachesThePlanner:
     @pytest.mark.asyncio
     async def test_a_section_request_is_served_from_the_preloaded_body(self) -> None:
         class SectionSelector(AllSkillsSelector):
-            type: str = "agent_section"
+            type: ClassVar[str] = "agent_section"
 
             async def select(self, index, query):
                 selection = await super().select(index, query)

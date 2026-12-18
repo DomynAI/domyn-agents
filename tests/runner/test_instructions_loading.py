@@ -6,7 +6,7 @@ special. A source that is down must never refuse a turn.
 """
 
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -23,7 +23,7 @@ from tests.runner.test_skills_loading import _agent, _run, _scripted, _user_inpu
 
 
 class CountingSource(InMemoryInstructionsSource):
-    type: str = "counting_instructions"
+    type: ClassVar[str] = "counting_instructions"
     calls: int = 0
 
     async def load(self) -> AgentInstructions:
@@ -32,7 +32,7 @@ class CountingSource(InMemoryInstructionsSource):
 
 
 class DeadSource(InMemoryInstructionsSource):
-    type: str = "dead_instructions"
+    type: ClassVar[str] = "dead_instructions"
 
     async def load(self) -> AgentInstructions:
         raise OSError("instructions backend unreachable")
@@ -168,7 +168,7 @@ class TestLoadedAlongsideSkills:
         skills_started, instructions_started = asyncio.Event(), asyncio.Event()
 
         class WaitingSkills(CountingSkills):
-            type: str = "waiting_skills"
+            type: ClassVar[str] = "waiting_skills"
 
             async def load(self, query: SkillQuery) -> LoadedSkills:
                 skills_started.set()
@@ -176,7 +176,7 @@ class TestLoadedAlongsideSkills:
                 return await super().load(query)
 
         class WaitingInstructions(InMemoryInstructionsSource):
-            type: str = "waiting_instructions"
+            type: ClassVar[str] = "waiting_instructions"
 
             async def load(self) -> AgentInstructions:
                 instructions_started.set()
