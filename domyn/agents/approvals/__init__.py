@@ -21,6 +21,9 @@ from domyn.agents.approvals.models import (
     ApprovalScope,
     ApprovalVerdict,
     is_already_approved,
+    pattern_asked_within_suggested,
+    pattern_covers_tool_call,
+    pattern_is_wildcards_only,
 )
 from domyn.agents.approvals.policy import HARDLINE_DENY, ApprovalPolicy, hardline_match
 from domyn.agents.approvals.store import (
@@ -57,5 +60,8 @@ __all__ = [
     "compute_subject",
     "hardline_match",
     "is_already_approved",
+    "pattern_asked_within_suggested",
+    "pattern_covers_tool_call",
+    "pattern_is_wildcards_only",
     "visible_parameters",
 ]
