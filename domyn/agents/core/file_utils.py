@@ -51,19 +51,34 @@ def file_lock(path: Path, timeout: float) -> Iterator[None]:
             _release(handle)
 
 
+# Chosen once, when the module is imported: a test that patches `sys.platform` to check
+# a message must not change which lock runs, and `fcntl` does not exist on Windows.
+if sys.platform == "win32":  # pragma: no cover - Windows only
+    import msvcrt
+
+    def _try_lock(handle: BinaryIO) -> None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+
+    def _unlock(handle: BinaryIO) -> None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _try_lock(handle: BinaryIO) -> None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock(handle: BinaryIO) -> None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 def _acquire(handle: BinaryIO, path: Path, timeout: float) -> None:
     deadline = time.monotonic() + timeout
     while True:
         try:
-            if sys.platform == "win32":  # pragma: no cover - Windows only
-                import msvcrt
-
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _try_lock(handle)
             return
         except OSError:
             if time.monotonic() >= deadline:
@@ -72,18 +87,8 @@ def _acquire(handle: BinaryIO, path: Path, timeout: float) -> None:
 
 
 def _release(handle: BinaryIO) -> None:
-    try:
-        if sys.platform == "win32":  # pragma: no cover - Windows only
-            import msvcrt
-
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
-        else:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-    except OSError:
-        pass
+    with contextlib.suppress(OSError):
+        _unlock(handle)
 
 
 class JsonFile:
