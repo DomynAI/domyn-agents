@@ -930,3 +930,159 @@ class TestTextFromTheFile:
         running.cancel()
         await asyncio.gather(running, return_exceptions=True)
         await sup.close()
+
+
+LOCAL_AGENT = """\
+version: "1.0"
+entrypoint: Assistant
+llm_providers:
+  - name: edge
+    type: local
+    model_name: domyn-edge
+    quant: q4_k_m
+    context_window: 32768
+agents:
+  - name: Assistant
+    description: An agent on a local model
+    instruction: Answer briefly.
+    llm_provider: edge
+"""
+
+LOCAL_URL = "http://127.0.0.1:19000/v1/chat/completions"
+
+
+class TestALocalModel:
+    """A `type: local` provider has no server until it is prepared: every space the
+    supervisor serves, at startup or added later, is prepared before it serves."""
+
+    @pytest.fixture
+    def files(self, tmp_path: Path) -> Any:
+        agent = tmp_path / "agent.yaml"
+        agent.write_text(LOCAL_AGENT, encoding="utf-8")
+        with patch("domyn.agents.server.AgentServer", _Server):
+            yield agent, tmp_path / "targets.yaml"
+
+    @staticmethod
+    def _write(path: Path, *channels: str) -> None:
+        lines = "".join(f"  - {{channel_id: {c}, space_id: s-{c}}}\n" for c in channels)
+        path.write_text("targets:\n" + lines, encoding="utf-8")
+
+    @staticmethod
+    def _supervisor(
+        agent: Path, targets: Path, prepare: Any, output: Console | None = None
+    ) -> TargetsSupervisor:
+        def open_channel(_target: RelayTarget) -> Any:
+            channel = MagicMock(close=AsyncMock())
+            del channel.flush
+            return channel
+
+        return TargetsSupervisor(
+            str(agent),
+            targets,
+            defaults=DEFAULTS,
+            api_key="",  # nothing asked of the platform
+            max_concurrency=1,
+            attach_new_tools=False,
+            open_channel=open_channel,
+            console=output or Console(quiet=True),
+            prepare=prepare,
+        )
+
+    @staticmethod
+    def _providers(sup: TargetsSupervisor) -> dict[str, Any]:
+        return {
+            channel: space.served.loaded.obj.llm_provider
+            for channel, space in sup._running.items()
+            if space.served.loaded is not None
+        }
+
+    @staticmethod
+    async def _prepare(obj: Any) -> None:
+        obj.llm_provider.url = LOCAL_URL
+
+    @pytest.mark.asyncio
+    async def test_unprepared_it_cannot_answer(self, files: tuple[Path, Path]) -> None:
+        """What happens without `prepare`: the space serves, and every turn fails."""
+        from domyn.agents.llm.engines.errors import LocalEngineError
+
+        agent, targets = files
+        self._write(targets, "a")
+        sup = self._supervisor(agent, targets, prepare=None)
+        await sup.start()
+
+        [provider] = self._providers(sup).values()
+        assert not provider.url
+        with pytest.raises(LocalEngineError, match="has to call prepare"):
+            await provider.generate([])
+        await sup.close()
+
+    @pytest.mark.asyncio
+    async def test_every_space_listed_at_startup_is_prepared(
+        self, files: tuple[Path, Path]
+    ) -> None:
+        agent, targets = files
+        self._write(targets, "a", "b")
+        prepare = AsyncMock(side_effect=self._prepare)
+        sup = self._supervisor(agent, targets, prepare)
+
+        await sup.start()
+
+        providers = self._providers(sup)
+        assert prepare.await_count == 2
+        assert {p.url for p in providers.values()} == {LOCAL_URL}
+        assert providers["a"] is not providers["b"]
+        await sup.close()
+
+    @pytest.mark.asyncio
+    async def test_a_space_added_while_serving_is_prepared(self, files: tuple[Path, Path]) -> None:
+        agent, targets = files
+        self._write(targets, "a")
+        prepare = AsyncMock(side_effect=self._prepare)
+        sup = self._supervisor(agent, targets, prepare)
+        await sup.start()
+
+        self._write(targets, "a", "b")
+        await sup.reload()
+
+        assert prepare.await_count == 2
+        assert self._providers(sup)["b"].url == LOCAL_URL
+        await sup.close()
+
+    @pytest.mark.asyncio
+    async def test_a_space_failing_at_startup_fails_the_run(self, files: tuple[Path, Path]) -> None:
+        from domyn.agents.llm.engines.errors import LocalEngineError
+
+        agent, targets = files
+        self._write(targets, "a")
+        sup = self._supervisor(agent, targets, AsyncMock(side_effect=LocalEngineError("no")))
+
+        with pytest.raises(LocalEngineError):
+            await sup.start()
+
+    @pytest.mark.asyncio
+    async def test_a_space_added_that_cannot_be_prepared_is_not_started(
+        self, files: tuple[Path, Path]
+    ) -> None:
+        """The spaces serving go on; the one added waits for the file to change."""
+        from domyn.agents.llm.engines.errors import LocalEngineError
+
+        agent, targets = files
+        self._write(targets, "a")
+        output = Console(record=True, width=300)
+
+        async def prepare(obj: Any) -> None:
+            if prepare_calls:
+                raise LocalEngineError("Domyn Edge needs a download")
+            prepare_calls.append(obj)
+            await self._prepare(obj)
+
+        prepare_calls: list[Any] = []
+        sup = self._supervisor(agent, targets, prepare, output)
+        await sup.start()
+
+        self._write(targets, "a", "b")
+        await sup.reload()
+
+        assert [t.channel_id for t in sup.serving] == ["a"]
+        assert "space s-b (b): not started" in output.export_text()
+        await sup.close()

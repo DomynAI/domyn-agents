@@ -846,6 +846,7 @@ def _serve_targets_file(
             fixed=fixed,
             fixed_loaded=fixed_loaded,
             console=console,
+            prepare=_prepare_local_async,
         )
         try:
             served = await supervisor.start()
