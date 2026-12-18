@@ -105,10 +105,11 @@ LOG_COMPACT_AT = 4_000_000
 LOG_TAIL_BYTES = 2_000_000
 LOG_CHECK_EVERY_S = 30
 
-# How much of a log the *shell* sends back. Python clips again, harder; this
-# only keeps a megabyte of build log off the wire.
-HEAD_BYTES = 20_000
-TAIL_BYTES = 20_000
+# How much of a log the *shell* sends back. Python clips again, harder, keeping a
+# third from the start and two thirds from the end; the shell reads back twice
+# that in the same 1:2 share, so neither end is thrown away before the cut.
+HEAD_BYTES = 40_000 // 3
+TAIL_BYTES = 40_000 - HEAD_BYTES
 
 HOME = f"{HOME_DIRNAME}/{StateFolders.PROCESSES}"
 """Where processes go by default: relative to the working directory the backend
@@ -200,12 +201,22 @@ class ProcessState(BaseModel):
     alike."""
     out_bytes: int = 0
     err_bytes: int = 0
+    out_lines: int = 0
+    err_lines: int = 0
     out: str = ""
     err: str = ""
     omitted_bytes: int = 0
     log_path: str = ""
 
     model_config = {"extra": "ignore"}
+
+    @property
+    def error_log_path(self) -> str:
+        """Where the command's errors are on disk, beside ``log_path``."""
+        if not self.log_path:
+            return ""
+        directory, _, _ = self.log_path.rpartition("/")
+        return f"{directory}/err.log" if directory else "err.log"
 
 
 def new_record(command: str, conversation: str = "", *, home: str = HOME) -> ProcessRecord:
@@ -444,6 +455,10 @@ def _report(record: ProcessRecord, *, from_cursor: bool) -> str:
         '[ "${ERRCURSOR:-0}" -gt "$ERRB" ] && ERRCURSOR=0; '
         f'echo "out_bytes=$OUTB"; '
         f'echo "err_bytes=$ERRB"; '
+        # `$((…))`, not the bare count: BSD `wc` pads it with spaces, which the
+        # `key=number` line would not parse; a missing log counts as 0.
+        f'echo "out_lines=$(( $(wc -l < {out} 2>/dev/null) + 0 ))"; '
+        f'echo "err_lines=$(( $(wc -l < {err} 2>/dev/null) + 0 ))"; '
         f"{_read('C', f'{out}.cut', '0')}"
         'echo "out_cut=$C"; '
         f"{_read('C', f'{err}.cut', '0')}"
@@ -1012,7 +1027,7 @@ def _stitch(head: str, tail: str, total: int) -> tuple[str, int]:
     # the run was doing, and the tail is where a failure is. Returning the head
     # alone — which this did at first — throws away the half that explains the
     # exit code.
-    return f"{head}\n\n... [{missing} bytes omitted] ...\n\n{tail}", missing
+    return f"{head}\n\n{gap_note(missing)}\n\n{tail}", missing
 
 
 def parse_report(output: str, record: ProcessRecord, *, from_cursor: bool) -> ProcessState:
@@ -1065,6 +1080,8 @@ def parse_report(output: str, record: ProcessRecord, *, from_cursor: bool) -> Pr
         idle_s=max(0, now - last_touch) if last_touch else 0,
         out_bytes=out_bytes,
         err_bytes=err_bytes,
+        out_lines=meta.get("out_lines", 0),
+        err_lines=meta.get("err_lines", 0),
         out=out,
         err=err,
         omitted_bytes=max(0, omitted),
@@ -1169,31 +1186,122 @@ def collapse_repeats(text: str) -> str:
     that say one thing. The count is kept because "it printed this 3412 times"
     is itself the diagnosis.
     """
-    lines = text.splitlines()
-    if len(lines) < 3:
-        return text
+    return fold_repeats(text)[0]
+
+
+def fold_repeats(text: str) -> tuple[str, list[tuple[int, int]]]:
+    """``collapse_repeats``, with what each line of the result stands for in ``text``.
+
+    Each line of the result comes with the number of lines of ``text`` it stands
+    for, as ``grep -n`` and ``sed`` count them (newlines), and their characters, so
+    a range of the folded text can be named by the lines of the log it came from.
+    A piece ended by a carriage return or another separator is a line here but not
+    there, and stands for no line of its own.
+    """
+    pieces = text.splitlines(keepends=True)
+    if len(pieces) < 3:
+        return text, line_weights(text)
     out: list[str] = []
+    weights: list[tuple[int, int]] = []
     previous: str | None = None
-    run = 0
-    for line in lines:
+    run: list[tuple[int, int]] = []
+
+    def close_run() -> None:
+        if len(run) == 1:
+            # Two in a row are shown as two: a count of 2 says less than the line.
+            out.append(previous or "")
+            weights.append(run[0])
+        elif run:
+            out.append(f"    ... (x {len(run) + 1})")
+            weights.append((sum(w[0] for w in run), sum(w[1] for w in run)))
+
+    for index, piece in enumerate(pieces):
+        line = (piece.splitlines() or [""])[0]
+        counts = piece.endswith("\n") or index == len(pieces) - 1
+        weight = (1 if counts else 0, len(piece))
         if line == previous:
-            run += 1
+            run.append(weight)
             continue
-        if run > 1:
-            out.append(f"    ... (x {run + 1})")
-        previous, run = line, 0
+        close_run()
+        previous, run = line, []
         out.append(line)
-    if run > 1:
-        out.append(f"    ... (x {run + 1})")
-    return "\n".join(out)
+        weights.append(weight)
+    close_run()
+    return "\n".join(out), weights
+
+
+def line_weights(text: str) -> list[tuple[int, int]]:
+    """Each newline-separated line of ``text`` as one line, with its characters."""
+    if not text:
+        return []
+    lines = text.split("\n")
+    if text.endswith("\n"):
+        lines.pop()
+        return [(1, len(line) + 1) for line in lines]
+    return [(1, len(line) + 1) for line in lines[:-1]] + [(1, len(lines[-1]))]
+
+
+def cut_head(text: str, budget: int) -> str:
+    """The longest start of ``text`` within ``budget`` that ends at a line boundary."""
+    if budget <= 0:
+        return ""
+    if len(text) <= budget:
+        return text
+    newline = text.rfind("\n", 0, budget + 1)
+    if newline < 0:
+        return text[:budget]
+    return text[: newline + 1]
+
+
+def cut_tail(text: str, budget: int) -> str:
+    """The longest end of ``text`` within ``budget`` that starts at a line boundary."""
+    if budget <= 0:
+        return ""
+    if len(text) <= budget:
+        return text
+    start = len(text) - budget
+    newline = text.find("\n", start - 1)
+    if newline < 0:
+        return text[start:]
+    return text[newline + 1 :]
+
+
+def cut_note(
+    omitted: int,
+    label: str = "output",
+    *,
+    first_line: int = 0,
+    last_line: int = 0,
+    total_lines: int = 0,
+    log_path: str = "",
+) -> str:
+    """What is missing between the two ends of a cut output, and where the rest is.
+
+    The line range is given only when the full output's line count is known, and the
+    log path only when the full output is still on disk there. The last error of a
+    long output is in the tail far more often than the first is in the head, so the
+    note says how to reach the middle: search the log, or print the range by line.
+    """
+    what = f"characters of {label}" if label else "characters"
+    where = ""
+    if total_lines and first_line and last_line >= first_line:
+        where = f" (lines {first_line:,}-{last_line:,} of {total_lines:,})"
+    note = f"[{omitted:,} {what} omitted{where}"
+    if log_path:
+        note += (
+            f". Full output: {log_path}. Search it with `grep -n PATTERN {log_path}`, "
+            f"or print a range with `sed -n 'START,ENDp' {log_path}`"
+        )
+    return note + "]"
 
 
 def clip(text: str, limit: int = POLL_CHARS, *, tail_only: bool) -> tuple[str, int]:
-    """Cut text to size, from the right end.
+    """Cut text to size, keeping more of the end than the start.
 
     `tail_only` is the difference between the two things this is used for. A
     command that has finished is read for *what happened*: the head has the
-    invocation and the setup, the tail has the failure, and both are wanted. A
+    invocation and the setup, the tail has the failure, and both are wanted — a
+    third from the start and two thirds from the end, cut on line boundaries. A
     command still running is read for *where it is now*, and the start of an
     increment is of no interest at all.
     """
@@ -1201,8 +1309,67 @@ def clip(text: str, limit: int = POLL_CHARS, *, tail_only: bool) -> tuple[str, i
         return text, 0
     if tail_only:
         return text[-limit:], len(text) - limit
-    half = limit // 2
-    return text[:half] + "\n…\n" + text[-half:], len(text) - 2 * half
+    head, tail = clip_ends(text, limit)
+    return head + "\n…\n" + tail, len(text) - len(head) - len(tail)
+
+
+def clip_ends(text: str, limit: int) -> tuple[str, str]:
+    """The two ends ``clip`` keeps of a text over ``limit``: a third and two thirds."""
+    head_budget = limit // 3
+    return cut_head(text, head_budget), cut_tail(text, limit - head_budget)
+
+
+def gap_note(missing: int) -> str:
+    """The line ``_stitch`` puts where a log's head and tail do not meet."""
+    return f"... [{missing} bytes omitted] ..."
+
+
+_GAP_LINE = re.compile(r"^\.\.\. \[\d+ bytes omitted\] \.\.\.$", re.MULTILINE)
+
+
+def describe_cut(
+    text: str,
+    head: str,
+    tail: str,
+    *,
+    weights: list[tuple[int, int]] | None = None,
+    label: str = "output",
+    total_lines: int = 0,
+    total_chars: int = 0,
+    log_path: str = "",
+    ends_with_newline: bool = True,
+) -> str:
+    """The note for ``text`` cut to its ``head`` and ``tail``: what is left out, and where.
+
+    ``text`` is what was cut (folded or not), ``weights`` what each of its lines
+    stands for in the log (``fold_repeats``; one line each when None), and
+    ``total_lines`` the log's line count from ``wc -l``, which does not count a last
+    line without a newline (``ends_with_newline`` says whether the log has one).
+    The line range is counted from the start of the log for the head and from its
+    end for the tail, and is left out when either end crosses a gap in what was
+    read back of the log (``_stitch``), since nothing on the far side of the gap
+    can be numbered.
+    """
+    weights = line_weights(text) if weights is None else weights
+    head_lines = head.count("\n")
+    head_chars = sum(w[1] for w in weights[:head_lines]) + len(head) - (head.rfind("\n") + 1)
+    start = len(text) - len(tail)
+    tail_line = text.count("\n", 0, start)
+    whole = start == 0 or text[start - 1] == "\n"
+    after = weights[tail_line if whole else tail_line + 1 :]
+    tail_chars = sum(w[1] for w in after) + (0 if whole else len(text[start:].split("\n", 1)[0]))
+    crosses_gap = bool(_GAP_LINE.search(head) or _GAP_LINE.search(tail))
+    if crosses_gap:
+        head_chars, tail_chars = len(head), len(tail)
+    omitted = max(0, (total_chars or len(text)) - head_chars - tail_chars)
+    first = last = total = 0
+    if total_lines and not crosses_gap:
+        total = total_lines + (0 if ends_with_newline else 1)
+        first = sum(w[0] for w in weights[:head_lines]) + 1
+        last = total - sum(w[0] for w in after)
+    return cut_note(
+        omitted, label, first_line=first, last_line=last, total_lines=total, log_path=log_path
+    )
 
 
 def _one_line(command: str, limit: int = 80) -> str:
@@ -1239,16 +1406,40 @@ def _size(n: int) -> str:
     return f"{n / (1024 * 1024):.1f} MB"
 
 
-def _body(text: str, label: str, *, tail_only: bool, omitted_bytes: int = 0) -> str:
+def _body(
+    text: str,
+    label: str,
+    *,
+    tail_only: bool,
+    omitted_bytes: int = 0,
+    log_path: str = "",
+    total_lines: int = 0,
+    total_chars: int = 0,
+) -> str:
     """One stream, folded, clipped, and honest about what is missing."""
-    folded = collapse_repeats(text)
+    folded, weights = fold_repeats(text)
     shown, dropped = clip(folded, tail_only=tail_only)
     if not shown.strip():
         return ""
     note = ""
     total_missing = dropped + omitted_bytes
     if total_missing:
-        note = f" ({_size(total_missing)} not shown — grep the log for the rest)"
+        if tail_only or not log_path or not dropped:
+            note = f" ({_size(total_missing)} not shown — grep the log for the rest)"
+        else:
+            head, tail = clip_ends(folded, POLL_CHARS)
+            cut = describe_cut(
+                folded,
+                head,
+                tail,
+                weights=weights,
+                label="",
+                total_lines=total_lines,
+                total_chars=total_chars or len(text) + omitted_bytes,
+                log_path=log_path,
+                ends_with_newline=text.endswith("\n"),
+            )
+            note = f" ({cut[1:-1]})"
     return f"{label}{note}:\n{shown.rstrip()}"
 
 
@@ -1293,10 +1484,25 @@ def describe(state: ProcessState, *, following: bool, command: str = "") -> str:
 
     label = "new output" if following else "output"
     parts = [head]
-    body = _body(state.out, label, tail_only=following, omitted_bytes=state.omitted_bytes)
+    body = _body(
+        state.out,
+        label,
+        tail_only=following,
+        omitted_bytes=state.omitted_bytes,
+        log_path=state.log_path,
+        total_lines=state.out_lines,
+        total_chars=state.out_bytes,
+    )
     if body:
         parts.append(body)
-    errors = _body(state.err, "errors", tail_only=following)
+    errors = _body(
+        state.err,
+        "errors",
+        tail_only=following,
+        log_path=state.error_log_path,
+        total_lines=state.err_lines,
+        total_chars=state.err_bytes,
+    )
     if errors:
         parts.append(errors)
     if len(parts) == 1 and state.running:

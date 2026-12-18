@@ -3,7 +3,7 @@
 import inspect
 import re
 import types
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from functools import reduce
 from operator import or_
@@ -261,19 +261,40 @@ def model_arguments(
     declares it, and every name the tool's schema does not declare, unless the schema
     takes additional properties. A tool whose schema cannot be read keeps everything
     but the runner's names.
+
+    An alias the tool declares for one of its arguments (``BaseTool.alias_targets``) is
+    kept under the declared name — ``CommandLine`` becomes ``command`` — when the
+    declared name is not in the call itself.
     """
     parameters = dict(parameters or {})
     declared = declared_parameters(tool)
+    # Read like the schema: from anything that has one, a `BaseTool` or not.
+    aliases = tool.alias_targets() if isinstance(tool, BaseTool) else {}
     kept: dict[str, Any] = {}
     dropped: list[str] = []
     for name, value in parameters.items():
         if name in NOT_FROM_MODEL:
             dropped.append(name)
+            continue
+        target = aliases.get(name)
+        if (
+            target is not None
+            and declared is not None
+            and target in declared[0]
+            and target not in parameters
+            and target not in kept
+        ):
+            kept[target] = value
         elif declared is None or declared[1] or name in declared[0] or name in _PLANNER_PARAMS:
             kept[name] = value
         else:
             dropped.append(name)
     return kept, dropped
+
+
+# Where a tool result's event lists the arguments of the model's call the tool did
+# not take, beside the note in a text result (``BaseTool.ignored_arguments_note``).
+IGNORED_ARGUMENTS_METADATA_KEY = "ignored_arguments"
 
 
 def reserved_names_sent(dropped: list[str]) -> list[str]:
@@ -384,6 +405,67 @@ class BaseTool(BaseModel):
     def required_param_names(self) -> set[str]:
         """Return the names of parameters this tool's schema marks as required."""
         raise NotImplementedError(f"required_param_names not implemented for {type(self).__name__}")
+
+    @property
+    def tool_definition(self) -> dict[str, Any]:
+        """The OpenAI-compatible definition the model is offered.
+
+        ``AttributeError`` where a subclass has none, not ``NotImplementedError``:
+        callers ask ``hasattr(tool, "tool_definition")`` to skip such a tool.
+        """
+        raise AttributeError(f"{type(self).__name__} has no tool_definition")
+
+    def alias_targets(self) -> dict[str, str]:
+        """Other names a model may send for this tool's arguments, as alias -> the name
+        it stands for. None by default; a ``FunctionTool`` declares its own."""
+        return {}
+
+    def parameters_line(self) -> str:
+        """The arguments this tool's schema declares, for a message to the model:
+        ``path (string, required), start_line (integer, optional)``. Empty when the
+        schema cannot be read or declares none."""
+        try:
+            schema = self.tool_definition["function"]["parameters"] or {}
+        except Exception:
+            return ""
+        if not isinstance(schema, Mapping):
+            return ""
+        properties = schema.get("properties") or {}
+        required = set(schema.get("required") or ())
+        parts = []
+        for name, spec in properties.items():
+            if name in _PLANNER_PARAMS:
+                continue
+            needed = "required" if name in required else "optional"
+            parts.append(f"{name} ({self._schema_type(spec)}, {needed})")
+        return ", ".join(parts)
+
+    @staticmethod
+    def _schema_type(spec: Any) -> str:
+        if not isinstance(spec, Mapping):
+            return "any"
+        if "type" in spec:
+            return str(spec["type"])
+        if "anyOf" in spec:
+            return " or ".join(BaseTool._schema_type(part) for part in spec["anyOf"])
+        return "any"
+
+    def ignored_arguments_note(self, names: Sequence[str]) -> str:
+        """The line telling the model which arguments of its call this tool did not get.
+
+        They are dropped, as they always were, and the call runs without them; the line
+        is there so that a misnamed argument (``timeout_seconds`` for ``timeout``) is not
+        taken for one that was used.
+        """
+        quoted = ", ".join(f'"{name}"' for name in names)
+        noun, pronoun = ("argument", "it") if len(names) == 1 else ("arguments", "them")
+        # Each kind of tool has its own name (a property, a field), none on the base.
+        name = getattr(self, "name", None) or "this tool"
+        note = f"[Ignored {noun} {quoted}: {name} does not take {pronoun}."
+        takes = self.parameters_line()
+        if takes:
+            note += f" It takes: {takes}."
+        return note + "]"
 
 
 class BaseToolAdapter:
