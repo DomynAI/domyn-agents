@@ -703,7 +703,7 @@ _PROVIDER_BLURB = {
     "open_router": "many models behind one key",
     "cerebras": "Cerebras inference",
     "vllm": "your own vLLM deployment",
-    "local": "run Domyn Edge on this machine (beta model)",
+    "local": "run Domyn Edge on this machine (beta)",
 }
 
 
@@ -712,9 +712,15 @@ _DOMYN_UNAVAILABLE = (
 )
 
 
+# Providers that work but are not offered in the picker yet, on any machine. `local` (Domyn Edge
+# on this machine) is one: a configuration that says `type: local` still loads and runs, it is
+# only the wizard that does not advertise it. Empty this to offer it again.
+_HIDDEN_PROVIDERS: tuple[str, ...] = (LOCAL_PROVIDER,)
+
+
 def _choose_provider(console: Console, theme: Theme, current: str) -> str:
     """Pick a provider, with arrow keys on a real terminal and numbers otherwise."""
-    options = list(PROVIDER_HINTS)
+    options = [name for name in PROVIDER_HINTS if name not in _HIDDEN_PROVIDERS]
     disabled: dict[str, str] = {}
     if not sdk_installed():
         # Found out here, not after the key was typed: without the SDK nothing of

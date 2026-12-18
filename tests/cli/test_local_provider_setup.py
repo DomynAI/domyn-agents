@@ -36,6 +36,13 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(hardware.VARIANT_ENV, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def local_row_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The picker does not offer `local` yet; these tests are about what happens once it is
+    chosen, so they show the row."""
+    monkeypatch.setattr(setup, "_HIDDEN_PROVIDERS", ())
+
+
 @pytest.fixture
 def theme() -> Theme:
     return Theme.build(allow_animation=False)
@@ -62,7 +69,7 @@ def _run(
 class TestChoosingIt:
     def test_it_is_a_provider_in_the_menu_after_the_others(self) -> None:
         assert list(cfg.PROVIDER_HINTS)[-1] == "local"
-        assert setup._PROVIDER_BLURB["local"] == "run Domyn Edge on this machine (beta model)"
+        assert setup._PROVIDER_BLURB["local"] == "run Domyn Edge on this machine (beta)"
 
     def test_enter_takes_the_recommendation_and_writes_it(
         self, theme: Theme, tmp_path: Path
