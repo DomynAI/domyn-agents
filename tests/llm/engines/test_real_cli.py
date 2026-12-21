@@ -152,8 +152,9 @@ def test_the_command_line_installs_starts_shares_stops_and_removes(cli: SimpleNa
 
 
 def test_run_headless_never_asks_and_follows_the_same_flags(cli: SimpleNamespace) -> None:
-    """The entry point CI and scripts use: no question under any circumstances, a refusal that
-    says what to do, and the same `--allow-local-download` and `--stop-local-engine`."""
+    """The entry point CI and scripts use: no question under any circumstances, a download by
+    default (nobody is there to answer), a refusal that says what to do under
+    `--ask-local-download`, and the same `--stop-local-engine`."""
     domyn: Callable[..., subprocess.CompletedProcess[str]] = cli.domyn
 
     def headless(state: str, *flags: str) -> subprocess.CompletedProcess[str]:
@@ -162,14 +163,14 @@ def test_run_headless_never_asks_and_follows_the_same_flags(cli: SimpleNamespace
             *flags, "Once upon a time",
         )  # fmt: skip
 
-    # 1. Nothing installed and no permission: a refusal, never a question, never a hang.
-    refused = headless("s1")
+    # 1. Nothing installed and `--ask-local-download`: a refusal, never a question, never a hang.
+    refused = headless("s1", "--ask-local-download")
     said = _said(refused)
     assert refused.returncode == 1, said
     assert "Domyn Edge is not installed" in said and "--allow-local-download" in said
 
-    # 2. With permission it downloads, starts, completes the task and leaves the server up.
-    done = headless("s2", "--allow-local-download")
+    # 2. By default it downloads, starts, completes the task and leaves the server up.
+    done = headless("s2")
     said = _said(done)
     assert done.returncode == 0, said
     assert "Domyn Edge is still running on port" in said and "domyn engine stop" in said
