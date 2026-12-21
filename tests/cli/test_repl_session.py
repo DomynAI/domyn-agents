@@ -30,7 +30,6 @@ class ScriptedProvider(BaseLLMProvider):
 
     type: str = "scripted"
     model_name: str = "scripted"
-    supported_structured_outputs: list[Any] | None = None
     answer: str = "Hello from the agent."
 
     async def generate(self, messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:
@@ -434,7 +433,6 @@ class _Hangs(BaseLLMProvider):
 
     type: str = "hangs"
     model_name: str = "hangs"
-    supported_structured_outputs: list[Any] | None = None
     started: Any = None
 
     async def generate(self, messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:

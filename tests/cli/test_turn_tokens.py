@@ -54,7 +54,6 @@ class _Scripted(BaseLLMProvider):
 
     type: str = "scripted"
     model_name: str = "scripted"
-    supported_structured_outputs: list[Any] | None = None
     responses: list[LLMResponse]
     _calls: int = PrivateAttr(default=0)
 

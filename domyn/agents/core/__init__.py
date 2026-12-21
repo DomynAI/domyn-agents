@@ -190,8 +190,6 @@ class ExecutionEventType(Enum):
     RESPONSE = "response"
     RESPONSE_TOKEN = "response_token"
 
-    LLM_PROVIDER_ERROR = "llm_provider_error"  # Errors raised by the LLM provider.
-
     # context
     CONTEXT_COMPACTION_START = "context_compaction_start"
     """The conversation is about to be shortened to fit the window.
@@ -416,11 +414,6 @@ class BaseEvent(BaseModel):
         """Return the event as a dict, for serialization."""
         return self.model_dump()
 
-    # Plain-text form of the event, fed to the summarizing context managers (summary.py).
-    def prompt_print(self):
-        content = " ".join([str(part) for part in self.content])
-        return f"Author: {self.author} Content: {content} \n Action: {self.action!s}"
-
     def clone_with_author(self, author: str | None, interaction_id: str | None) -> "BaseEvent":
         e = self.model_copy()
         e.author = author if author else e.author
@@ -439,9 +432,6 @@ class BaseEvent(BaseModel):
 class AgentDescription(BaseModel):
     name: str = Field(..., description="Name of the agent")
     description: str = Field(..., description="Description of the agent")
-    invocation_json_schema: dict[str, Any] | None = Field(
-        ..., description="JSON schema for invoking the agent"
-    )
     invocation_parameters: dict[str, Any] | None = Field(
         ..., description="Example parameters for invoking the agent"
     )

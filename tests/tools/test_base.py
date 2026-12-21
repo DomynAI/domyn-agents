@@ -230,7 +230,7 @@ def test_function_tool_parsing():
     assert tool.declaration.returns == Param(
         type="bool", name=None, description="The return value."
     )
-    Draft202012Validator.check_schema(tool.invocation_json_schema)
+    Draft202012Validator.check_schema(tool.tool_definition["function"]["parameters"])
 
     def sample_function(param, param2: int):
         "Sample Function"
@@ -243,7 +243,7 @@ def test_function_tool_parsing():
         Param(type="any", name="param", description="Parameter param"),
         Param(type="int", name="param2", description="Parameter param2"),
     ]
-    Draft202012Validator.check_schema(tool.invocation_json_schema)
+    Draft202012Validator.check_schema(tool.tool_definition["function"]["parameters"])
 
     def sample_function(param, param2: int, param3: str | None):
         "Sample Function"
@@ -257,7 +257,7 @@ def test_function_tool_parsing():
         Param(type="int", name="param2", description="Parameter param2"),
         Param(type="str | None", name="param3", description="Parameter param3"),
     ]
-    Draft202012Validator.check_schema(tool.invocation_json_schema)
+    Draft202012Validator.check_schema(tool.tool_definition["function"]["parameters"])
 
     def sample_function(
         param: Annotated[int, "The first annotated parameters"], param2: str
@@ -272,7 +272,7 @@ def test_function_tool_parsing():
         Param(type="int", name="param", description="The first annotated parameters"),
         Param(type="str", name="param2", description="Parameter param2"),
     ]
-    Draft202012Validator.check_schema(tool.invocation_json_schema)
+    Draft202012Validator.check_schema(tool.tool_definition["function"]["parameters"])
 
     def sample_function(
         param: Annotated[int, "The first annotated parameters"], param2: str | None = None
@@ -293,7 +293,7 @@ def test_function_tool_parsing():
             default=None,
         ),
     ]
-    Draft202012Validator.check_schema(tool.invocation_json_schema)
+    Draft202012Validator.check_schema(tool.tool_definition["function"]["parameters"])
 
 
 def test_parsing_in_class():
@@ -311,7 +311,7 @@ def test_parsing_in_class():
         Param(type="int", name="param", description="The first annotated parameters"),
         Param(type="str", name="param2", description="Parameter param2"),
     ]
-    Draft202012Validator.check_schema(tool.invocation_json_schema)
+    Draft202012Validator.check_schema(tool.tool_definition["function"]["parameters"])
 
 
 def test_streamable_function_tool_parsing():
@@ -337,7 +337,7 @@ def test_streamable_function_tool_parsing():
     ]
     assert tool.declaration.returns is None
     assert tool._is_async_generator
-    Draft202012Validator.check_schema(tool.invocation_json_schema)
+    Draft202012Validator.check_schema(tool.tool_definition["function"]["parameters"])
 
 
 def test_function_with_no_docs_and_config_param():
@@ -352,7 +352,7 @@ def test_function_with_no_docs_and_config_param():
         Param(type="int", name="param1", description="Parameter param1"),
         Param(type="str", name="param2", description="Parameter param2"),
     ]
-    Draft202012Validator.check_schema(tool.invocation_json_schema)
+    Draft202012Validator.check_schema(tool.tool_definition["function"]["parameters"])
 
 
 def test_mismatch_arg_and_docs():
@@ -388,7 +388,7 @@ def test_mismatch_arg_and_docs():
         Param(type="int", name="param1", description="The first parameter from doc."),
         Param(type="str", name="param2", description="The second parameter from doc."),
     ]
-    Draft202012Validator.check_schema(tool.invocation_json_schema)
+    Draft202012Validator.check_schema(tool.tool_definition["function"]["parameters"])
 
     async def sample_async_func_mismatch_c(param1: int, param2: str, param3: float):
         """
@@ -408,10 +408,10 @@ def test_mismatch_arg_and_docs():
         Param(type="int | float", name="param1", description="The first parameter from doc."),
         Param(type="str | None", name="param2", description="The second parameter from doc."),
     ]
-    Draft202012Validator.check_schema(tool.invocation_json_schema)
+    Draft202012Validator.check_schema(tool.tool_definition["function"]["parameters"])
 
 
-def test_invocation_schema_simple_param():
+def test_tool_definition_simple_param():
     def sample_function(param1: int, param2: str) -> bool:
         """
         Sample function.
@@ -432,13 +432,13 @@ def test_invocation_schema_simple_param():
         Param(type="int", name="param1", description="The first parameter."),
         Param(type="str | None", name="param2", description="The second parameter."),
     ]
-    assert tool.invocation_json_schema == json.loads(
-        '{"properties": {"name": {"const": "sample_function", "type": "string"}, "arguments": {"properties": {"param1": {"type": "integer", "description": "The first parameter."}, "param2": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "The second parameter."}}, "required": ["param1", "param2"]}}, "required": ["arguments"], "description": "Sample function."}'
+    assert tool.tool_definition == json.loads(
+        '{"type": "function", "function": {"name": "sample_function", "description": "Sample function.", "parameters": {"type": "object", "properties": {"param1": {"type": "integer", "description": "The first parameter."}, "param2": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "The second parameter."}}, "required": ["param1", "param2"]}}}'
     )
-    Draft202012Validator.check_schema(tool.invocation_json_schema)
+    Draft202012Validator.check_schema(tool.tool_definition["function"]["parameters"])
 
 
-def test_invocation_schema_simple_union_param():
+def test_tool_definition_simple_union_param():
     def sample_function(param1: int, param2: str | float) -> bool:
         """
         Sample function.
@@ -459,13 +459,13 @@ def test_invocation_schema_simple_union_param():
         Param(type="int", name="param1", description="The first parameter."),
         Param(type="str | float", name="param2", description="The second parameter."),
     ]
-    assert tool.invocation_json_schema == json.loads(
-        '{"properties": {"name": {"const": "sample_function", "type": "string"}, "arguments": {"properties": {"param1": {"type": "integer", "description": "The first parameter."}, "param2": {"anyOf": [{"type": "string"}, {"type": "number"}], "description": "The second parameter."}}, "required": ["param1", "param2"]}}, "required": ["arguments"], "description": "Sample function."}'
+    assert tool.tool_definition == json.loads(
+        '{"type": "function", "function": {"name": "sample_function", "description": "Sample function.", "parameters": {"type": "object", "properties": {"param1": {"type": "integer", "description": "The first parameter."}, "param2": {"anyOf": [{"type": "string"}, {"type": "number"}], "description": "The second parameter."}}, "required": ["param1", "param2"]}}}'
     )
-    Draft202012Validator.check_schema(tool.invocation_json_schema)
+    Draft202012Validator.check_schema(tool.tool_definition["function"]["parameters"])
 
 
-def test_invocation_schema_simple_with_optional():
+def test_tool_definition_simple_with_optional():
     def sample_function(param1: int, param2: str) -> bool:
         """Doc of function
 
@@ -484,13 +484,13 @@ def test_invocation_schema_simple_with_optional():
         Param(type="str", name="param1", description="The first parameter."),
         Param(type="str | None", name="param2", description="The second parameter."),
     ]
-    assert tool.invocation_json_schema == json.loads(
-        '{"properties": {"name": {"const": "sample_function", "type": "string"}, "arguments": {"properties": {"param1": {"type": "string", "description": "The first parameter."}, "param2": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "The second parameter."}}, "required": ["param1", "param2"]}}, "required": ["arguments"], "description": "Doc of function"}'
+    assert tool.tool_definition == json.loads(
+        '{"type": "function", "function": {"name": "sample_function", "description": "Doc of function", "parameters": {"type": "object", "properties": {"param1": {"type": "string", "description": "The first parameter."}, "param2": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "The second parameter."}}, "required": ["param1", "param2"]}}}'
     )
-    Draft202012Validator.check_schema(tool.invocation_json_schema)
+    Draft202012Validator.check_schema(tool.tool_definition["function"]["parameters"])
 
 
-def test_invocation_schema_simple_with_list():
+def test_tool_definition_simple_with_list():
     def sample_function(param1: int, param2: list[str]) -> bool:
         """Doc of function
 
@@ -509,10 +509,10 @@ def test_invocation_schema_simple_with_list():
         Param(type="str", name="param1", description="The first parameter."),
         Param(type="List[str]", name="param2", description="The second parameter."),
     ]
-    assert tool.invocation_json_schema == json.loads(
-        '{"properties": {"name": {"const": "sample_function", "type": "string"}, "arguments": {"properties": {"param1": {"description": "The first parameter.", "type": "string"}, "param2": {"description": "The second parameter.", "type": "array", "items": {"type": "string"}}}, "required": ["param1", "param2"]}}, "required": ["arguments"], "description": "Doc of function"}'
+    assert tool.tool_definition == json.loads(
+        '{"type": "function", "function": {"name": "sample_function", "description": "Doc of function", "parameters": {"type": "object", "properties": {"param1": {"description": "The first parameter.", "type": "string"}, "param2": {"description": "The second parameter.", "type": "array", "items": {"type": "string"}}}, "required": ["param1", "param2"]}}}'
     )
-    Draft202012Validator.check_schema(tool.invocation_json_schema)
+    Draft202012Validator.check_schema(tool.tool_definition["function"]["parameters"])
 
 
 def test_declaration_function_in_dataclass():
@@ -543,10 +543,10 @@ def test_declaration_function_in_dataclass():
         Param(type="List[str]", name="param2", description="the param2 from doc."),
         Param(type="str", name="param3", description="the param3 from doc."),
     ]
-    Draft202012Validator.check_schema(t.function_to_test.invocation_json_schema)
+    Draft202012Validator.check_schema(t.function_to_test.tool_definition["function"]["parameters"])
 
 
-def test_invocation_schema_with_any():
+def test_tool_definition_with_any():
     class Something:
         pass
 
@@ -579,10 +579,10 @@ def test_invocation_schema_with_any():
         Param(type="any", name="param3", description="The third parameter."),
     ]
 
-    assert tool.invocation_json_schema == json.loads(
-        '{"properties": {"name": {"const": "sample_function", "type": "string"}, "arguments": {"properties": {"param1": {"description": "The first parameter."}, "param2": {"description": "The second parameter.", "type": "string"}, "param3": {"description": "The third parameter."}}, "required": ["param1", "param2", "param3"]}}, "required": ["arguments"], "description": "Doc of function"}'
+    assert tool.tool_definition == json.loads(
+        '{"type": "function", "function": {"name": "sample_function", "description": "Doc of function", "parameters": {"type": "object", "properties": {"param1": {"description": "The first parameter."}, "param2": {"description": "The second parameter.", "type": "string"}, "param3": {"description": "The third parameter."}}, "required": ["param1", "param2", "param3"]}}}'
     )
-    Draft202012Validator.check_schema(tool.invocation_json_schema)
+    Draft202012Validator.check_schema(tool.tool_definition["function"]["parameters"])
 
 
 def test_tool_result_emitted_content():

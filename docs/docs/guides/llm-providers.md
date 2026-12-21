@@ -114,7 +114,7 @@ Default `generation_params`:
 
 A call that is not streamed sends nothing until the reply is whole, so any limit on it is a limit on how long the model may think: by default there is none. Connecting fails after 10 seconds, so an address nobody answers is reported at once, and TCP keepalive probes every connection, so a host that went away or a broken link fails the call in about two minutes. Keepalive reaches the first hop only: behind a gateway that still answers, a model server that died is left to the gateway's own timeouts, and a gateway that cuts silent connections (often after 60 seconds to a few minutes) cuts a long reply that is not streamed.
 
-A call that fails in a way the same request may not fail again is made again, up to three times, after 2, 8 and 30 seconds: a timeout, a dropped or refused connection, a stream the server or a proxy broke off midway, or a status of 408, 425, 429, 500, 502, 503, 504 or 529. Only then does the turn end with the error. A request the provider rejects (400, 401, 413, a prompt too long for the window) is not sent again as it is: a prompt too long is compacted and retried once (see [Context compaction](context-compaction.md)), anything else ends the turn at once. A streamed answer broken off midway is started again from the beginning, so the part already shown is followed by the whole answer. This applies to the `tool_use` and `tool_use_thought` planners (the default and the CLI's), not to `react`.
+A call that fails in a way the same request may not fail again is made again, up to three times, after 2, 8 and 30 seconds: a timeout, a dropped or refused connection, a stream the server or a proxy broke off midway, or a status of 408, 425, 429, 500, 502, 503, 504 or 529. Only then does the turn end with the error. A request the provider rejects (400, 401, 413, a prompt too long for the window) is not sent again as it is: a prompt too long is compacted and retried once (see [Context compaction](context-compaction.md)), anything else ends the turn at once. A streamed answer broken off midway is started again from the beginning, so the part already shown is followed by the whole answer. This applies to the planner's own model calls.
 
 ### The `User-Agent`
 
@@ -184,11 +184,10 @@ from domyn.agents.llm import BaseLLMProvider, LLMMessage, LLMResponse
 @llm_provider(name="echo", model_name="echo-1", generation_params={"prefix": "echo:"})
 class EchoProvider(BaseLLMProvider):
     type: str = "echo"
-    supported_structured_outputs: None = None
     generation_params: dict[str, Any] = {}
 
     async def generate(
-        self, messages: list[LLMMessage], structured_outputs=None, tools=None, tool_choice=None, **kwargs: Any
+        self, messages: list[LLMMessage], tools=None, tool_choice=None, **kwargs: Any
     ) -> LLMResponse:
         start = time.monotonic()
         text = f"{self.generation_params['prefix']} {messages[-1].content}"

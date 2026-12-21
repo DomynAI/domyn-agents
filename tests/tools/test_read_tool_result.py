@@ -185,7 +185,6 @@ async def test_an_agent_with_no_tools_gets_it_only_with_someone_to_hand_off_to(
     child = AgentDescription(
         name="Child",
         description="Does the work.",
-        invocation_json_schema=None,
         invocation_parameters=None,
     )
     context = InteractionContext(

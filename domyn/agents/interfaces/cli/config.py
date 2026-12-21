@@ -96,10 +96,8 @@ GLOBAL_DIR = Path.home() / ".domyn"
 #
 # `tool_use_thought` is native tool calling plus the model's reasoning surfaced
 # as `Part(thought=...)`, which is what lets the transcript show *why* a tool is
-# being called. Plain `tool_use` drops that entirely; `react` needs
-# `<thought>/<action>` replies that a normal chat model does not produce, and
-# loops on "Unparsable action". `tool_use_thought` is also the framework
-# default, the planner an `Agent` gets when it names none.
+# being called. Plain `tool_use` drops that entirely. `tool_use_thought` is also
+# the framework default, the planner an `Agent` gets when it names none.
 #
 # It is not a config field because it was one, and that turned out to be a trap:
 # the wizard wrote the value of the day into config.yaml, and a config written
@@ -2579,11 +2577,7 @@ def _resource_items(raw: dict[str, Any]) -> list[ConfigItem]:
     return items
 
 
-_CONTEXT_MANAGER_TUNABLES = (
-    "min_events_for_summary",
-    "message_history_length",
-    "max_tool_result_chars",
-)
+_CONTEXT_MANAGER_TUNABLES = ("max_tool_result_chars",)
 
 
 def _context_manager_items(raw: dict[str, Any]) -> list[ConfigItem]:

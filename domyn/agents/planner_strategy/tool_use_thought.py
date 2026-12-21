@@ -1,4 +1,4 @@
-"""ReAct-style tool-use planner strategy.
+"""Tool-use planner strategy that shows a thought for each call.
 
 Extends ``ToolUsePlannerStrategy`` with explicit thought emission: each
 action's ``thought`` is the call's ``reasoning`` argument, or, when the first
@@ -31,7 +31,7 @@ __all__ = ["ToolUseWithThoughtPlannerStrategy", "_extract_thought"]
 
 
 class ToolUseWithThoughtPlannerStrategy(ToolUsePlannerStrategy):
-    """Native tool-calling strategy with explicit thought emission (ReAct-style).
+    """Native tool-calling strategy with explicit thought emission.
 
     Uses ``ToolUseWithThoughtContextManager`` by default, which appends a reasoning
     instruction to the system prompt telling the LLM to put its reasoning in each

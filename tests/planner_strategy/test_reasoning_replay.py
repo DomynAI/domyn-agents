@@ -106,7 +106,6 @@ class _Script(BaseLLMProvider):
     type: str = "script"
     name: str = "script"
     model_name: str = "script"
-    supported_structured_outputs: list[Any] | None = None
     reasoning_content_key: ClassVar[str | None] = "reasoning_content"
     replies: list[LLMResponse] = Field(default_factory=list)
     requests: list[list[LLMMessage]] = Field(default_factory=list)

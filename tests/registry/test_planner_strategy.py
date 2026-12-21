@@ -5,28 +5,23 @@ from unittest.mock import Mock
 import pytest
 
 from domyn.agents.planner_strategy import BasePlannerStrategy
-from domyn.agents.planner_strategy.context_management.base import MessageContextManager
-from domyn.agents.planner_strategy.prompting.messages_building import MessageBuilder
-from domyn.agents.planner_strategy.prompting.structural_tags_prompting import (
-    StructuralTagMessagePrompting,
-)
+from domyn.agents.planner_strategy.context_management.base import ContextManager
 from domyn.agents.registry import (
     PlannerStrategyRegistry,
     get_planner_strategy_registry,
 )
 
 
-class MockMessagePrompting(MessageContextManager):
-    """Mock message prompting for testing."""
+class MockContextManager(ContextManager):
+    """Mock context manager for testing."""
 
     type: str = "mock"
-    prompting: MessageBuilder = StructuralTagMessagePrompting()
 
     def __init__(self):
-        super().__init__(type="mock", name="mock_prompting")
+        super().__init__(type="mock", name="mock_context")
 
-    async def get_context(self, context, agent, use_stop, **kwargs):
-        """Mock build_messages method."""
+    async def get_context(self, context, agent, **kwargs):
+        """Mock get_context method."""
         return []
 
 
@@ -36,9 +31,7 @@ class MockPlannerStrategy(BasePlannerStrategy):
     name: str = "mock_strategy"
 
     def __init__(self, name: str = "test_strategy"):
-        # Create a mock prompt builder
-        mock_prompt_builder = MockMessagePrompting()
-        super().__init__(name=name, context_manager=mock_prompt_builder)
+        super().__init__(name=name, context_manager=MockContextManager())
 
     async def execute(self, agent, context):
         """Mock execute method."""

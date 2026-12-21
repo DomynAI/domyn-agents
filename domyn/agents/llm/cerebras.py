@@ -13,8 +13,6 @@ from domyn.agents.llm.base import (
     LLMMessage,
     LLMResponse,
     LLMToolCall,
-    StructuredOutput,
-    StructuredOutputType,
     ToolCallFunction,
     log_inference_request,
     log_inference_response,
@@ -50,12 +48,6 @@ class CerebrasProvider(BaseLLMProvider):
         description="Generation parameters for the model",
     )
 
-    supported_structured_outputs: list[StructuredOutputType] | None = Field(
-        # JSON_SCHEMA off by default: it stopped working on Cerebras (2026-01). Opt in via
-        # supported_structured_outputs.
-        default=None,
-        description="Supported structured output types",
-    )
     max_retries: int = Field(default=3, description="Maximum number of retries for API calls")
 
     def model_post_init(self, context: Any, /) -> None:
@@ -64,35 +56,9 @@ class CerebrasProvider(BaseLLMProvider):
         if self.api_key is None:
             raise ValueError(f"API key must be provided for CerebrasProvider: {self.model_name}")
 
-    @staticmethod
-    def preprocess_structured_outputs(
-        structured_outputs: StructuredOutput | None,
-    ) -> dict[str, Any]:
-        if structured_outputs is None:
-            structured_outputs_params = {}
-        else:
-            match structured_outputs.type:
-                case StructuredOutputType.JSON_SCHEMA:
-                    structured_outputs_params = {
-                        "response_format": {
-                            "type": "json_schema",
-                            "json_schema": {
-                                "name": "agent_step",
-                                "strict": True,
-                                "schema": structured_outputs.rules,
-                            },
-                        }
-                    }
-                case _:
-                    raise ValueError(
-                        f"Structured output type {structured_outputs.type} not supported by CerebrasProvider"
-                    )
-        return structured_outputs_params
-
     async def generate(
         self,
         messages: list[LLMMessage],
-        structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         *,
@@ -101,10 +67,6 @@ class CerebrasProvider(BaseLLMProvider):
     ) -> LLMResponse:
         """Call Cerebras API"""
         logger = get_logger()
-
-        structured_outputs_params = self.preprocess_structured_outputs(
-            structured_outputs=structured_outputs
-        )
 
         start = time.time()
         headers = {
@@ -123,7 +85,7 @@ class CerebrasProvider(BaseLLMProvider):
         payload: dict[str, Any] = {
             "model": self.model_name,
             "messages": serialized_messages,
-        } | structured_outputs_params
+        }
         payload = {**payload, **self.generation_params}
 
         if tools:
@@ -207,7 +169,6 @@ class CerebrasProvider(BaseLLMProvider):
     async def generate_streaming(
         self,
         messages: list[LLMMessage],
-        structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         *,
@@ -216,10 +177,6 @@ class CerebrasProvider(BaseLLMProvider):
     ) -> AsyncGenerator[LLMResponse, None]:
         """Call Cerebras API with streaming support"""
         logger = get_logger()
-
-        structured_outputs_params = self.preprocess_structured_outputs(
-            structured_outputs=structured_outputs
-        )
 
         start = time.time()
         headers = {
@@ -240,10 +197,8 @@ class CerebrasProvider(BaseLLMProvider):
             "messages": serialized_messages,
             "stream": True,
             "stream_options": {"include_usage": True},
-        } | structured_outputs_params
+        }
         payload = {**payload, **self.generation_params, **kwargs}
-        # vLLM-only parameter passed by the react planner; not part of the Cerebras API.
-        payload.pop("add_generation_prompt", None)
 
         if tools:
             payload["tools"] = tools

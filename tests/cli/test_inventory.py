@@ -81,7 +81,6 @@ class _ChangesThingsProvider(BaseLLMProvider):
 
     type: str = "scripted"
     model_name: str = "scripted"
-    supported_structured_outputs: list[Any] | None = None
     side_effect: Callable[[], None] | None = None
 
     async def generate(self, messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:

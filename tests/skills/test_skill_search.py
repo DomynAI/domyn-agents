@@ -35,7 +35,6 @@ class FakeProvider(BaseLLMProvider):
 
     type: str = "fake"
     model_name: str = "fake-search"
-    supported_structured_outputs: list[Any] | None = None
 
     reply: str = ""
     fail_with: str | None = None

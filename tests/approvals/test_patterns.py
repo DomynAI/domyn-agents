@@ -320,7 +320,6 @@ class TestThroughTheRunner:
         type: str = "mock"
         name: str = "mock"
         model_name: str = "mock"
-        supported_structured_outputs: None = None
         command: str = "curl --version # Bologna"
         _asked: bool = False
 

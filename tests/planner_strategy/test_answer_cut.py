@@ -22,7 +22,6 @@ class _Provider(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
     finish_reason: str = "length"
     generation_params: dict[str, Any] = Field(default_factory=dict)
 

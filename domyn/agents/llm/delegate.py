@@ -27,7 +27,6 @@ from domyn.agents.llm.base import (
     BaseLLMProvider,
     LLMMessage,
     LLMResponse,
-    StructuredOutputType,
 )
 
 
@@ -36,7 +35,6 @@ class DelegateLLMProvider(BaseLLMProvider):
 
     type: str = "delegate"
     model_name: str = "delegate"
-    supported_structured_outputs: list[StructuredOutputType] | None = Field(default=None)
 
     default_generation_params: ClassVar[dict[str, Any]] = {}
 
@@ -50,7 +48,6 @@ class DelegateLLMProvider(BaseLLMProvider):
     async def generate(
         self,
         messages: list[LLMMessage],
-        structured_outputs: Any | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         *,

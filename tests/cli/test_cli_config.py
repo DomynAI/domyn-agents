@@ -497,15 +497,9 @@ class TestAnAgentsMcpServersAreListedHoweverTheyAreDeclared:
 
 
 class TestThePlannerIsPinned:
-    """The CLI default must be native tool calling.
-
-    Not ReAct, which needs the model to reply in a `<thought>/<action>`
-    format; a plain chat model does not, and loops on "Unparsable action"
-    instead of answering.
-
-    `tool_use_thought` rather than plain `tool_use`: same native tool
-    calling, plus the reasoning surfaced as `Part(thought=...)` so the CLI
-    can show what the agent is thinking before each tool call.
+    """The CLI runs `tool_use_thought` rather than plain `tool_use`: the
+    reasoning is surfaced as `Part(thought=...)`, so the CLI can show what
+    the agent is thinking before each tool call.
 
     Nothing prompts for it, and `configuration_v1_dict_from` always writes it —
     see `CLI_PLANNER`.
@@ -693,7 +687,7 @@ class TestDescribeConfigurationV1IsComprehensiveButNeverLeaksASecret:
                 {
                     "name": "Main",
                     "llm_provider": "p1",
-                    "planner_strategy": "react",
+                    "planner_strategy": "tool_use",
                     "skills": {"source": {"type": "local_dir", "paths": ["./skills"]}},
                 },
                 {

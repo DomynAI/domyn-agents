@@ -37,7 +37,6 @@ class Model(BaseLLMProvider):
     """A provider that records what it is asked and answers what it is told to."""
 
     model_name: str = "m"
-    supported_structured_outputs: list[Any] | None = None
     asked: list[list[LLMMessage]] = Field(default_factory=list)
     answer: str = "A red square."
     finish_reason: str | None = None

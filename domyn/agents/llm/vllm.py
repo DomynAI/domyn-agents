@@ -10,8 +10,6 @@ from domyn.agents.llm.base import (
     LLMMessage,
     LLMResponse,
     LLMToolCall,
-    StructuredOutput,
-    StructuredOutputType,
     ToolCallFunction,
     log_inference_request,
     log_inference_response,
@@ -39,13 +37,6 @@ class VLLMProvider(BaseLLMProvider):
         description="Seconds a call that is not streamed waits for the whole reply. None, "
         "the default, waits however long the model takes; a dead connection is still "
         "found by TCP keepalive.",
-    )
-    supported_structured_outputs: list[StructuredOutputType] | None = Field(
-        default=[
-            StructuredOutputType.LLGUIDANCE,
-            StructuredOutputType.GBNF,
-        ],
-        description="Supported structured output types",
     )
 
     # No `truncate_prompt_tokens`: vLLM's own default rejects a prompt that does
@@ -75,40 +66,9 @@ class VLLMProvider(BaseLLMProvider):
         if not self.name:
             self.name = self.model_name
 
-    def preprocess_structured_outputs(
-        self, structured_outputs: StructuredOutput | None = None
-    ) -> dict:
-        if structured_outputs is None:
-            structured_outputs_params = {}
-        else:
-            match structured_outputs.type:
-                case StructuredOutputType.LLGUIDANCE:
-                    structured_outputs_params = {
-                        "structured_outputs": {
-                            "grammar": structured_outputs.rules,
-                            "_backend": "guidance",
-                        }
-                    }
-                case StructuredOutputType.GBNF:
-                    structured_outputs_params = {
-                        "structured_outputs": {
-                            "grammar": structured_outputs.rules,
-                            "_backend": "xgrammar",
-                        }
-                    }
-                case StructuredOutputType.JSON_SCHEMA:
-                    raise NotImplementedError  # TODO: implement JSON_SCHEMA structured outputs
-                case _:
-                    raise ValueError(
-                        f"Unsupported structured output type: {structured_outputs.type}"
-                    )
-
-        return structured_outputs_params
-
     async def generate(
         self,
         messages: list[LLMMessage],
-        structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         logprobs: bool | None = None,
@@ -119,8 +79,6 @@ class VLLMProvider(BaseLLMProvider):
     ) -> LLMResponse:
         """Call vLLM API"""
         logger = get_logger()
-
-        structured_outputs_params = self.preprocess_structured_outputs(structured_outputs)
 
         start = time.time()
         headers = {
@@ -141,7 +99,7 @@ class VLLMProvider(BaseLLMProvider):
             "model": self.model_name,
             "messages": serialized_messages,
         }
-        payload = {**payload, **self.generation_params, **kwargs} | structured_outputs_params
+        payload = {**payload, **self.generation_params, **kwargs}
 
         if tools:
             payload["tools"] = tools
@@ -209,7 +167,6 @@ class VLLMProvider(BaseLLMProvider):
     async def generate_streaming(
         self,
         messages: list[LLMMessage],
-        structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         logprobs: bool | None = None,
@@ -220,8 +177,6 @@ class VLLMProvider(BaseLLMProvider):
     ) -> AsyncGenerator[LLMResponse, None]:
         """Call vLLM API with true token-by-token streaming."""
         logger = get_logger()
-
-        structured_outputs_params = self.preprocess_structured_outputs(structured_outputs)
 
         start = time.time()
         headers = {
@@ -244,7 +199,7 @@ class VLLMProvider(BaseLLMProvider):
             "stream": True,
             "stream_options": {"include_usage": True},
         }
-        payload = {**payload, **self.generation_params, **kwargs} | structured_outputs_params
+        payload = {**payload, **self.generation_params, **kwargs}
 
         if tools:
             payload["tools"] = tools

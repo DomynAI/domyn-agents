@@ -9,31 +9,9 @@ from domyn.agents.loader import load_application_from_config_new
 
 vllm_api_key = os.getenv("VLLM_API_KEY") or os.getenv("VLLM_API_KEY_DEFAULT")
 config = {
-    "context_managers": [
-        {
-            "name": "summary",
-            "type": "interactions_summary",
-            "prompting": {"type": "json_schema"},
-            "llm_provider": "qwen3",
-            "min_events_for_summary": 5,
-        }
-    ],
     "planner_strategies": [
-        {
-            "name": "basic",
-            "type": "react",
-            "max_iterations": 10,
-            "verbose": True,
-            "use_stop": False,
-            "context_manager": "summary",
-        },
-        {
-            "name": "with_stop",
-            "type": "react",
-            "max_iterations": 10,
-            "verbose": True,
-            "use_stop": True,
-        },
+        {"name": "basic", "type": "tool_use_thought", "max_iterations": 10},
+        {"name": "plain", "type": "tool_use", "max_iterations": 10},
     ],
     "llm_providers": [
         {
@@ -122,7 +100,7 @@ config = {
             "context_visibility": "standard",
             "llm_provider": "qwen32B",
             "tools": ["get_payment_info", "refund_payment"],
-            "planner_strategy": "with_stop",
+            "planner_strategy": "plain",
             "pre_hooks": ["print_start_agent_name"],
             "post_hooks": ["print_end_agent_name"],
         },
@@ -171,21 +149,7 @@ async def test_mcp_tools_can_be_configured_via_name_or_uid_under_subagent():
             }
         ],
         "planner_strategies": [
-            {
-                "name": "react",
-                "type": "react",
-                "max_iterations": 10,
-                "verbose": True,
-                "use_stop": False,
-            }
-        ],
-        "context_managers": [
-            {
-                "name": "summary",
-                "type": "interactions_summary",
-                "prompting": {"type": "json_schema"},
-                "llm_provider": "qwen32B",
-            }
+            {"name": "tool_use_thought", "type": "tool_use_thought", "max_iterations": 10}
         ],
         "tools": [
             {
@@ -207,8 +171,7 @@ async def test_mcp_tools_can_be_configured_via_name_or_uid_under_subagent():
                 "description": "Specialist in market data analysis",
                 "instruction": "You specialize in market data analysis using available tools.",
                 "llm_provider": "qwen32B",
-                "context_manager": "summary",
-                "planner_strategy": "react",
+                "planner_strategy": "tool_use_thought",
                 "context_visibility": "standard",
                 "tools": ["silver_uid_456", "test_tool_b"],  # Mixed: uid and name reference
             },
@@ -217,8 +180,7 @@ async def test_mcp_tools_can_be_configured_via_name_or_uid_under_subagent():
                 "description": "Expert assistant with MCP tools",
                 "instruction": "You are an expert assistant aiding users with their requests. Use the available tools to gather information and provide accurate responses.",
                 "llm_provider": "qwen32B",
-                "context_manager": "summary",
-                "planner_strategy": "react",
+                "planner_strategy": "tool_use_thought",
                 "context_visibility": "global",
                 "tools": ["fetch", "test2"],  # Reference by name
                 "sub_agents": ["MarketAnalyst"],

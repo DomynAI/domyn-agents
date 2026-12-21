@@ -240,7 +240,7 @@ async def test_rest_post_function_tool_call_from_config():
     assert json.loads(route.calls[0].request.content) == {"field": "test"}
 
 
-invocation_schema_test_cases = [
+parameters_schema_test_cases = [
     (
         [{"name": "param1", "type": "str", "description": "A string parameter"}],
         {
@@ -402,9 +402,9 @@ invocation_schema_test_cases = [
 ]
 
 
-@pytest.mark.parametrize("body, expected_schema", invocation_schema_test_cases)
+@pytest.mark.parametrize("body, expected_schema", parameters_schema_test_cases)
 @pytest.mark.asyncio
-async def test_rest_function_tool_invocation_schema(body: dict, expected_schema: dict):
+async def test_rest_function_tool_parameters_schema(body: dict, expected_schema: dict):
     tool = RestFunctionTool.from_config(
         {
             "name": "Test REST Tool",
@@ -415,6 +415,6 @@ async def test_rest_function_tool_invocation_schema(body: dict, expected_schema:
         }
     )
 
-    schema = tool.invocation_json_schema
+    schema = tool.tool_definition["function"]["parameters"]
     Draft202012Validator.check_schema(schema)
-    assert schema["properties"]["arguments"] == expected_schema
+    assert schema == {"type": "object", **expected_schema}

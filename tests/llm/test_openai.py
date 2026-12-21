@@ -197,7 +197,7 @@ class TestOpenAIProvider:
 
         respx.post(OPENAI_URL).mock(return_value=httpx.Response(200, json=mock_response_data))
 
-        response = await self.provider.generate(messages, structured_outputs=None)
+        response = await self.provider.generate(messages)
 
         assert isinstance(response, LLMResponse)
         assert response.content == "Hi there!"
@@ -225,7 +225,7 @@ class TestOpenAIProvider:
 
         respx.post(OPENAI_URL).mock(return_value=httpx.Response(200, json=mock_response_data))
 
-        response = await self.provider.generate(messages, structured_outputs=None)
+        response = await self.provider.generate(messages)
 
         assert response.content == ""
         assert len(response.tool_calls) == 1
@@ -244,7 +244,7 @@ class TestOpenAIProvider:
         )
 
         with pytest.raises(httpx.HTTPStatusError):
-            await self.provider.generate(messages, structured_outputs=None)
+            await self.provider.generate(messages)
 
     @pytest.mark.asyncio
     @respx.mock
@@ -400,7 +400,7 @@ class TestOpenAIProvider:
         route = respx.post(OPENAI_URL).mock(return_value=httpx.Response(401, text="Unauthorized"))
 
         with pytest.raises(httpx.HTTPStatusError):
-            await provider.generate(messages, structured_outputs=None)
+            await provider.generate(messages)
 
         assert route.called
 
@@ -431,7 +431,7 @@ class TestOpenAIProvider:
             LLMMessage(role="tool", content="Sunny", tool_call_id="call_001"),
         ]
 
-        await self.provider.generate(messages, structured_outputs=None)
+        await self.provider.generate(messages)
 
         input_items = captured["body"]["input"]
         assert input_items[0] == {"role": "user", "content": "Hi"}

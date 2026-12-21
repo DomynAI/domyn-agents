@@ -6,21 +6,12 @@ from unittest.mock import Mock
 import pytest
 from pydantic import Field
 
-from domyn.agents.llm import BaseLLMProvider, LLMMessage, LLMResponse, StructuredOutputType
+from domyn.agents.llm import BaseLLMProvider, LLMMessage, LLMResponse
 from domyn.agents.registry import LLMProviderRegistry, get_llm_registry
 
 
 class MockLLMProvider(BaseLLMProvider):
     """Mock LLM provider for testing."""
-
-    supported_structured_outputs: list[StructuredOutputType] | None = Field(
-        default=[
-            StructuredOutputType.JSON_SCHEMA,
-            StructuredOutputType.LLGUIDANCE,
-            StructuredOutputType.GBNF,
-            StructuredOutputType.LARK,
-        ]
-    )
 
     def __init__(self, model_name: str = "test_model", name: str = "test_provider"):
         super().__init__(model_name=model_name, name=name)

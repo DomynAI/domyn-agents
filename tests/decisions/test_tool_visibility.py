@@ -202,7 +202,6 @@ class TestTheFilterReachesTheRequest:
             type: str = "mock"
             name: str = "m"
             model_name: str = "m"
-            supported_structured_outputs: None = None
 
             async def generate(self, messages, **kwargs):
                 pass

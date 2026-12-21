@@ -21,7 +21,6 @@ from pydantic import Field, PrivateAttr, field_validator
 from domyn.agents.llm.base import (
     LLMMessage,
     LLMResponse,
-    StructuredOutput,
     hoist_system_messages,
 )
 from domyn.agents.llm.engines import (
@@ -133,7 +132,6 @@ class LocalProvider(VLLMProvider):
     async def generate(
         self,
         messages: list[LLMMessage],
-        structured_outputs: StructuredOutput | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         logprobs: bool | None = None,
@@ -145,7 +143,6 @@ class LocalProvider(VLLMProvider):
         self._require_server()
         return await super().generate(
             hoist_system_messages(messages),
-            structured_outputs,
             tools,
             tool_choice,
             logprobs,

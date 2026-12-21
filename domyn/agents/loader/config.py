@@ -11,12 +11,10 @@ from domyn.agents.hooks import FunctionHook, HookFactory, HookPhase
 from domyn.agents.llm import BaseLLMProvider
 from domyn.agents.loader import load_from_file
 from domyn.agents.logger import get_logger
-from domyn.agents.planner_strategy import ReactPlannerStrategy, ToolUsePlannerStrategy
-from domyn.agents.planner_strategy.context_management.full_messages import FullMessageContext
-from domyn.agents.planner_strategy.context_management.summary import (
-    OldEventsSummaryContext,
-    PreviousAgentsSummaryContext,
-    PreviousInteractionsSummaryContext,
+from domyn.agents.planner_strategy import ToolUsePlannerStrategy
+from domyn.agents.planner_strategy.context_management.tool_use import (
+    ToolUseContextManager,
+    ToolUseWithThoughtContextManager,
 )
 from domyn.agents.registry import (
     get_agent_registry,
@@ -55,7 +53,7 @@ class ConfigurationV1(BaseModel):
         description="All hooks (agent and tool, pre and post identified by triggers).",
     )
     llm_providers: list[BaseLLMProvider] = []
-    planner_strategies: list[ReactPlannerStrategy | ToolUsePlannerStrategy] = []
+    planner_strategies: list[ToolUsePlannerStrategy] = []
     mcp_servers: list[Any] = Field(
         default_factory=list,
         description="MCP server configurations for auto-fetching tools",
@@ -83,12 +81,7 @@ class ConfigurationV1(BaseModel):
             "many tools at once, which the 1:1 Tool.from_config path cannot express."
         ),
     )
-    context_manager: list[
-        FullMessageContext
-        | OldEventsSummaryContext
-        | PreviousAgentsSummaryContext
-        | PreviousInteractionsSummaryContext
-    ] = []
+    context_manager: list[ToolUseContextManager | ToolUseWithThoughtContextManager] = []
     entrypoint: str = Field(description="Name of the entrypoint agent")
     final: bool = Field(
         default=False,
@@ -440,7 +433,7 @@ class ConfigurationV1(BaseModel):
     def _customize_planner_strategy_schema_properties(
         cls, planner_strategy_schema: dict[str, Any]
     ) -> None:
-        """Customize planner strategy schema properties to specify prompting should only be strings."""
+        """Customize planner strategy schema properties to name context managers by string."""
         # Handle planner strategies with anyOf structure (multiple planner strategy types)
         if "anyOf" in planner_strategy_schema:
             for strategy_type in planner_strategy_schema["anyOf"]:
@@ -453,8 +446,7 @@ class ConfigurationV1(BaseModel):
 
     @classmethod
     def _customize_planner_strategy_properties(cls, properties: dict[str, Any]) -> None:
-        """Customize planner strategy properties to only accept string references for prompting."""
-        # Remove prompt_builder since config uses prompting string references
+        """Customize planner strategy properties to name a context manager of context_managers."""
         properties.pop("context_manager", None)
 
         properties["context_manager"] = {
@@ -608,7 +600,7 @@ class ConfigurationV1(BaseModel):
                 tool_schema = clean_schema["properties"]["tools"]["items"]
                 cls._customize_tool_schema_properties(tool_schema)
 
-            # Customize planner strategies properties to specify prompting should be strings
+            # Customize planner strategies properties to name context managers by string
             if (
                 "planner_strategies" in clean_schema["properties"]
                 and "items" in clean_schema["properties"]["planner_strategies"]
@@ -839,14 +831,6 @@ class ConfigurationV1(BaseModel):
         context_managers = {}
         for context_manager_config in config_dict.get("context_managers", []):
             from domyn.agents.planner_strategy import ContextManagerFactory
-
-            if "llm_provider" in context_manager_config:
-                new_provider = llm_providers.get(context_manager_config["llm_provider"])
-                if new_provider is None:
-                    raise ValueError(
-                        f"LLM Provider {context_manager_config['llm_provider']} not found in configuration"
-                    )
-                context_manager_config["llm_provider"] = new_provider
 
             context_manager = ContextManagerFactory.from_config(
                 context_manager_config,

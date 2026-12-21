@@ -8,8 +8,6 @@ description: "Keep a long conversation within the model's context window by drop
 
 A model reads a limited amount of text per request, its **context window**. An agent sends the whole conversation on every model call, so a long conversation, or a few large tool outputs, eventually outgrows it, and the provider rejects the request. Compaction shortens the conversation before that happens. By default (the `agentic` [strategy](#strategies)) the model does it itself: it is given a `compact_context` tool and told when its context is filling up, so it can drop or summarize the tool calls it is done with (see [Letting the model choose](#letting-the-model-choose)). When a request reaches the threshold anyway, the conversation is compacted automatically: old tool outputs are replaced with a one-line note, and, if that is not enough, the model summarizes the older part of the conversation. When a request is rejected anyway, it compacts and sends it again.
 
-Compaction runs in the `tool_use` and `tool_use_thought` [planner strategies](planner-strategies.md), not in `react`.
-
 ## When it happens
 
 Compaction needs to know the window. Set `context_window` on the [LLM provider](llm-providers.md) to declare it. Without it, the agent asks the provider before each turn: vLLM, OpenRouter, Anthropic and a gateway that publishes it report it, and for OpenAI and Cerebras, which do not, a catalogue shipped with the package has it. When nothing answers, nothing is compacted automatically until the provider rejects a request as too long (see below). The [interactive CLI](../cli/configuration.md) assumes 150,000 tokens when it cannot find out, and raises that to the size of any larger request the model takes, its answer included. An assumed window refuses nothing (below), and once the model has gone past it nothing is compacted against it either, as it is then only a size the window is not below, and `/context` shows no threshold, unless `max_context_tokens` (below) is set with the `two_phase` strategy, which still compacts at its size: a rejection decides, and the window it states replaces the assumption; one that states none makes the assumed window compact again.
@@ -133,7 +131,7 @@ planner_strategies:
       keep_recent_tokens: 4000
 ```
 
-An unknown `strategy` name falls back to `agentic`, the default, with a warning in the log. A `react` strategy declared with a `compactor` is rejected when the file is loaded.
+An unknown `strategy` name falls back to `agentic`, the default, with a warning in the log.
 
 ### In the interactive CLI
 

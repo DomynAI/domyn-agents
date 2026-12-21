@@ -332,8 +332,6 @@ class ConfigParam(Param):
 class BaseTool(BaseModel):
     """Base class for all tools in the domyn agents framework."""
 
-    name_string: ClassVar[str] = "name"
-    parameters_string: ClassVar[str] = "arguments"
     # register subclasses
     _registry: ClassVar[dict[str, type["BaseTool"]]] = {}
     type: Literal["BaseTool"] = "BaseTool"

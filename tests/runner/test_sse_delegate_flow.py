@@ -423,7 +423,7 @@ async def test_sse_delegate_streaming_response():
 @pytest.mark.asyncio
 async def test_sse_delegate_as_subagent():
     """DelegateAgent used as a sub-agent: Runner receives AGENT_END from it."""
-    from domyn.agents.llm import BaseLLMProvider, LLMMessage, LLMResponse, StructuredOutputType
+    from domyn.agents.llm import BaseLLMProvider, LLMMessage, LLMResponse
 
     relay = _RelaySimulator(
         rounds=[
@@ -449,7 +449,6 @@ async def test_sse_delegate_as_subagent():
         type: str = "mock"
         name: str = "mock"
         model_name: str = "mock"
-        supported_structured_outputs: None = None
         _call: int = 0
 
         async def generate(self, messages: Any, **kwargs: Any) -> LLMResponse:
@@ -845,7 +844,6 @@ class _RootHandoffLLM(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
     _call: int = 0
 
     async def generate(self, messages: Any, **kwargs: Any) -> LLMResponse:
@@ -879,7 +877,6 @@ class _FinalLLM(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
 
     async def generate(self, messages: Any, **kwargs: Any) -> LLMResponse:
         return LLMResponse(

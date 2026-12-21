@@ -116,21 +116,6 @@ class DelegateTool(BaseTool):
             },
         }
 
-    @property
-    def invocation_json_schema(self) -> dict[str, Any]:
-        required = self.required_params or list(self.tool_parameters.keys())
-        return {
-            "properties": {
-                self.name_string: {"const": self.tool_name, "type": "string"},
-                self.parameters_string: {
-                    "properties": self.tool_parameters,
-                    "required": required,
-                },
-            },
-            "required": [self.parameters_string],
-            "description": self.tool_description,
-        }
-
     def required_param_names(self) -> set[str]:
         return set(self.required_params or self.tool_parameters.keys())
 

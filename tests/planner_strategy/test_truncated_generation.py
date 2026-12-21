@@ -176,7 +176,6 @@ async def test_the_planner_passes_the_right_advice(planner: str) -> None:
         type: str = "m"
         name: str = "m"
         model_name: str = "m"
-        supported_structured_outputs: None = None
         _n: int = PrivateAttr(default=0)
         _seen: list = PrivateAttr(default_factory=list)
 

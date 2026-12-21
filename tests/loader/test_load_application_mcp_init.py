@@ -21,7 +21,6 @@ class _MockLLMProvider(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock-llm"
     model_name: str = "mock-model"
-    supported_structured_outputs: None = None
 
     async def generate(self, messages: LLMMessage, **kwargs):
         pass
@@ -43,14 +42,14 @@ def _base_config() -> dict:
                 "url": "http://test.com",
             }
         ],
-        "planner_strategies": [{"name": "react", "type": "react"}],
+        "planner_strategies": [{"name": "tool_use_thought", "type": "tool_use_thought"}],
         "agents": [
             {
                 "name": "TestAgent",
                 "description": "Test agent",
                 "instruction": "Test",
                 "llm_provider": "mock-llm",
-                "planner_strategy": "react",
+                "planner_strategy": "tool_use_thought",
             }
         ],
     }
@@ -130,14 +129,14 @@ async def test_mcp_init_false_skips_for_all_subagents():
             "description": "Sub-agent",
             "instruction": "Sub",
             "llm_provider": "mock-llm",
-            "planner_strategy": "react",
+            "planner_strategy": "tool_use_thought",
         },
         {
             "name": "TestAgent",
             "description": "Root agent",
             "instruction": "Root",
             "llm_provider": "mock-llm",
-            "planner_strategy": "react",
+            "planner_strategy": "tool_use_thought",
             "sub_agents": ["SubAgent"],
         },
     ]

@@ -31,7 +31,6 @@ class _BlockThenAnswer(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
 
     def __init__(self) -> None:
         super().__init__(model_name="mock")

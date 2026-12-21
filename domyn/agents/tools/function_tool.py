@@ -218,33 +218,6 @@ class FunctionTool(BaseTool):
         self.declaration.description = value
 
     @property
-    def invocation_json_schema(self) -> dict[str, Any]:
-        """Generate a JSON schema for the function parameters."""
-        parameters_schema = {
-            "properties": {},
-            "required": [],
-        }
-
-        for param in self.declaration.parameters:
-            param_schema = {
-                "description": param.description,
-                **python_type_to_json_type(param.type),
-            }
-
-            parameters_schema["properties"][param.name] = param_schema
-            if param.is_required:
-                parameters_schema["required"].append(param.name)
-        schema = {
-            "properties": {
-                self.name_string: {"const": self.name, "type": "string"},
-                self.parameters_string: parameters_schema,
-            },
-            "required": [self.parameters_string],
-            "description": self.description,
-        }
-        return schema
-
-    @property
     def tool_definition(self) -> dict[str, Any]:
         """Return OpenAI-compatible tool definition for native tool calling."""
         parameters_schema: dict[str, Any] = {
@@ -270,17 +243,6 @@ class FunctionTool(BaseTool):
                 "parameters": parameters_schema,
             },
         }
-
-    @property
-    def namespaced_invocation_json_schema(self) -> dict[str, Any]:
-        """Generate a JSON schema for the function parameters with namespacing.
-        Using '.' as namespace separator as per SEP-986 https://github.com/modelcontextprotocol/modelcontextprotocol/issues/986
-        """
-        schema = self.invocation_json_schema
-        schema["properties"][self.name_string]["const"] = (
-            f"{self.group or 'base-group'}.{self.name}"
-        )
-        return schema
 
     async def execute(self, **kwargs: Any) -> ToolResult:
         """Execute the function with given parameters."""

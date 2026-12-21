@@ -74,7 +74,6 @@ class _ToolThenAnswer(BaseLLMProvider):
     type: str = "tool-then-answer"
     name: str = "tool-then-answer"
     model_name: str = "tool-then-answer"
-    supported_structured_outputs: list[Any] | None = None
     rounds: int = 2
     calls: int = 0
     seen: list[list[str]] = Field(default_factory=list)
@@ -393,7 +392,6 @@ def _bare_agent(name: str) -> Agent:
         type: str = "silent"
         name: str = "silent"
         model_name: str = "silent"
-        supported_structured_outputs: None = None
 
         async def generate(self, messages: Any, **kwargs: Any) -> Any:  # pragma: no cover
             raise NotImplementedError

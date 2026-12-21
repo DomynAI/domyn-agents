@@ -8,8 +8,6 @@ from domyn.agents.llm.base import (
     LLMMessage,
     LLMResponse,
     LLMToolCall,
-    StructuredOutput,
-    StructuredOutputType,
     TokenUsage,
     ToolCallFunction,
 )
@@ -146,8 +144,6 @@ __all__ = [
     "LocalProvider",
     "OpenAIProvider",
     "OpenRouterProvider",
-    "StructuredOutput",
-    "StructuredOutputType",
     "TokenUsage",
     "ToolCallFunction",
     "VLLMProvider",

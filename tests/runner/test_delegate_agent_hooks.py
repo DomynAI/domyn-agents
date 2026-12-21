@@ -23,7 +23,7 @@ from domyn.agents import Runner
 from domyn.agents.agents import Agent, DelegateAgent
 from domyn.agents.core import AgentAction, BaseEvent, ExecutionEventType, InteractionContext, Part
 from domyn.agents.hooks import FunctionHook, HookPhase, HookType
-from domyn.agents.llm import BaseLLMProvider, LLMMessage, LLMResponse, StructuredOutputType
+from domyn.agents.llm import BaseLLMProvider, LLMMessage, LLMResponse
 from domyn.agents.runner import RunnerTransport
 
 # ---------------------------------------------------------------------------
@@ -85,7 +85,6 @@ class _MockLLMProvider(BaseLLMProvider):
     type: str = "mock"
     name: str = "mock"
     model_name: str = "mock"
-    supported_structured_outputs: None = None
 
     async def generate(self, messages: LLMMessage, **kwargs: Any) -> LLMResponse:
         return LLMResponse(content="", raw_response=None)
