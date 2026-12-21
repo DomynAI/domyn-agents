@@ -12,6 +12,8 @@ WebSocket-specific code lives in the channel, not here.  The adapter:
     relay sends a tool call to the adapter running the graph that made it, with that
     invocation's own *emit_priority*. The relay is also bound when the adapter is
     constructed, for a call made outside an invocation.
+  - Hands the ``run_config`` a delegating agent forwarded to the graph as
+    ``config["configurable"]["run_config"]``.
 """
 
 import asyncio
@@ -115,8 +117,11 @@ class LangGraphAdapter:
     ) -> None:
         """Schedule execution of one AGENT_START event.
 
-        *run_config* is accepted for the ``FrameworkAdapter`` contract and not used
-        yet: nothing hands it to the graph.
+        *run_config* is the turn's: what the delegating agent forwarded beside the
+        event. The graph gets a copy as ``config["configurable"]["run_config"]``
+        (empty when nothing was forwarded), which every node and tool taking a
+        ``RunnableConfig`` reads. Nested as one dict, LangChain does not copy it
+        into run metadata, so callbacks and traces do not see it.
         """
         request_id = event.event_id or ""
         if not request_id:
@@ -165,6 +170,7 @@ class LangGraphAdapter:
                 metadata,
                 emit,
                 emit_priority,
+                run_config,
             )
 
         spawn_invocation(
@@ -301,6 +307,7 @@ class LangGraphAdapter:
         metadata: dict[str, Any],
         emit: EmitFn,
         emit_priority: EmitPriorityFn,
+        run_config: dict[str, Any] | None = None,
     ) -> None:
         """Invoke the LangGraph runnable and stream events."""
         # Lazy import: langchain-core is optional
@@ -331,7 +338,13 @@ class LangGraphAdapter:
                     # conversation's state to load/save, so multi-turn history
                     # silently never persists across separate invoke() calls
                     # for the same platform conversation_id.
-                    "configurable": {"thread_id": conversation_id},
+                    # The forwarded run_config, nested so that LangChain does not
+                    # copy it into run metadata (only top-level primitives are),
+                    # and copied so the graph cannot change the server's dict.
+                    "configurable": {
+                        "thread_id": conversation_id,
+                        "run_config": dict(run_config or {}),
+                    },
                     "callbacks": [handler],
                     "metadata": {**metadata, "request_id": request_id},
                 },

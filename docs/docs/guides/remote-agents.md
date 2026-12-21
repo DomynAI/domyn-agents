@@ -298,7 +298,20 @@ def notify(message: str, run_config: dict) -> str:
     ...
 ```
 
-It is not stored with the conversation and is not in any event the agent sends back. A caller that sends none (`isolated` or `scoped`) gives the turn an empty `run_config`. A LangGraph graph is not given it.
+It is not stored with the conversation and is not in any event the agent sends back. A caller that sends none (`isolated` or `scoped`) gives the turn an empty `run_config`.
+
+A [LangGraph graph](#langgraph-graphs) gets it in its `RunnableConfig`, as `config["configurable"]["run_config"]` (empty when the caller sends none). A node or a tool reads it by taking a `config` parameter:
+
+```python
+from langchain_core.runnables import RunnableConfig
+
+
+def notify(state: GraphState, config: RunnableConfig) -> GraphState:
+    token = config["configurable"]["run_config"].get("push_token")
+    ...
+```
+
+It is not in the graph's checkpoints, nor in the run metadata the callbacks and traces see, nor in any event sent back.
 
 ### LangGraph graphs
 
