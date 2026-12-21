@@ -1086,3 +1086,91 @@ class TestALocalModel:
         assert [t.channel_id for t in sup.serving] == ["a"]
         assert "space s-b (b): not started" in output.export_text()
         await sup.close()
+
+    # What the serve command passes as `prepare` (`_prepare_local_async`), with the engine
+    # replaced: a space it cannot prepare while serving is reported in the supervisor's own
+    # line, with the engine's message, and only once however often it is tried again. It
+    # used to print the message apart and leave the reason as `Exit`.
+
+    MESSAGE = "Domyn Edge is already running with bf16, and this configuration asks for q4_k_m."
+
+    @pytest.fixture
+    def engine(self, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+        """The agents the engine was asked to prepare: the first is, later ones fail."""
+        from domyn.agents.cli.commands.serve import command as serve_command
+        from domyn.agents.llm.engines.errors import LocalEngineError
+
+        asked: list[Any] = []
+
+        async def prepare_local_providers(obj: Any, *_args: Any) -> list[Any]:
+            asked.append(obj)
+            if len(asked) > 1:
+                raise LocalEngineError(self.MESSAGE)
+            obj.llm_provider.url = LOCAL_URL
+            return []
+
+        monkeypatch.setattr(serve_command, "prepare_local_providers", prepare_local_providers)
+        return asked
+
+    @staticmethod
+    def _output(monkeypatch: pytest.MonkeyPatch) -> Console:
+        """What both the supervisor and the serve command print, recorded."""
+        from domyn.agents.cli.commands.serve import command as serve_command
+
+        output = Console(record=True, width=300)
+        monkeypatch.setattr(serve_command, "console", output)
+        return output
+
+    @staticmethod
+    def _served_by_the_command(agent: Path, targets: Path, output: Console) -> TargetsSupervisor:
+        from domyn.agents.cli.commands.serve.command import _prepare_local_async
+
+        return TestALocalModel._supervisor(agent, targets, _prepare_local_async, output)
+
+    @pytest.mark.asyncio
+    async def test_a_space_added_says_why_it_is_not_started(
+        self,
+        files: tuple[Path, Path],
+        engine: list[Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        agent, targets = files
+        self._write(targets, "a")
+        output = self._output(monkeypatch)
+        sup = self._served_by_the_command(agent, targets, output)
+        await sup.start()
+
+        self._write(targets, "a", "b")
+        await sup.reload()
+
+        shown = " ".join(output.export_text().split())
+        assert [t.channel_id for t in sup.serving] == ["a"]
+        assert f"space s-b (b): not started: {self.MESSAGE}" in shown
+        assert shown.count(self.MESSAGE) == 1
+        await sup.close()
+
+    @pytest.mark.asyncio
+    async def test_a_space_started_again_at_every_poll_says_why_once(
+        self,
+        files: tuple[Path, Path],
+        engine: list[Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        agent, targets = files
+        self._write(targets, "a")
+        output = self._output(monkeypatch)
+        sup = self._served_by_the_command(agent, targets, output)
+        sup._poll_seconds = 0.01
+        await sup.start()
+        running = asyncio.create_task(sup.run())
+
+        sup._running["a"].task.cancel()  # its connection ended: started again every poll
+        await _until(lambda: len(engine) >= 4)
+
+        shown = " ".join(output.export_text().split())
+        assert len(engine) >= 4 and sup.serving == []
+        assert f"space s-a (a): not started again: {self.MESSAGE}" in shown
+        assert shown.count(self.MESSAGE) == 1
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+        await sup.close()

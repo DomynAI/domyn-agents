@@ -193,21 +193,24 @@ def _local_engine_scope(allow_download: bool, stop_on_exit: bool) -> Iterator[No
 
 
 async def _prepare_local_async(obj: Any) -> None:
-    """Prepare the local providers of a loaded agent, or exit 1 saying what to do."""
+    """Prepare the local providers of a loaded agent. Raises ``LocalEngineError`` saying
+    what to do: at startup the process ends with it (``_run_until_stopped``), and a space
+    the supervisor starts later reports it and the others go on."""
     if not local_providers(obj):
         return
-    try:
-        _servers.extend(
-            await prepare_local_providers(obj, console, Theme.build(allow_animation=False), _policy)
-        )
-    except LocalEngineError as exc:
-        console.print(f"  {exc}", markup=False, highlight=False, style="red")
-        raise typer.Exit(1) from exc
+    _servers.extend(
+        await prepare_local_providers(obj, console, Theme.build(allow_animation=False), _policy)
+    )
 
 
 def _prepare_local(obj: Any) -> None:
-    if local_providers(obj):
+    if not local_providers(obj):
+        return
+    try:
         asyncio.run(_prepare_local_async(obj))
+    except LocalEngineError as exc:
+        console.print(f"[red]ERROR:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(1) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -869,6 +872,10 @@ def _run_until_stopped(main: Callable[[], Coroutine[Any, Any, None]]) -> None:
         asyncio.run(main())
     except TargetSetupError as exc:
         console.print(f"[red]ERROR:[/red] {exc}", soft_wrap=True)
+        raise typer.Exit(1) from exc
+    except LocalEngineError as exc:
+        # A local model that cannot be prepared at startup (`_prepare_local_async`).
+        console.print(f"[red]ERROR:[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(1) from exc
     except KeyboardInterrupt:
         console.print("\n[dim]Stopped.[/dim]")

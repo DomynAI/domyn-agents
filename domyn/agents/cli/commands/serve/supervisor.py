@@ -623,7 +623,10 @@ async def _close(channel: Any) -> None:
 
 def _named(exc: BaseException) -> str:
     from domyn.agents.integrations.domyn_platform_sdk import PlatformSDKNotInstalledError
+    from domyn.agents.llm.engines.errors import LocalEngineError
 
-    if isinstance(exc, PlatformSDKNotInstalledError):
+    # Written for the person running the command, with no customer data: a local model
+    # that cannot be prepared says what to do (`domyn engine stop`, a download to allow).
+    if isinstance(exc, PlatformSDKNotInstalledError | LocalEngineError):
         return str(exc)
     return type(exc).__name__

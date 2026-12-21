@@ -1589,3 +1589,75 @@ class TestTargetsFile:
             _serve_multi(str(yaml_file), max_concurrency=4, targets_file=tmp_path / "t.yaml")
         assert _exit_code(exc_info) == 1
         build_channel.assert_not_called()
+
+
+class TestALocalModelThatCannotBePreparedAtStartup:
+    """At startup a local model that cannot be prepared ends the process with exit code 1
+    and the engine's message, whichever way the agent is served. `_prepare_local_async`
+    only raises: a space the supervisor starts later reports it and the others go on."""
+
+    MESSAGE = "Domyn Edge is not installed (missing: [model]). Run `domyn engine install`."
+
+    @staticmethod
+    def _output(monkeypatch: pytest.MonkeyPatch) -> Any:
+        from rich.console import Console
+
+        from domyn.agents.cli.commands.serve import command as serve_command
+
+        output = Console(record=True, width=300)
+        monkeypatch.setattr(serve_command, "console", output)
+        return output
+
+    def test_a_service_on_the_event_loop_exits_saying_why(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from domyn.agents.cli.commands.serve.command import _run_until_stopped
+        from domyn.agents.llm.engines.errors import LocalEngineError
+
+        output = self._output(monkeypatch)
+
+        async def main() -> None:
+            raise LocalEngineError(self.MESSAGE)
+
+        with pytest.raises(_ExitExc) as exc_info:
+            _run_until_stopped(main)
+
+        assert _exit_code(exc_info) == 1
+        # Brackets in the message are printed, not read as markup.
+        assert f"ERROR: {self.MESSAGE}" in output.export_text()
+
+    def test_the_rest_server_exits_saying_why(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from domyn.agents.cli.commands.serve import command as serve_command
+        from domyn.agents.llm.engines.errors import LocalEngineError
+
+        output = self._output(monkeypatch)
+
+        async def prepare_local_providers(*_args: Any) -> list[Any]:
+            raise LocalEngineError(self.MESSAGE)
+
+        monkeypatch.setattr(serve_command, "local_providers", lambda _obj: [object()])
+        monkeypatch.setattr(serve_command, "prepare_local_providers", prepare_local_providers)
+
+        with pytest.raises(_ExitExc) as exc_info:
+            serve_command._prepare_local(object())
+
+        assert _exit_code(exc_info) == 1
+        assert f"ERROR: {self.MESSAGE}" in output.export_text()
+
+    @pytest.mark.asyncio
+    async def test_preparing_only_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from domyn.agents.cli.commands.serve import command as serve_command
+        from domyn.agents.llm.engines.errors import LocalEngineError
+
+        output = self._output(monkeypatch)
+
+        async def prepare_local_providers(*_args: Any) -> list[Any]:
+            raise LocalEngineError(self.MESSAGE)
+
+        monkeypatch.setattr(serve_command, "local_providers", lambda _obj: [object()])
+        monkeypatch.setattr(serve_command, "prepare_local_providers", prepare_local_providers)
+
+        with pytest.raises(LocalEngineError):
+            await serve_command._prepare_local_async(object())
+
+        assert output.export_text() == ""
