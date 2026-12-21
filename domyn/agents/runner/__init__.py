@@ -831,20 +831,20 @@ def _proposed_pattern(tool: Any, request: ApprovalRequest) -> str | None:
 
 
 def _pattern_to_remember(
-    tool: Any, tool_call: ApprovalRequest, pattern_asked_by_user: str
+    tool: Any, tool_call: ApprovalRequest, requested_pattern: str
 ) -> str | None:
     """The pattern asked for in the answer (``remember_pattern``), if it may be remembered.
 
     Only the pattern suggested to the user for this call, or a narrower one covering it:
     the answer can come from a client of a server, not from the person who saw the suggestion.
     """
-    pattern_suggested_to_user = _proposed_pattern(tool, tool_call)
-    if pattern_suggested_to_user is None:
+    suggested_pattern = _proposed_pattern(tool, tool_call)
+    if suggested_pattern is None:
         reason = "the tool suggests no pattern"
     elif pattern_asked_within_suggested(
-        pattern_asked_by_user, pattern_suggested_to_user
-    ) and pattern_covers_tool_call(pattern_asked_by_user, tool_call):
-        return pattern_asked_by_user
+        requested_pattern, suggested_pattern
+    ) and pattern_covers_tool_call(requested_pattern, tool_call):
+        return requested_pattern
     else:
         reason = "it is not the suggested pattern nor a narrower one"
     get_logger().warning(
@@ -852,8 +852,7 @@ def _pattern_to_remember(
         "only this call is remembered"
     )
     get_logger().debug(
-        f"approval: pattern '{pattern_asked_by_user}' refused, "
-        f"suggested '{pattern_suggested_to_user}'"
+        f"approval: pattern '{requested_pattern}' refused, suggested '{suggested_pattern}'"
     )
     return None
 
@@ -2335,12 +2334,10 @@ class Runner:
                     user_id=state.user_id,
                     conversation_id=state.conversation_id,
                 )
-                pattern_asked_by_user = getattr(
-                    tool_feedback_input.action, "remember_pattern", None
-                )
+                requested_pattern = getattr(tool_feedback_input.action, "remember_pattern", None)
                 pattern_to_remember = (
-                    _pattern_to_remember(tool, grant_request, pattern_asked_by_user)
-                    if pattern_asked_by_user
+                    _pattern_to_remember(tool, grant_request, requested_pattern)
+                    if requested_pattern
                     else None
                 )
                 stored = await self.approval_policy.remember(

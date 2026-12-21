@@ -296,6 +296,26 @@ class TestScopeIsolation:
         policy = ApprovalPolicy(stores=[ConversationApprovalStore()])
         assert await policy.remember(_request(), ApprovalScope.USER, _Context()) is False
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pattern", ["*", "$ *", "$ ./*", "run_command command=rm *"])
+    async def test_remember_keeps_the_call_alone_for_a_pattern_it_refuses(
+        self, pattern: str
+    ) -> None:
+        """An application calling it directly, past the runner's checks, cannot
+        store a pattern that is wildcards only or misses the call."""
+        store = InMemoryApprovalStore()
+        policy = ApprovalPolicy(stores=[store])
+        assert await policy.remember(_request(), ApprovalScope.USER, pattern=pattern) is True
+        assert await store.is_granted(_request())
+        assert not await store.is_granted(_request("run_command command=git push"))
+
+    @pytest.mark.asyncio
+    async def test_remember_stores_a_pattern_that_covers_the_call(self) -> None:
+        store = InMemoryApprovalStore()
+        policy = ApprovalPolicy(stores=[store])
+        await policy.remember(_request(), ApprovalScope.USER, pattern="run_command command=git *")
+        assert await store.is_granted(_request("run_command command=git push"))
+
     def test_available_scopes_lists_only_backed_ones(self) -> None:
         policy = ApprovalPolicy(stores=[ConversationApprovalStore()])
         assert policy.available_scopes() == [ApprovalScope.CONVERSATION]

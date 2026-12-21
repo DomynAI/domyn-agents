@@ -189,30 +189,29 @@ def pattern_covers_tool_call(pattern: str, tool_call: ApprovalRequest) -> bool:
 def pattern_is_wildcards_only(pattern: str) -> bool:
     """Whether a pattern has no letter or digit outside its wildcards.
 
-    ``*``, ``$ *`` and ``* *`` approve every call of their tool.
+    ``*``, ``$ *`` and ``* *`` approve every call of their tool. ``$ ./*`` and ``$ /*``
+    count too, on purpose: they cover almost any command run by its path.
     """
     return not any(char.isalnum() for char in re.sub(r"\[[^\]]*\]", "", pattern))
 
 
-def pattern_asked_within_suggested(
-    pattern_asked_by_user: str, pattern_suggested_to_user: str
-) -> bool:
+def pattern_asked_within_suggested(requested_pattern: str, suggested_pattern: str) -> bool:
     """Whether the pattern asked for is the one suggested, or allows only part of it.
 
     Narrower means it starts with the suggested pattern's text before its final ``*``:
     ``$ git status *`` under ``$ git *``. Never a pattern that is wildcards only.
     """
-    if pattern_is_wildcards_only(pattern_asked_by_user):
+    if pattern_is_wildcards_only(requested_pattern):
         return False
-    if pattern_asked_by_user == pattern_suggested_to_user:
+    if requested_pattern == suggested_pattern:
         return True
     # Without a final `*`, cutting the last character cuts real text: `$ mak` from `$ make`.
-    if not pattern_suggested_to_user.endswith("*"):
+    if not suggested_pattern.endswith("*"):
         return False
-    head = pattern_suggested_to_user[:-1]
+    head = suggested_pattern[:-1]
     # A `[` left open in the suggested pattern is a plain character there, but the pattern
     # asked for can close it: `ab[ x]*` starts with the head of `ab[ *` and also matches `abx`.
-    return "[" not in head and pattern_asked_by_user.startswith(head)
+    return "[" not in head and requested_pattern.startswith(head)
 
 
 class ApprovalVerdict(BaseModel):

@@ -28,7 +28,12 @@ import fnmatch
 import re
 from typing import TYPE_CHECKING, Any
 
-from domyn.agents.approvals.models import ApprovalRequest, ApprovalVerdict
+from domyn.agents.approvals.models import (
+    ApprovalRequest,
+    ApprovalVerdict,
+    pattern_covers_tool_call,
+    pattern_is_wildcards_only,
+)
 from domyn.agents.logger import get_logger
 
 if TYPE_CHECKING:
@@ -158,7 +163,19 @@ class ApprovalPolicy:
 
         Returns whether anything was stored, so a caller can tell the user the
         truth when the scope they picked has nowhere to live.
+
+        A ``pattern`` that is wildcards only, or that does not cover ``request``, is
+        not stored: the call alone is. The runner checks more before calling this;
+        a caller that does not go through it gets at least that.
         """
+        if pattern is not None and (
+            pattern_is_wildcards_only(pattern) or not pattern_covers_tool_call(pattern, request)
+        ):
+            get_logger().warning(
+                f"approval: the pattern for '{request.tool_name}' is wildcards only or does "
+                "not cover the call; only this call is remembered"
+            )
+            pattern = None
         for store in self.stores:
             if store.scope == scope:
                 try:
