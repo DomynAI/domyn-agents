@@ -187,24 +187,32 @@ class TestTheFlagsReachEveryCommand:
         assert policy_of([], env) == LocalEnginePolicy(allow_download=False, stop_on_exit=False)
 
 
-class TestRunHeadlessHasBothOnByDefault:
+class TestRunHeadlessDownloadsByDefault:
     """Nobody answers a headless run, even with a terminal attached (`docker run -t`,
-    tmux, CI): asking before downloading would wait forever."""
+    tmux, CI): asking before downloading would wait forever. The server is left running,
+    as for `domyn run`: headless runs side by side share it, and the first to end would
+    stop it under the others."""
 
-    def test_without_flags_it_downloads_and_stops_what_it_started(
+    def test_without_flags_it_downloads_and_leaves_the_server_running(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         assert _headless_policy(monkeypatch, [], {}, tmp_path) == LocalEnginePolicy(
-            allow_download=True, stop_on_exit=True
+            allow_download=True, stop_on_exit=False
         )
 
-    def test_the_no_flags_turn_them_off(
+    def test_ask_local_download_turns_the_download_off(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        flags = ["--ask-local-download", "--keep-local-engine"]
-        assert _headless_policy(monkeypatch, flags, {}, tmp_path) == LocalEnginePolicy(
-            allow_download=False, stop_on_exit=False
-        )
+        assert _headless_policy(
+            monkeypatch, ["--ask-local-download"], {}, tmp_path
+        ) == LocalEnginePolicy(allow_download=False, stop_on_exit=False)
+
+    def test_stop_local_engine_turns_the_stop_on(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        assert _headless_policy(
+            monkeypatch, ["--stop-local-engine"], {}, tmp_path
+        ) == LocalEnginePolicy(allow_download=True, stop_on_exit=True)
 
     def test_a_variable_set_to_false_turns_them_off(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

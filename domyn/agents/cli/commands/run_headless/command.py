@@ -72,8 +72,8 @@ from domyn.agents.interfaces.cli.config import (
 from domyn.agents.interfaces.cli.local_engine import (
     ALLOW_DOWNLOAD_ENV,
     HEADLESS_ALLOW_DOWNLOAD_HELP,
-    HEADLESS_STOP_ENGINE_HELP,
     STOP_ENGINE_ENV,
+    STOP_ENGINE_HELP,
     LocalEnginePolicy,
 )
 from domyn.agents.planner_strategy.context_management.compaction.strategies.agentic import (
@@ -440,10 +440,7 @@ def run_headless_command(
         help=HEADLESS_ALLOW_DOWNLOAD_HELP,
     ),
     stop_local_engine: bool = typer.Option(
-        True,
-        "--stop-local-engine/--keep-local-engine",
-        envvar=STOP_ENGINE_ENV,
-        help=HEADLESS_STOP_ENGINE_HELP,
+        False, "--stop-local-engine", envvar=STOP_ENGINE_ENV, help=STOP_ENGINE_HELP
     ),
 ) -> None:
     """Carry out one task on your own: no questions, no follow-up, then exit.

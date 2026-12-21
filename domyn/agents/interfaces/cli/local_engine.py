@@ -40,24 +40,23 @@ from domyn.agents.llm.local import LocalProvider
 ALLOW_DOWNLOAD_ENV = "DOMYN_ALLOW_LOCAL_DOWNLOAD"
 STOP_ENGINE_ENV = "DOMYN_STOP_LOCAL_ENGINE"
 
-# The first sentence of each help is shared; what follows says what the command does
-# by default, which `run-headless` (on, as nobody is there to ask) does not share.
+# The first sentence of the download help is shared; what follows says what the command
+# does by default, which `run-headless` (on, as nobody is there to ask) does not share.
 _ALLOW_DOWNLOAD = (
     "Let a local model (provider type `local`) download what it needs, the llama.cpp "
     "server and the model, without asking."
 )
-_STOP_ENGINE = "When this ends, stop the local model's server if this command started it."
 ALLOW_DOWNLOAD_HELP = (
     f"{_ALLOW_DOWNLOAD} Without it, an interactive run asks and a non-interactive one "
     "stops and says what to run."
 )
-STOP_ENGINE_HELP = f"{_STOP_ENGINE} By default it stays running for the next session."
 HEADLESS_ALLOW_DOWNLOAD_HELP = (
     f"{_ALLOW_DOWNLOAD} On by default; with --ask-local-download it stops and says "
     "what to run instead."
 )
-HEADLESS_STOP_ENGINE_HELP = (
-    f"{_STOP_ENGINE} On by default; with --keep-local-engine it stays running for the next session."
+STOP_ENGINE_HELP = (
+    "When this ends, stop the local model's server if this command started it. "
+    "By default it stays running for the next session."
 )
 
 
