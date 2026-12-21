@@ -1,7 +1,8 @@
 """What every `domyn run` shares, whichever project or terminal it is in.
 
 ``~/.domyn/global-state.json`` holds one thing for now: when a session last started or
-ended (``last_session_at``), so the banner is skipped when one was seen a moment ago.
+ended (``last_session_at``), so a tip about skipping the banner with a key can appear when sessions
+come close together: the banner is always drawn, never skipped on its own.
 The file is always the global one, never a project's, and holds a timestamp only: no
 conversation content, no setting that could loosen a safeguard (those are `state.yaml`).
 Every session, in any project, moves the same clock.
@@ -29,15 +30,15 @@ def _path() -> Path:
 _FILE = JsonFile(_path)
 
 
-def banner_is_due(now: float | None = None) -> bool:
-    """False when a session started or ended in the last `BANNER_QUIET_SECONDS`."""
+def session_was_recent(now: float | None = None) -> bool:
+    """True when a session started or ended in the last `BANNER_QUIET_SECONDS`."""
     last = _FILE.read().get(LAST_SESSION_KEY)
     # `bool` is an `int`: a hand-written `true` is no timestamp.
     if isinstance(last, bool) or not isinstance(last, (int, float)):
-        return True
+        return False
     elapsed = (time.time() if now is None else now) - last
     # A clock set back leaves a time in the future, which says nothing about recency.
-    return not 0 <= elapsed < BANNER_QUIET_SECONDS
+    return 0 <= elapsed < BANNER_QUIET_SECONDS
 
 
 def touch_last_session(now: float | None = None) -> None:

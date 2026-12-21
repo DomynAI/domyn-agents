@@ -36,7 +36,7 @@ from domyn.agents.interfaces.cli.config import (
     unique_paths,
     with_builtin_skills_read_only,
 )
-from domyn.agents.interfaces.cli.global_state import banner_is_due, touch_last_session
+from domyn.agents.interfaces.cli.global_state import session_was_recent, touch_last_session
 from domyn.agents.interfaces.cli.local_engine import (
     ALLOW_DOWNLOAD_ENV,
     ALLOW_DOWNLOAD_HELP,
@@ -1056,11 +1056,12 @@ def run_command(
     # Drawn first, before the agent is even resolved: on a fresh install the next
     # thing on screen is the setup wizard, and starting that with no branding at
     # all makes the tool feel like it crashed into a form.
-    # Skipped when a session, in any project or terminal, started or ended in the last
-    # five minutes: it has just been seen. Decided before this session moves the clock.
-    show_banner = not no_banner and banner_is_due()
+    # Always drawn. When a session, in any project or terminal, started or ended in the
+    # last five minutes, a tip says it can be skipped: shown to someone who restarts
+    # often enough for it to matter. Decided before this session moves the clock.
+    recent = session_was_recent()
     touch_last_session()
-    if show_banner:
+    if not no_banner:
         # The project is the one thing on screen saying which configuration, keys and
         # history this session uses, so it sits under the logo with the version.
         selected = active_project()
@@ -1075,6 +1076,14 @@ def run_command(
         notice = update_notice()
         if notice is not None:
             console.print(f"  {notice}", style=theme.style("warning"), highlight=False)
+        if recent and theme.capabilities.animation:
+            # The keypress skip is the banner's own (`_wait_for_skip`); only worth saying
+            # when there was an animation to skip.
+            console.print(
+                '  Tip: press any key while the banner plays to skip it (or use "domyn run --no-banner")\n',
+                style=theme.style("meta"),
+                highlight=False,
+            )
 
     # Every read on a terminal goes through the line editor, the setup wizard's
     # first field included, so it has to be there before anything is asked. A pipe
