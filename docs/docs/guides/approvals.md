@@ -268,7 +268,9 @@ action=pending.action.model_copy(update={
 })
 ```
 
-After that, writes to `src/b.py` run without asking, and a write to `docs/c.md` still asks. A pattern is a shell-style wildcard (`*`, `?`, `[…]`) matched against the subject. A proposal that does not match the call it was made for is not offered.
+After that, writes to `src/b.py` run without asking, and a write to `docs/c.md` still asks. A pattern is a shell-style wildcard (`*`, `?`, `[…]`) matched against the subject. A proposal that does not match the call it was made for, or that is only wildcards, such as `*`, is not suggested.
+
+A narrower pattern starts with the proposal's text before its final `*` and still matches the call, such as `write src/*.py` for a call that writes `src/a.py`. Any other `remember_pattern`, wider than the proposal or only wildcards, is not remembered: the call alone is.
 
 A call that does several things, such as a batch of statements, is covered by patterns only if each of its parts is. `approval_parts` splits the call into parts:
 
@@ -278,10 +280,11 @@ FunctionTool(
     approval_type=ApprovalType.USER_CONFIRM,
     approval_subject=["query"],
     approval_parts=lambda query, **_: [s.strip() for s in query.split(";") if s.strip()],
+    approval_pattern=lambda **_: "SELECT *",
 )
 ```
 
-With `SELECT *` approved, `SELECT 2; SELECT 3` runs without asking, and `SELECT 4; DROP TABLE t` asks.
+`SELECT *` is suggested for `SELECT 1`, and not for `SELECT 4; DROP TABLE t`, which it does not cover. With `SELECT *` approved, `SELECT 2; SELECT 3` runs without asking, and `SELECT 4; DROP TABLE t` asks.
 
 ## Deny rules
 

@@ -16,14 +16,15 @@ from domyn.agents.agents.base import ContextVisibility, HandoffScope
 from domyn.agents.agents.delegate_agent import DelegateAgent
 from domyn.agents.approvals import (
     ApprovalDecision,
-    ApprovalGrant,
     ApprovalPolicy,
     ApprovalRequest,
     ApprovalScope,
     ApprovalVerdict,
     ConversationApprovalStore,
     build_request,
-    is_already_approved,
+    pattern_asked_within_suggested,
+    pattern_covers_tool_call,
+    pattern_is_wildcards_only,
     visible_parameters,
 )
 from domyn.agents.conversation_manager import (
@@ -806,7 +807,8 @@ def _proposed_pattern(tool: Any, request: ApprovalRequest) -> str | None:
     tool that raises here loses the offer, not the prompt, and one that returns
     ``None`` is declining to offer one — not proposing the pattern ``"None"``.
 
-    Never one that misses this call: such a rule would never apply.
+    Never one that misses this call, which would never apply, nor one that is
+    wildcards only (``*``), which would allow every call of the tool.
     """
     proposer = getattr(tool, "approval_pattern", None)
     if not callable(proposer):
@@ -819,12 +821,40 @@ def _proposed_pattern(tool: Any, request: ApprovalRequest) -> str | None:
     if proposal is None:
         return None
     proposal = str(proposal)
-    if not is_already_approved(
-        request, [ApprovalGrant(value=request.pattern_key(proposal), kind="pattern")]
-    ):
+    if pattern_is_wildcards_only(proposal):
+        get_logger().debug(f"approval_pattern for '{request.tool_name}' is wildcards only")
+        return None
+    if not pattern_covers_tool_call(proposal, request):
         get_logger().debug(f"approval_pattern for '{request.tool_name}' misses its own call")
         return None
     return proposal
+
+
+def _pattern_to_remember(
+    tool: Any, tool_call: ApprovalRequest, requested_pattern: str
+) -> str | None:
+    """The pattern asked for in the answer (``remember_pattern``), if it may be remembered.
+
+    Only the pattern suggested to the user for this call, or a narrower one covering it:
+    the answer can come from a client of a server, not from the person who saw the suggestion.
+    """
+    suggested_pattern = _proposed_pattern(tool, tool_call)
+    if suggested_pattern is None:
+        reason = "the tool suggests no pattern"
+    elif pattern_asked_within_suggested(
+        requested_pattern, suggested_pattern
+    ) and pattern_covers_tool_call(requested_pattern, tool_call):
+        return requested_pattern
+    else:
+        reason = "it is not the suggested pattern nor a narrower one"
+    get_logger().warning(
+        f"approval: the pattern asked for '{tool_call.tool_name}' is not kept, {reason}; "
+        "only this call is remembered"
+    )
+    get_logger().debug(
+        f"approval: pattern '{requested_pattern}' refused, suggested '{suggested_pattern}'"
+    )
+    return None
 
 
 class Runner:
@@ -2304,19 +2334,19 @@ class Runner:
                     user_id=state.user_id,
                     conversation_id=state.conversation_id,
                 )
+                requested_pattern = getattr(tool_feedback_input.action, "remember_pattern", None)
+                pattern_to_remember = (
+                    _pattern_to_remember(tool, grant_request, requested_pattern)
+                    if requested_pattern
+                    else None
+                )
                 stored = await self.approval_policy.remember(
-                    grant_request,
-                    requested_scope,
-                    context=context,
-                    pattern=getattr(tool_feedback_input.action, "remember_pattern", None),
+                    grant_request, requested_scope, context=context, pattern=pattern_to_remember
                 )
                 if stored:
                     # The subject is the call itself (a command line, a path, a URL), so it
                     # stays at debug; info names only the tool.
-                    remembered = (
-                        getattr(tool_feedback_input.action, "remember_pattern", None)
-                        or grant_request.subject
-                    )
+                    remembered = pattern_to_remember or grant_request.subject
                     logger.info(
                         f"approval: grant for '{grant_request.tool_name}' remembered for "
                         f"{requested_scope}"

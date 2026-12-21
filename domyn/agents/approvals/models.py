@@ -20,6 +20,7 @@ approval is theatre.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from enum import StrEnum
 from fnmatch import fnmatch
@@ -173,6 +174,44 @@ def is_already_approved(request: ApprovalRequest, grants: Iterable[ApprovalGrant
         )
         for part in parts
     )
+
+
+def pattern_covers_tool_call(pattern: str, tool_call: ApprovalRequest) -> bool:
+    """Whether a grant of ``pattern`` would let ``tool_call`` run without asking.
+
+    Used on both patterns: the one suggested to the user and the one the user asks for.
+    """
+    return is_already_approved(
+        tool_call, [ApprovalGrant(value=tool_call.pattern_key(pattern), kind="pattern")]
+    )
+
+
+def pattern_is_wildcards_only(pattern: str) -> bool:
+    """Whether a pattern has no letter or digit outside its wildcards.
+
+    ``*``, ``$ *`` and ``* *`` approve every call of their tool. ``$ ./*`` and ``$ /*``
+    count too, on purpose: they cover almost any command run by its path.
+    """
+    return not any(char.isalnum() for char in re.sub(r"\[[^\]]*\]", "", pattern))
+
+
+def pattern_asked_within_suggested(requested_pattern: str, suggested_pattern: str) -> bool:
+    """Whether the pattern asked for is the one suggested, or allows only part of it.
+
+    Narrower means it starts with the suggested pattern's text before its final ``*``:
+    ``$ git status *`` under ``$ git *``. Never a pattern that is wildcards only.
+    """
+    if pattern_is_wildcards_only(requested_pattern):
+        return False
+    if requested_pattern == suggested_pattern:
+        return True
+    # Without a final `*`, cutting the last character cuts real text: `$ mak` from `$ make`.
+    if not suggested_pattern.endswith("*"):
+        return False
+    head = suggested_pattern[:-1]
+    # A `[` left open in the suggested pattern is a plain character there, but the pattern
+    # asked for can close it: `ab[ x]*` starts with the head of `ab[ *` and also matches `abx`.
+    return "[" not in head and requested_pattern.startswith(head)
 
 
 class ApprovalVerdict(BaseModel):

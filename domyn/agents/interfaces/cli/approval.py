@@ -40,7 +40,11 @@ from rich.padding import Padding
 from rich.table import Table
 from rich.text import Text
 
-from domyn.agents.approvals import ApprovalGrant, ApprovalRequest, is_already_approved
+from domyn.agents.approvals import (
+    ApprovalRequest,
+    pattern_asked_within_suggested,
+    pattern_covers_tool_call,
+)
 from domyn.agents.core import (
     METADATA_BRANCH,
     ApprovalType,
@@ -207,10 +211,11 @@ def _menu(
 def _edit_pattern(
     console: Console, theme: Theme, proposed: str, request: ApprovalRequest
 ) -> str | None:
-    """Confirm or edit the glob before it becomes a rule.
+    """Confirm or narrow the glob before it becomes a rule.
 
-    Asked again while it misses the call (``python *`` for ``$ python a.py``):
-    such a rule would never apply.
+    Asked again while it misses the call (``python *`` for ``$ python a.py``),
+    which would never apply, or allows more than the proposal, which the runner
+    would not remember.
     """
     for _ in range(_MAX_RETRIES):
         try:
@@ -221,13 +226,15 @@ def _edit_pattern(
             console.print()
             return None
         edited = raw or proposed
-        # The policy's own check, so the two cannot disagree.
-        if is_already_approved(
-            request, [ApprovalGrant(value=request.pattern_key(edited), kind="pattern")]
-        ):
+        # The runner's own checks, so the two cannot disagree.
+        if not pattern_covers_tool_call(edited, request):
+            problem = f"does not cover {_shown(request.subject)}, so it would never apply"
+        elif not pattern_asked_within_suggested(edited, proposed):
+            problem = f"allows more than {proposed}: only it or a narrower pattern is remembered"
+        else:
             return edited
         console.print(
-            f"  {edited} does not cover {_shown(request.subject)}, so it would never apply",
+            f"  {edited} {problem}",
             style=theme.style("warning"),
             highlight=False,
             markup=False,

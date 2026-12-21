@@ -21,6 +21,8 @@ from domyn.agents.approvals import (
     ApprovalRequest,
     ConversationApprovalStore,
     InMemoryApprovalStore,
+    pattern_asked_within_suggested,
+    pattern_is_wildcards_only,
 )
 from domyn.agents.core import ApprovalType, BaseEvent, ExecutionEventType, Part
 from domyn.agents.llm import BaseLLMProvider, LLMResponse, LLMToolCall, ToolCallFunction
@@ -139,6 +141,48 @@ class TestPatternGrants:
         assert not await store.is_granted(line)
         await store.grant(line)
         assert await store.is_granted(line)
+
+
+class TestWhatMayBeRemembered:
+    """An answer can come from a client, not from the person who read the suggestion."""
+
+    @pytest.mark.parametrize("pattern", ["*", "$ *", "* *", "?*", "[a-z]*", "$ [a-z]* *"])
+    def test_a_pattern_of_wildcards_alone(self, pattern: str) -> None:
+        assert pattern_is_wildcards_only(pattern)
+
+    @pytest.mark.parametrize("pattern", ["$ git *", "*.py", "https://github.com :: *"])
+    def test_a_pattern_with_a_name_is_not(self, pattern: str) -> None:
+        assert not pattern_is_wildcards_only(pattern)
+
+    @pytest.mark.parametrize(
+        ("asked", "suggested", "expected"),
+        [
+            ("$ git *", "$ git *", True),
+            ("$ git status *", "$ git *", True),
+            ("$ git status", "$ git *", True),
+            ("write src/*.py", "write src/*", True),
+            # Wider, or wildcards only.
+            ("$ g*", "$ git *", False),
+            ("$ git*", "$ git *", False),
+            ("*", "$ git *", False),
+            ("$ *", "$ git *", False),
+            ("write *", "write src/*", False),
+            ("*", "*", False),
+            # A suggested pattern not ending in `*`: only itself.
+            ("write src/a.py", "write src/*.py", False),
+            ("write src/*.py", "write src/*.py", True),
+            ("$ makeself *", "$ make", False),
+            # A `*` or `?` before the final `*` keeps its meaning in the pattern.
+            ("write src/*/a.py", "write src/*/*", True),
+            # A `[` before it may be closed by the pattern, which then matches more.
+            ("$ ab[ x]*", "$ ab[ *", False),
+            ("$ [gG]it status *", "$ [gG]it *", False),
+        ],
+    )
+    def test_only_the_suggested_pattern_or_a_narrower_one(
+        self, asked: str, suggested: str, expected: bool
+    ) -> None:
+        assert pattern_asked_within_suggested(asked, suggested) is expected
 
 
 class TestToolsProposeSensiblePatterns:
@@ -314,6 +358,15 @@ class TestTheEditedPattern:
         assert action.approve is True
         assert (action.remember_scope, action.remember_pattern) == (None, None)
 
+    def test_a_pattern_wider_than_the_proposal_is_asked_again(self) -> None:
+        """The runner would remember the call alone, not ``*``."""
+        action = self._answer("5", "*", "$ p*", "")
+        assert (action.remember_scope, action.remember_pattern) == ("conversation", "$ python *")
+
+    def test_a_narrower_pattern_is_kept(self) -> None:
+        action = self._answer("5", "$ python a*")
+        assert (action.remember_scope, action.remember_pattern) == ("conversation", "$ python a*")
+
 
 class TestThroughTheRunner:
     class _Provider(BaseLLMProvider):
@@ -429,6 +482,46 @@ class TestThroughTheRunner:
             runner, self._agent(tmp_path, "curl --version # Bologna"), scope="conversation"
         )
         events = await self._turn(runner, self._agent(tmp_path, "curl --version # Milan"))
+        assert any(e.event_type is ExecutionEventType.TOOL_NEEDS_FEEDBACK for e in events)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("pattern", "later"),
+        [
+            ("*", "rm -rf build"),
+            ("$ *", "rm -rf build"),
+            ("* *", "rm -rf build"),
+            ("$ c*", "cat notes.txt"),
+            ("$ curl*", "curlie example.com"),
+        ],
+    )
+    async def test_a_pattern_wider_than_the_suggested_one_remembers_the_call_alone(
+        self, tmp_path: Any, pattern: str, later: str
+    ) -> None:
+        """Sent by a client, ``*`` used to approve every later command."""
+        runner = Runner()
+        await self._turn(
+            runner, self._agent(tmp_path, "curl --version"), scope="conversation", pattern=pattern
+        )
+        events = await self._turn(runner, self._agent(tmp_path, later))
+        assert any(e.event_type is ExecutionEventType.TOOL_NEEDS_FEEDBACK for e in events)
+        events = await self._turn(runner, self._agent(tmp_path, "curl --version"))
+        assert not any(e.event_type is ExecutionEventType.TOOL_NEEDS_FEEDBACK for e in events)
+
+    @pytest.mark.asyncio
+    async def test_a_pattern_narrower_than_the_suggested_one_is_remembered(
+        self, tmp_path: Any
+    ) -> None:
+        runner = Runner()
+        await self._turn(
+            runner,
+            self._agent(tmp_path, "curl --version"),
+            scope="conversation",
+            pattern="$ curl --version*",
+        )
+        events = await self._turn(runner, self._agent(tmp_path, "curl --version # Milan"))
+        assert not any(e.event_type is ExecutionEventType.TOOL_NEEDS_FEEDBACK for e in events)
+        events = await self._turn(runner, self._agent(tmp_path, "curl -s x"))
         assert any(e.event_type is ExecutionEventType.TOOL_NEEDS_FEEDBACK for e in events)
 
     @pytest.mark.asyncio
@@ -596,3 +689,14 @@ def test_a_pattern_of_none_declines_rather_than_proposing_the_string_none() -> N
 
     tool = type("T", (), {"name": "t", "approval_pattern": staticmethod(lambda **_: None)})()
     assert _proposed_pattern(tool, build_request(tool, {})) is None
+
+
+@pytest.mark.parametrize("proposal", ["*", "* *"])
+def test_a_proposal_of_wildcards_alone_is_not_suggested(proposal: str) -> None:
+    from domyn.agents.approvals import build_request
+    from domyn.agents.runner import _proposed_pattern
+
+    tool = type("T", (), {"name": "t", "approval_pattern": staticmethod(lambda **_: proposal)})()
+    request = build_request(tool, {"command": "ls"})
+    assert request.subject == "t command=ls"  # which the proposal covers
+    assert _proposed_pattern(tool, request) is None
