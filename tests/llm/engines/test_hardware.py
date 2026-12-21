@@ -87,9 +87,9 @@ class TestThisMachine:
             ("linux", "x86_64", False, "linux-x64-cpu"),
             ("linux", "aarch64", True, "linux-arm64-vulkan"),
             ("win32", "AMD64", True, "windows-x64-vulkan"),
-            ("win32", "ARM64", False, "windows-arm64-cpu"),
-            # Adreno's Vulkan driver is far slower than the CPU: no GPU build on Windows on ARM
-            ("win32", "ARM64", True, "windows-arm64-cpu"),
+            # Windows on ARM takes the Adreno OpenCL build, never Vulkan, whatever the heuristics say
+            ("win32", "ARM64", False, "windows-arm64-opencl"),
+            ("win32", "ARM64", True, "windows-arm64-opencl"),
         ],
     )
     def test_linux_and_windows_take_vulkan_only_where_a_gpu_seems_to_be(
@@ -106,6 +106,16 @@ class TestThisMachine:
         assert detect().variant == "cpu"
         monkeypatch.setenv(hardware.VARIANT_ENV, "nonsense")
         assert detect().variant == "vulkan"
+
+    def test_windows_on_arm_uses_the_gpu_and_can_be_sent_back_to_the_cpu(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._machine(monkeypatch, "win32", "ARM64")
+        found = detect()
+        assert found.variant == "opencl"
+        assert found.uses_gpu
+        monkeypatch.setenv(hardware.VARIANT_ENV, "cpu")
+        assert detect().asset_key == "windows-arm64-cpu"
 
     def test_a_machine_whose_memory_cannot_be_read_has_no_budget(self) -> None:
         assert Hardware("linux", "x64", False, 0, "cpu").coarse_budget == 0

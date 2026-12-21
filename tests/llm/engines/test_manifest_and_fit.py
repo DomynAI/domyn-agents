@@ -18,6 +18,7 @@ ASSET_KEYS = {
     "windows-x64-vulkan",
     "windows-arm64-cpu",
     "windows-arm64-vulkan",
+    "windows-arm64-opencl",
 }
 
 
@@ -29,6 +30,7 @@ class TestThePinnedFiles:
             ("macos", "arm64", "metal"),
             ("linux", "x64", "cpu"),
             ("windows", "arm64", "vulkan"),
+            ("windows", "arm64", "opencl"),
         ):
             hardware = Hardware(system, machine, False, 16 * GIB, variant)
             assert hardware.asset_key in pinned.assets

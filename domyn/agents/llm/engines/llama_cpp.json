@@ -47,6 +47,11 @@
       "name": "llama-b13304-bin-win-vulkan-arm64.zip",
       "size": 18824820,
       "sha256": "fe3b75947994235e1432871babfae8eb3889c12ad13dba968e93fd090f110649"
+    },
+    "windows-arm64-opencl": {
+      "name": "llama-b13304-bin-win-opencl-adreno-arm64.zip",
+      "size": 16423279,
+      "sha256": "08e7a10321f55d2eb5c8c356a80afaa7adc8b5d021b5ff8d17270ebf84edb87b"
     }
   }
 }

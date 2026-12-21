@@ -23,7 +23,8 @@ REPOSITORY = "ggml-org/llama.cpp"
 
 # What the engine calls a machine -> the release asset that runs on it. Metal is in the
 # macOS build; Linux and Windows have a CPU build and a Vulkan one (NVIDIA, AMD and Intel
-# GPUs with one asset). CUDA is a follow-up, see plans/edge/local-provider-plan.md.
+# GPUs with one asset); Windows on ARM also has an OpenCL build for the Snapdragon Adreno
+# GPU, which is what the engine picks there. CUDA is a follow-up, see plans/edge/local-provider-plan.md.
 ASSETS = {
     "macos-arm64-metal": "macos-arm64.tar.gz",
     "linux-x64-cpu": "ubuntu-x64.tar.gz",
@@ -34,6 +35,7 @@ ASSETS = {
     "windows-x64-vulkan": "win-vulkan-x64.zip",
     "windows-arm64-cpu": "win-cpu-arm64.zip",
     "windows-arm64-vulkan": "win-vulkan-arm64.zip",
+    "windows-arm64-opencl": "win-opencl-adreno-arm64.zip",
 }
 
 
