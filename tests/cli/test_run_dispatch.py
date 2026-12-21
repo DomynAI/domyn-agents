@@ -452,7 +452,7 @@ class TestTheSkillsFlagReachesTheFileTools:
         skill_file = self._skill(extra)
         config = self._config(tmp_path / "agent.yaml", workspace)
 
-        agent, _ = await load_session_agent(config, SessionOptions(extra_skills=(extra,)))
+        agent, _, _ = await load_session_agent(config, SessionOptions(extra_skills=(extra,)))
 
         result = await self._read(agent, skill_file)
         assert result.success is True, result.error  # type: ignore[attr-defined]
@@ -472,7 +472,7 @@ class TestTheSkillsFlagReachesTheFileTools:
         configured_file = self._skill(configured)
         config = self._config(tmp_path / "agent.yaml", workspace, skills=[configured])
 
-        agent, _ = await load_session_agent(config, SessionOptions(extra_skills=(extra,)))
+        agent, _, _ = await load_session_agent(config, SessionOptions(extra_skills=(extra,)))
 
         for skill_file in (extra_file, configured_file):
             result = await self._read(agent, skill_file)
@@ -523,7 +523,7 @@ class TestTheSkillsFlagReachesTheFileTools:
         skill_file = self._skill(extra)
         config = self._in_memory_config(tmp_path / "agent.yaml", workspace)
 
-        agent, _ = await load_session_agent(config, SessionOptions(extra_skills=(extra,)))
+        agent, _, _ = await load_session_agent(config, SessionOptions(extra_skills=(extra,)))
 
         result = await self._read(agent, skill_file)
         assert result.success is False  # type: ignore[attr-defined]

@@ -201,7 +201,7 @@ class TestRunHeadlessHasBothOnByDefault:
     def test_the_no_flags_turn_them_off(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        flags = ["--no-allow-local-download", "--no-stop-local-engine"]
+        flags = ["--ask-local-download", "--keep-local-engine"]
         assert _headless_policy(monkeypatch, flags, {}, tmp_path) == LocalEnginePolicy(
             allow_download=False, stop_on_exit=False
         )

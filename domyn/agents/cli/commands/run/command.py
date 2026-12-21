@@ -51,6 +51,7 @@ from domyn.agents.interfaces.cli.setup import run_setup
 from domyn.agents.interfaces.cli.update_check import update_notice
 from domyn.agents.llm.context_window import has_assumed_window
 from domyn.agents.llm.engines import LocalEngineError
+from domyn.agents.llm.engines.local_engine import RunningServer
 from domyn.agents.loader import load_application_from_config_new, load_from_file
 from domyn.agents.logger import get_logger
 from domyn.agents.resources.source_entries import combine_sources
@@ -275,7 +276,8 @@ async def start_session(
     resume: str | None = None,
     resuming: bool = False,
     run_command: str = "domyn run",
-    reload: Callable[[], Awaitable[tuple[Agent, dict[str, Any]]]] | None = None,
+    reload: Callable[[], Awaitable[tuple[Agent, dict[str, Any], list[RunningServer]]]]
+    | None = None,
     voice: bool = False,
     auto_approve: bool = False,
     single_turn: bool = False,
@@ -343,6 +345,7 @@ async def start_session(
             prepare_agent=functools.partial(
                 prepare_local_providers, console=console, theme=theme, policy=policy
             ),
+            local_servers=local_servers,
         )
     finally:
         stopped_or_hint(console, theme, local_servers, policy)
@@ -360,13 +363,14 @@ async def _run_session(
     resume: str | None,
     resuming: bool,
     run_command: str,
-    reload: Callable[[], Awaitable[tuple[Agent, dict[str, Any]]]] | None,
+    reload: Callable[[], Awaitable[tuple[Agent, dict[str, Any], list[RunningServer]]]] | None,
     voice: bool,
     auto_approve: bool,
     single_turn: bool,
     steering: bool,
     extra_skills: tuple[Path, ...],
-    prepare_agent: Callable[[Any], Awaitable[object]],
+    prepare_agent: Callable[[Any], Awaitable[list[RunningServer]]],
+    local_servers: list[RunningServer],
 ) -> int:
     # Read once, for the status line and for the warning below: each listed skill file
     # is parsed here once and not once per use.
@@ -446,6 +450,7 @@ async def _run_session(
         enable_steering=steering,
         auto_approve=auto_approve,
         single_turn=single_turn,
+        local_servers=local_servers,
     )
     if resumed is not None:
         conversations.render_history(console, theme, resumed, verbose=verbose)
@@ -931,10 +936,13 @@ def configure_session_agent(
     return agent
 
 
-async def load_session_agent(path: Path, options: SessionOptions) -> tuple[Agent, dict[str, Any]]:
+async def load_session_agent(
+    path: Path, options: SessionOptions
+) -> tuple[Agent, dict[str, Any], list[RunningServer]]:
     """Build the session's agent from the config file ``path`` as startup does, minus
     the setup wizard. For the REPL's reload when the file changes: raises when it
-    cannot be read or loaded, and the session keeps the agent it has."""
+    cannot be read or loaded, and the session keeps the agent it has.
+    Returns a tuple of (agent, raw configuration, local servers)."""
     # Parsed here rather than through `read_raw_config`, which logs a warning of its
     # own: the session reports the failure, once, with where the YAML broke.
     try:
@@ -958,10 +966,10 @@ async def load_session_agent(path: Path, options: SessionOptions) -> tuple[Agent
     # A configuration that changed to (or still names) a local model: bind it to the
     # running server, which is found as it is. Raises with what to do, and the session
     # keeps the agent it has.
-    await prepare_local_providers(
+    local_servers = await prepare_local_providers(
         agent, console, Theme.build(allow_animation=False), options.local_engine
     )
-    return configure_session_agent(agent, options), raw
+    return configure_session_agent(agent, options), raw, local_servers
 
 
 def run_command(

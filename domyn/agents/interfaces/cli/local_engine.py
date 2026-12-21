@@ -57,8 +57,7 @@ HEADLESS_ALLOW_DOWNLOAD_HELP = (
     "what to run instead."
 )
 HEADLESS_STOP_ENGINE_HELP = (
-    f"{_STOP_ENGINE} On by default; with --keep-local-engine it stays running for the "
-    "next session."
+    f"{_STOP_ENGINE} On by default; with --keep-local-engine it stays running for the next session."
 )
 
 

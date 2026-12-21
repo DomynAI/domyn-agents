@@ -102,6 +102,7 @@ from domyn.agents.interfaces.cli.voice import (
     VoiceInput,
 )
 from domyn.agents.llm.base import TokenUsage
+from domyn.agents.llm.engines.local_engine import RunningServer
 from domyn.agents.loader import load_application_from_file
 from domyn.agents.logger import get_logger
 from domyn.agents.planner_strategy.context_management.compaction.exclusion import ExclusionError
@@ -392,11 +393,13 @@ class Repl:
         enable_steering: bool = True,
         resumed: ConversationInfo | None = None,
         run_command: str = "domyn run",
-        reload: Callable[[], Awaitable[tuple[Any, dict[str, Any]]]] | None = None,
-        prepare_agent: Callable[[Any], Awaitable[object]] | None = None,
+        reload: Callable[[], Awaitable[tuple[Any, dict[str, Any], list[RunningServer]]]]
+        | None = None,
+        prepare_agent: Callable[[Any], Awaitable[list[RunningServer]]] | None = None,
         auto_approve: bool = False,
         single_turn: bool = False,
         datetime_format: str = "%Y-%m-%dT%H:%M:%S [%A]",
+        local_servers: list[RunningServer] | None = None,
     ) -> None:
         """``auto_approve`` starts the session with auto-approve on whatever
         ``state.yaml`` says, without remembering it there: for a session nobody is at
@@ -523,6 +526,7 @@ class Repl:
         # `domyn run -v` (or a `/verbose` left on) starts with the logs already on,
         # the same ones `/verbose` toggles later.
         _set_log_level(self._prefs.verbose)
+        self._local_servers = local_servers if local_servers is not None else []
 
     # --- public API --------------------------------------------------------
 
@@ -1815,7 +1819,8 @@ class Repl:
         await apply_context_window(getattr(reloaded, "llm_provider", None))
         if self._prepare_agent is not None:
             try:
-                await self._prepare_agent(reloaded)
+                local_servers = await self._prepare_agent(reloaded)
+                self._local_servers.extend(local_servers)
             except Exception as exc:
                 self._console.print(
                     f"Could not apply the new provider: {exc}",
@@ -2058,7 +2063,7 @@ class Repl:
             return False
         self._config_content = content
         try:
-            agent, raw = await self._reload()
+            agent, raw, local_servers = await self._reload()
         except Exception as exc:
             self._console.print(
                 f"  {self._config_file} changed but cannot be loaded "
@@ -2068,6 +2073,7 @@ class Repl:
             )
             return False
         self._agent, self._config = agent, raw
+        self._local_servers.extend(local_servers)
         self._route_browser_notices()
         self._warm_backend()
         if announce:
