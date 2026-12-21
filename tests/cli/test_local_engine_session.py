@@ -304,6 +304,31 @@ class TestPreparing:
         warning = ("  Domyn Edge is already running with 256k context", THEME.style("warning"))
         assert warning in printed
 
+    @pytest.mark.asyncio
+    async def test_a_notice_after_a_download_is_printed_under_its_bar(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(ui, "interactive_terminal", lambda: False)
+
+        async def prepare(self: LocalProvider, **kwargs: Any) -> RunningServer:
+            kwargs["on_notice"]("Downloading the model: only this once.")
+            for done in (1_000, 2_000, 4_000):
+                kwargs["on_progress"]("Domyn Edge", done, 4_000)
+            kwargs["on_notice"]("Starting Domyn Edge (q8_0, 64k context)")
+            return _server()
+
+        monkeypatch.setattr(LocalProvider, "prepare", prepare)
+        monkeypatch.setattr(ui, "LocalEngine", lambda: _Engine())
+        buffer = io.StringIO()
+        console = Console(file=buffer, width=200, force_terminal=True)
+        await prepare_local_providers(_local_agent(), console, THEME, LocalEnginePolicy())
+
+        text = buffer.getvalue()
+        downloading = text.index("Downloading the model")
+        bar = text.rindex("Domyn Edge", 0, text.index("Starting Domyn Edge"))
+        assert downloading < bar < text.index("Starting Domyn Edge")
+        assert "4.0/4.0 kB" in text[bar : text.index("Starting Domyn Edge")]
+
 
 class TestTheLastLine:
     def test_a_server_left_running_says_where_and_how_to_stop_it(

@@ -86,31 +86,46 @@ def local_providers(agent: Any) -> list[LocalProvider]:
 
 
 class _Downloads:
-    """Progress bars for the downloads a preparation makes, drawn from its thread."""
+    """Progress bars for the downloads a preparation makes, drawn from its thread.
+
+    One bar per download, live only while it runs: rich prints above a live bar, so a bar
+    left live after its download would sit under every notice that follows (the server
+    starting), where it is missed. Ended, the bar stays in the scrollback above them."""
 
     def __init__(self, console: Console) -> None:
-        self._progress = Progress(
-            TextColumn("  {task.description}"),
-            BarColumn(bar_width=30),
-            DownloadColumn(),
-            TransferSpeedColumn(),
-            console=console,
-            transient=True,
-        )
-        self._tasks: dict[str, TaskID] = {}
+        self._console = console
+        self._progress: Progress | None = None
+        self._what = ""
+        self._task: TaskID | None = None
 
     def __enter__(self) -> "_Downloads":
-        self._progress.start()
         return self
 
     def __exit__(self, *_exc: object) -> None:
-        self._progress.stop()
+        self._end()
 
     def __call__(self, what: str, done: int, total: int) -> None:
-        task = self._tasks.get(what)
-        if task is None:
-            task = self._tasks[what] = self._progress.add_task(what, total=total)
-        self._progress.update(task, completed=done, total=total)
+        if self._progress is None or self._task is None or self._what != what:
+            self._end()
+            self._progress = Progress(
+                TextColumn("  {task.description}"),
+                BarColumn(bar_width=30),
+                DownloadColumn(),
+                TransferSpeedColumn(),
+                console=self._console,
+            )
+            self._progress.start()
+            self._what = what
+            self._task = self._progress.add_task(what, total=total)
+        self._progress.update(self._task, completed=done, total=total)
+        if done >= total:
+            self._end()
+
+    def _end(self) -> None:
+        if self._progress is not None:
+            self._progress.stop()
+        self._progress = None
+        self._task = None
 
 
 async def prepare_local_providers(
