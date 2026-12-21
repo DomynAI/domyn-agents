@@ -60,6 +60,7 @@ from domyn.agents.interfaces.cli.approval import (
     settle_approval,
 )
 from domyn.agents.interfaces.cli.attachments import AttachmentContext, Attachments
+from domyn.agents.interfaces.cli.backend_status import docker_backends, fallback_text, fallbacks
 from domyn.agents.interfaces.cli.calls import as_written
 from domyn.agents.interfaces.cli.config import (
     LOCAL_SKILLS_DIRS,
@@ -115,7 +116,7 @@ from domyn.agents.runner import PushResult, Runner
 from domyn.agents.skills import SkillNotFoundError, SkillsRuntime
 from domyn.agents.skills.integration import attach_skills
 from domyn.agents.skills.sources import local_source_paths
-from domyn.agents.tools.builtin.backends import is_docker_backend
+from domyn.agents.tools.builtin.backends import BackendUnavailableError, is_docker_backend
 from domyn.agents.tools.builtin.session import attachments_dir, default_state_dir, state_base
 
 if TYPE_CHECKING:
@@ -1836,6 +1837,7 @@ class Repl:
         if decisions_runtime is not None:
             attach_decisions(reloaded, decisions_runtime)
         self._agent = reloaded
+        await self._check_backends()
         self._route_browser_notices()
         self._warm_backend()
         # Written by this command: not a change for `_reload_if_changed` to redo.
@@ -2074,6 +2076,7 @@ class Repl:
             return False
         self._agent, self._config = agent, raw
         self._local_servers.extend(local_servers)
+        await self._check_backends()
         self._route_browser_notices()
         self._warm_backend()
         if announce:
@@ -2172,6 +2175,26 @@ class Repl:
         settings = (self._config or {}).get("voice") or {}
         configured = settings.get("transcriber") if isinstance(settings, dict) else None
         return resolve_transcriber(configured or {"type": "local"})
+
+    async def _check_backends(self) -> None:
+        """Have a rebuilt agent's backends decide where commands run, now, and warn
+        when Docker could not be used, as `domyn run` does at startup.
+
+        Called before `_route_browser_notices`: the backends have no `on_notice` yet, so
+        an ``auto`` one that falls back says nothing itself, and the warm-up in the
+        background, which would otherwise decide after the prompt is drawn and print
+        over it, finds the decision taken.
+        """
+        for backend in docker_backends(self._agent):
+            # Only an explicit `backend: docker` raises: its first command says why.
+            with contextlib.suppress(BackendUnavailableError):
+                await backend.check()
+        for problem in fallbacks(self._agent):
+            self._console.print(
+                fallback_text(problem, self._config_file),
+                style=self._theme.style("warning"),
+                highlight=False,
+            )
 
     def _route_browser_notices(self) -> None:
         """Have the browser tools and the command backend say, on screen, what they
