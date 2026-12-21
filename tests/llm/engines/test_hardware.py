@@ -88,6 +88,8 @@ class TestThisMachine:
             ("linux", "aarch64", True, "linux-arm64-vulkan"),
             ("win32", "AMD64", True, "windows-x64-vulkan"),
             ("win32", "ARM64", False, "windows-arm64-cpu"),
+            # Adreno's Vulkan driver is far slower than the CPU: no GPU build on Windows on ARM
+            ("win32", "ARM64", True, "windows-arm64-cpu"),
         ],
     )
     def test_linux_and_windows_take_vulkan_only_where_a_gpu_seems_to_be(

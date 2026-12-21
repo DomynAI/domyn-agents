@@ -145,12 +145,19 @@ def _has_vulkan() -> bool:
     return False
 
 
-def detect_variant(system: str) -> str:
+def detect_variant(system: str, machine: str | None = None) -> str:
+    """The build to use: the override, Metal on a Mac, the CPU on Windows on ARM, else Vulkan if a GPU seems there.
+
+    Windows on ARM (Snapdragon X) always takes the CPU build: its Adreno GPU sits behind a
+    Vulkan driver that measured ~2.7 tokens/s reading a prompt, against ~45-125 on the CPU.
+    """
     override = os.environ.get(VARIANT_ENV, "").strip().lower()
     if override in ("cpu", "vulkan", "metal"):
         return override
     if system == "macos":
         return "metal"
+    if system == "windows" and machine == "arm64":
+        return "cpu"
     return "vulkan" if _has_vulkan() else "cpu"
 
 
@@ -177,7 +184,7 @@ def detect() -> Hardware:
         machine=machine,
         musl=musl,
         total_bytes=total_memory(),
-        variant=detect_variant(system),
+        variant=detect_variant(system, machine),
     )
 
 
