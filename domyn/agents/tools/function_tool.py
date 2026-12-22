@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from functools import cached_property
 from typing import Any, Literal
@@ -76,6 +76,14 @@ class FunctionTool(BaseTool):
     config_params: list[ConfigParam] = Field(
         default_factory=list,
         description="Configuration parameters for the tool. These parameters are not shown to models.",
+    )
+    argument_aliases: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description=(
+            "Other names a model may send for an argument, as {declared name: [alias, ...]} "
+            "such as {'command': ['Command', 'CommandLine', 'cmd']}. Applied only when the "
+            "declared name is absent, so a call that uses the declared name is unchanged."
+        ),
     )
     reference: str | None = Field(
         default=None, description="Reference tool name on which this tool is based."
@@ -282,9 +290,60 @@ class FunctionTool(BaseTool):
         )
         return schema
 
+    def alias_targets(self) -> dict[str, str]:
+        """``argument_aliases`` turned around: alias -> the declared name it stands for."""
+        return {
+            alias: target for target, aliases in self.argument_aliases.items() for alias in aliases
+        }
+
+    def _resolve_aliases(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """The call's arguments with a known alias under the name the tool declares.
+
+        Only when the declared name is absent: a call that sends both keeps the declared
+        one. An alias the tool does not declare is left as it is, to be reported unknown.
+        """
+        if not self.argument_aliases:
+            return kwargs
+        resolved = dict(kwargs)
+        for target, aliases in self.argument_aliases.items():
+            for alias in aliases:
+                if alias not in resolved:
+                    continue
+                if target in resolved:
+                    # Both sent: the declared name wins, the alias is not an error.
+                    resolved.pop(alias)
+                else:
+                    resolved[target] = resolved.pop(alias)
+                break
+        return resolved
+
+    def _argument_error(self, kwargs: Mapping[str, Any]) -> str | None:
+        """The message for a call missing a required argument, or None.
+
+        It is answered with the tool's parameters, not a Python TypeError naming an
+        internal function, so the model can see what to send instead. An argument the
+        tool does not take is not an error here: it is dropped, as it always was.
+        """
+        declaration = self.declaration
+        if declaration is None:
+            return None
+        missing = [
+            param.name
+            for param in declaration.parameters
+            if param.is_required and param.name and param.name not in kwargs
+        ]
+        if not missing:
+            return None
+        problems = ". ".join(f'missing required argument "{name}"' for name in missing)
+        return f"{self.name}: {problems}. {self.name} takes: {self.parameters_line()}."
+
     async def execute(self, **kwargs: Any) -> ToolResult:
         """Execute the function with given parameters."""
         try:
+            kwargs = self._resolve_aliases(kwargs)
+            problem = self._argument_error(kwargs)
+            if problem is not None:
+                raise TypeError(problem)
             incoming = kwargs
             kwargs = bind_tool_context(
                 self.callable_function,

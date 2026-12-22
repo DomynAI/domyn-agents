@@ -63,20 +63,54 @@ BACKGROUND_YIELD_S = 1.0
 MAX_OUTPUT_CHARS = 20_000
 
 
-def _clip(text: str, label: str) -> str:
+def _clip(
+    text: str,
+    label: str,
+    *,
+    log_path: str = "",
+    total_lines: int = 0,
+    total_chars: int = 0,
+) -> str:
+    """Cut one stream to the cap, keeping a third from the start and two from the end.
+
+    The note between the two ends says where the whole output is and how to reach
+    the middle of it: the last error is in the tail far more often than the first
+    is in the head, and the middle is the part neither end shows.
+    """
     if len(text) <= MAX_OUTPUT_CHARS:
         return text
-    head = text[: MAX_OUTPUT_CHARS // 2]
-    tail = text[-MAX_OUTPUT_CHARS // 2 :]
-    dropped = len(text) - len(head) - len(tail)
-    return f"{head}\n\n... [{dropped} characters of {label} omitted] ...\n\n{tail}"
+    head, tail = processes.clip_ends(text, MAX_OUTPUT_CHARS)
+    note = processes.describe_cut(
+        text,
+        head,
+        tail,
+        label=label,
+        total_lines=total_lines,
+        total_chars=total_chars,
+        log_path=log_path,
+        ends_with_newline=text.endswith("\n"),
+    )
+    return f"{head}\n\n... {note} ...\n\n{tail}"
 
 
-def render(result: CommandResult, *, timeout: float) -> str:
+def render(
+    result: CommandResult,
+    *,
+    timeout: float,
+    log_path: str = "",
+    error_log_path: str = "",
+    out_lines: int = 0,
+    err_lines: int = 0,
+    out_chars: int = 0,
+    err_chars: int = 0,
+) -> str:
     """Turn a result into the text the model reads.
 
     Every branch says what to do next, not only what went wrong: "it failed"
     does not tell the model whether to retry, wait longer or give up.
+
+    ``log_path`` and the line and character counts describe the full output still
+    on disk, so a cut output can say where the rest of it is.
     """
     if result.backend_error:
         return f"The command could not be run: {result.backend_error}"
@@ -90,8 +124,20 @@ def render(result: CommandResult, *, timeout: float) -> str:
         )
 
     parts = [f"exit code: {result.exit_code}"]
-    stdout = _clip(result.stdout, "output")
-    stderr = _clip(result.stderr, "errors")
+    stdout = _clip(
+        result.stdout,
+        "output",
+        log_path=log_path,
+        total_lines=out_lines,
+        total_chars=out_chars,
+    )
+    stderr = _clip(
+        result.stderr,
+        "errors",
+        log_path=error_log_path,
+        total_lines=err_lines,
+        total_chars=err_chars,
+    )
     if stdout.strip():
         parts.append(f"stdout:\n{stdout.rstrip()}")
     if stderr.strip():
@@ -279,6 +325,12 @@ def build_run_command(
                     stderr=observed.err,
                 ),
                 timeout=limit,
+                log_path=observed.log_path,
+                error_log_path=observed.error_log_path,
+                out_lines=observed.out_lines,
+                err_lines=observed.err_lines,
+                out_chars=observed.out_bytes,
+                err_chars=observed.err_bytes,
             )
             if _detaches(command):
                 text += DETACHED_NOTE
@@ -610,6 +662,8 @@ def run_command_tool(
         # person can reason about, "let it run this exact URL" is not one they
         # will ever hit twice.
         approval_pattern=lambda command, **_: _pattern_for(command),
+        # Names models send for the command line, accepted when `command` is absent.
+        argument_aliases={"command": ["Command", "CommandLine", "cmd"]},
     )
 
 

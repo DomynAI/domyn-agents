@@ -657,7 +657,25 @@ class TestAFileToolThroughABackend:
             "arguments": {"pattern": "x"},
             "root": str(tmp_path),
             "extra_roots": ["/skills"],
+            "vision": False,
+            "shell": False,
         }
+
+    def test_a_request_says_which_tools_the_session_has(self, tmp_path: Path) -> None:
+        """So a file that is not text names only tools the model can call."""
+        text = request_text("read_file", {}, root=tmp_path, extra_roots=(), vision=True, shell=True)
+        assert json.loads(text)["vision"] is True
+        assert json.loads(text)["shell"] is True
+
+    def test_serving_reads_the_tools_the_session_has(self, tmp_path: Path) -> None:
+        (tmp_path / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+        request = {"operation": "read_file", "arguments": {"path": "shot.png"}}
+        answer = serve({**request, "root": str(tmp_path), "vision": True})
+        assert "read_image" in answer["error"]
+        answer = serve({**request, "root": str(tmp_path), "shell": True})
+        assert "run_command" in answer["error"]
+        answer = serve({**request, "root": str(tmp_path)})
+        assert "run_command" not in answer["error"] and "read_image" not in answer["error"]
 
     def test_serving_never_raises(self, tmp_path: Path) -> None:
         assert (
