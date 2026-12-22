@@ -60,7 +60,6 @@ from domyn.agents.interfaces.cli.approval import (
     settle_approval,
 )
 from domyn.agents.interfaces.cli.attachments import AttachmentContext, Attachments
-from domyn.agents.interfaces.cli.backend_status import docker_backends, fallback_text, fallbacks
 from domyn.agents.interfaces.cli.calls import as_written
 from domyn.agents.interfaces.cli.config import (
     LOCAL_SKILLS_DIRS,
@@ -116,7 +115,13 @@ from domyn.agents.runner import PushResult, Runner
 from domyn.agents.skills import SkillNotFoundError, SkillsRuntime
 from domyn.agents.skills.integration import attach_skills
 from domyn.agents.skills.sources import local_source_paths
-from domyn.agents.tools.builtin.backends import BackendUnavailableError, is_docker_backend
+from domyn.agents.tools.builtin.backends import (
+    BackendUnavailableError,
+    docker_backends,
+    fallback_text,
+    fallbacks,
+    is_docker_backend,
+)
 from domyn.agents.tools.builtin.session import attachments_dir, default_state_dir, state_base
 
 if TYPE_CHECKING:

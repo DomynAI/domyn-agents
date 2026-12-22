@@ -20,13 +20,6 @@ from domyn.agents.cli.cli_dependencies import install_cli_requirements_here
 from domyn.agents.cli.project import ProjectOption, select_project
 from domyn.agents.interfaces.cli import Theme, conversations, render_banner
 from domyn.agents.interfaces.cli import config as cli_config
-from domyn.agents.interfaces.cli.backend_status import (
-    command_backends,
-    docker_backends,
-    fallback_text,
-    fallbacks,
-    where,
-)
 from domyn.agents.interfaces.cli.config import (
     active_project,
     apply_context_window,
@@ -75,7 +68,14 @@ from domyn.agents.skills.external_files import missing_external_files
 from domyn.agents.skills.integration import attach_skills
 from domyn.agents.skills.layout import listed_path_is_linked
 from domyn.agents.skills.sources import local_source_paths
-from domyn.agents.tools.builtin.backends import BackendUnavailableError
+from domyn.agents.tools.builtin.backends import (
+    BackendUnavailableError,
+    command_backends,
+    docker_backends,
+    fallback_text,
+    fallbacks,
+    where,
+)
 
 # markup=False for the whole session: nothing here writes rich's square-bracket
 # tags, and everything here prints text from somewhere else — tool arguments, a

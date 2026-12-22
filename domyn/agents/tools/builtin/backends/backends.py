@@ -1,4 +1,5 @@
-"""Resolving a backend by the name a configuration gives it.
+"""Resolving a backend by the name a configuration gives it, finding the ones an agent
+has, and saying why one could not use Docker.
 
 The outermost module of the package: it knows every backend, and none of them knows
 it, which is what lets ``base`` be imported by all the rest without a cycle.
@@ -11,7 +12,8 @@ imports its module, so the code of a disabled backend is never loaded.
 import os
 import sys
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, TypeGuard
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 from domyn.agents.tools.builtin.backends.base import (
     BackendUnavailableError,
@@ -101,3 +103,53 @@ def is_docker_backend(backend: object) -> "TypeGuard[DockerBackend]":
     imported, nothing can be an instance of it."""
     module = sys.modules.get("domyn.agents.tools.builtin.backends.docker.backend")
     return module is not None and isinstance(backend, module.DockerBackend)
+
+
+def command_backends(agent: Any) -> list[CommandBackend]:
+    """The command backends of the agent and of every sub-agent that has its own."""
+    found: list[CommandBackend] = []
+    seen: set[int] = set()
+
+    def walk(one: Any) -> None:
+        if id(one) in seen:
+            return
+        seen.add(id(one))
+        for built in getattr(one, "builtin_tools", None) or []:
+            backend = getattr(built, "backend", None)
+            if backend is not None and all(backend is not b for b in found):
+                found.append(backend)
+        for sub in getattr(one, "sub_agents", None) or []:
+            walk(sub)
+
+    walk(agent)
+    return found
+
+
+def docker_backends(agent: Any) -> "list[DockerBackend]":
+    """Those of ``command_backends`` that are Docker's, ``auto`` ones included."""
+    return [b for b in command_backends(agent) if is_docker_backend(b)]
+
+
+def fallbacks(agent: Any) -> list[BackendUnavailableError]:
+    """Why each ``backend: auto`` backend that could not use Docker runs commands on this
+    machine instead (``AutoBackend.fallback``)."""
+    found = (getattr(backend, "fallback", None) for backend in command_backends(agent))
+    return [problem for problem in found if isinstance(problem, BackendUnavailableError)]
+
+
+def where(config_file: Path | None) -> str:
+    """The configuration file to edit, for the end of a sentence; empty when there is none."""
+    return f" in {config_file}" if config_file is not None else ""
+
+
+def fallback_text(problem: BackendUnavailableError, config_file: Path | None) -> str:
+    """What to tell the user when ``backend: auto`` could not use Docker. Shared by `domyn run`'s
+    startup and by the REPL, which rebuilds the agent, so both say the same thing."""
+    lines = [f"\n  {problem.problem} Commands run on this machine, not in a container."]
+    if problem.fix:
+        lines.append(f"  To run them in a container: {problem.fix} Then run `domyn run` again.")
+    lines.append(
+        "  To always run on this machine (and not see this): set `backend: local` "
+        f"in the cli tools bundle{where(config_file)}.\n"
+    )
+    return "\n".join(lines)

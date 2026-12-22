@@ -14,7 +14,12 @@ from typing import TYPE_CHECKING, Any
 from domyn.agents.tools.builtin.backends.backends import (
     BACKEND_NAMES,
     build_backend,
+    command_backends,
+    docker_backends,
+    fallback_text,
+    fallbacks,
     is_docker_backend,
+    where,
 )
 from domyn.agents.tools.builtin.backends.base import (
     BackendUnavailableError,
@@ -60,5 +65,10 @@ __all__ = [
     "LocalBackend",
     "ToolHost",
     "build_backend",
+    "command_backends",
+    "docker_backends",
+    "fallback_text",
+    "fallbacks",
     "is_docker_backend",
+    "where",
 ]

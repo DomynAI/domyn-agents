@@ -18,6 +18,7 @@ import asyncio
 import os
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -31,6 +32,11 @@ from domyn.agents.tools.builtin import (
     Workspace,
     build_backend,
     bundle,
+)
+from domyn.agents.tools.builtin.backends import (
+    command_backends,
+    docker_backends,
+    fallbacks,
 )
 from domyn.agents.tools.builtin.backends import local as local_backend
 from domyn.agents.tools.builtin.git_bash import GitBashNotFoundError
@@ -669,3 +675,46 @@ class TestOffWindows:
         backend = GitBashBackend(workspace, state_dir=tmp_path / "home", bash=Path("bash"))
         assert backend.state_dir == (tmp_path / "home").as_posix()
         assert "\\" not in backend.state_dir
+
+
+def _agent(
+    *backends: CommandBackend, sub_agents: tuple[SimpleNamespace, ...] = ()
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        builtin_tools=[BuiltinTools(backend=backend) for backend in backends],
+        sub_agents=list(sub_agents),
+    )
+
+
+class TestTheBackendsOfAnAgent:
+    def test_a_sub_agents_own_is_found_after_the_agents(self, workspace: Workspace) -> None:
+        own, subs = build_backend("local", workspace), build_backend("local", workspace)
+        assert command_backends(_agent(own, sub_agents=(_agent(subs),))) == [own, subs]
+
+    def test_a_shared_one_is_found_once(self, workspace: Workspace) -> None:
+        shared = build_backend("local", workspace)
+        assert command_backends(_agent(shared, sub_agents=(_agent(shared),))) == [shared]
+
+    def test_agents_that_name_each_other_end(self, workspace: Workspace) -> None:
+        backend = build_backend("local", workspace)
+        first = _agent(backend)
+        first.sub_agents.append(_agent(sub_agents=(first,)))
+        assert command_backends(first) == [backend]
+
+    def test_an_agent_without_tools_has_none(self) -> None:
+        assert command_backends(SimpleNamespace()) == []
+
+    def test_docker_ones_leave_out_this_machine(self, workspace: Workspace) -> None:
+        local, docker = build_backend("local", workspace), build_backend("docker", workspace)
+        auto = build_backend("auto", workspace)
+        assert docker_backends(_agent(local, docker, auto)) == [docker, auto]
+
+    def test_a_fallback_is_reported_with_its_reason(self, workspace: Workspace) -> None:
+        fell_back = build_backend("auto", workspace)
+        problem = BackendUnavailableError("Docker is not running.")
+        fell_back.fallback = problem  # type: ignore[attr-defined]
+        undecided = build_backend("auto", workspace)
+        assert fallbacks(_agent(undecided, fell_back)) == [problem]
+
+    def test_without_a_fallback_there_is_nothing_to_report(self, workspace: Workspace) -> None:
+        assert fallbacks(_agent(build_backend("local", workspace))) == []
