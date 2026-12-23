@@ -25,9 +25,11 @@ Domyn Agents does not include a relay: you run one, or use one your infrastructu
 
 - accept WebSocket connections at `/relay/v1/ws`, with the channel in the `channel-id` header;
 - forward every message a client sends to the other clients connected to the same channel;
-- keep the recent messages of each channel, and on each new connection first send the ones after the event id in the `last-event-id` header, or all of them when the header is missing.
+- keep the recent messages of each channel, and on each new connection first send the ones after the event id in the `last-event-id` header, or all of them when the header is missing or names an event it no longer keeps.
 
-The last point matters because both sides close and reopen their connection during a turn: a message sent while one of them is reconnecting must still reach it. Both sides drop the messages they have already seen, so replaying more than needed is harmless.
+The last point matters because both sides close and reopen their connection during a turn: a message sent while one of them is reconnecting must still reach it. Both sides drop the messages they have already seen within one call.
+
+A channel is one per conversation and remote agent, so every call to that agent in the conversation shares it, two calls in the same turn included. The caller keeps the id of the last event it read from each remote agent in the conversation's state and sends it on every connection, the first one of a new call included. That is what keeps the second call from receiving the first one's events as its own, so the relay has to honour `last-event-id`: one that replays more than what comes after it gives a later call the earlier call's tool calls and reply.
 
 ## Adding a remote agent to a team
 
@@ -84,6 +86,11 @@ How the remote turn ends depends on where the delegate sits:
 If no message arrives within the transport's `timeout`, the remote turn ends with `error_code` `delegate_timeout` and a text saying that the delegated agent stopped responding. For a team member, this is its `AGENT_END`: the text goes to the main agent's model as the result of the call, and the main agent continues. As the entrypoint, it is the turn's `RESPONSE`.
 
 If the caller's turn is cancelled, both transports signal the remote runner to stop: they send it an `AGENT_END` with `error_code` `user_cancelled`. A turn that has already ended is not signalled.
+
+Two cases still get the wrong events back:
+
+- **The same remote agent called twice in one response.** Sub-agents called together run at the same time ([`parallel_handoffs`](orchestration.md#several-sub-agents-at-once)), and two calls to one remote agent then share its channel and receive each other's events. Turn `parallel_handoffs` off on the calling agent's planner if its model may call the same remote agent twice at once: the calls then run one after the other.
+- **A worker on Domyn Agents before 0.5.5 whose agent does not stream** (`stream: false`, the default for an agent loaded from a configuration). It ends each turn with a reply and then an `AGENT_END` that does not say which call it belongs to, so a second call to it in the same turn receives the first call's reply. Upgrade the worker.
 
 ## Transports
 

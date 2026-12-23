@@ -60,6 +60,10 @@ RUNNER_STATE_KEYS: frozenset[str] = frozenset(
         "tool_visibility",
         "sensitivity",
         "context_irrelevant",
+        # Where each delegated agent's relay channel resumes, and the requests that
+        # started its current and previous delegations (`runner/relay_cursor.py`).
+        "relay_cursors",
+        "relay_requests",
     }
 )
 
