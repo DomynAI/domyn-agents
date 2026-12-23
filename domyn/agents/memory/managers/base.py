@@ -231,7 +231,6 @@ class BaseMemoryManager(BaseModel, ABC):
     async def remember(
         self, agent: BaseAgent, memory_content: str, run_config: dict[str, Any] | None = None
     ) -> str:
-        logger = get_logger()
         """
         Store information about the user for future interactions.
 
@@ -243,6 +242,7 @@ class BaseMemoryManager(BaseModel, ABC):
         Returns:
             str: Confirmation message.
         """
+        logger = get_logger()
         user_id = run_config.get("user_id") if run_config else None
         if not user_id:
             logger.warning("remember called without user_id in run_config — memory not stored")
@@ -655,6 +655,10 @@ class BaseMemoryManager(BaseModel, ABC):
 
         Without arguments: the most recent. With a ``query``: the best matches. With
         the ``cursor`` of a previous answer: the next page.
+
+        Args:
+            query (str): Words to look for; empty for the most recent facts.
+            cursor (str): The cursor a previous answer ended with, to read its next page.
         """
         user_id = run_config.get("user_id") if run_config else None
         if not user_id:
@@ -676,7 +680,11 @@ class BaseMemoryManager(BaseModel, ABC):
         self, agent: BaseAgent, memory_id: str, run_config: dict[str, Any] | None = None
     ) -> str:
         """Remove one remembered fact, by the id shown with it: only one of this user's,
-        or one nobody wrote (an entry added by hand, which every user sees)."""
+        or one nobody wrote (an entry added by hand, which every user sees).
+
+        Args:
+            memory_id (str): The id shown with the fact to remove.
+        """
         user_id = (run_config or {}).get("user_id")
         if not user_id:
             return "Memory is not available: no user_id."

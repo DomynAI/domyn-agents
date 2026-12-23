@@ -359,7 +359,11 @@ class FilesystemMemoryManager(BaseMemoryManager):
         self, agent: BaseAgent, memory_id: str, run_config: dict[str, Any] | None = None
     ) -> str:
         """Remove one remembered fact, by the id shown with it; one in a file only read
-        is refused, saying where it is."""
+        is refused, saying where it is.
+
+        Args:
+            memory_id (str): The id shown with the fact to remove.
+        """
         if (run_config or {}).get("user_id"):
             try:
                 found = await self.get_memory(memory_id.strip())
