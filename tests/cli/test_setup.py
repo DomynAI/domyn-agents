@@ -48,6 +48,24 @@ def theme() -> Theme:
 
 
 class TestAFreshWizardRun:
+    def test_opencode_go_writes_a_loadable_provider_with_the_key_reference(
+        self, console: MagicMock, theme: Theme, tmp_path: Path
+    ) -> None:
+        from domyn.agents.llm import LLMProviderFactory
+
+        with patch(
+            "builtins.input",
+            side_effect=["opencode_go", "", "go-secret", "kimi-k3", "", "", ""],
+        ):
+            result = setup.run_setup(console, theme, path=tmp_path / "config.yaml")
+        assert result is not None
+        configured = result["llm_providers"][0]
+        assert configured["type"] == "opencode_go"
+        assert configured["api_key"] == "${OPENCODE_API_KEY}"
+        assert cfg.read_credentials()["OPENCODE_API_KEY"] == "go-secret"
+        configured = {**configured, "api_key": "go-secret"}
+        assert LLMProviderFactory.from_config(configured).model_name == "kimi-k3"
+
     def test_writes_a_configurationv1_shaped_file(
         self, console: MagicMock, theme: Theme, tmp_path: Path
     ) -> None:

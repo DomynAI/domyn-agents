@@ -20,6 +20,7 @@ from domyn.agents.llm.domyn import DomynProvider
 from domyn.agents.llm.local import LocalProvider
 from domyn.agents.llm.open_router import OpenRouterProvider
 from domyn.agents.llm.openai import OpenAIProvider
+from domyn.agents.llm.opencode_go import OpenCodeGoProvider
 from domyn.agents.llm.vllm import VLLMProvider
 
 
@@ -32,6 +33,7 @@ class ProviderType(Enum):
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
     CUSTOM = "custom"
+    OPENCODE_GO = "opencode_go"
 
 
 # Protected fields that cannot be overridden via config_params
@@ -96,6 +98,7 @@ class LLMProviderFactory:
                 provider_config["hooks"], save_in_registry=save_in_registry
             )
 
+        obj: BaseLLMProvider
         if provider_type == ProviderType.DOMYN.value:
             obj = DomynProvider(**provider_config)
         elif provider_type == ProviderType.VLLM.value:
@@ -114,6 +117,8 @@ class LLMProviderFactory:
             obj = DelegateLLMProvider(**provider_config)
         elif provider_type == ProviderType.CUSTOM.value:
             obj = CustomLLMProvider(**provider_config)
+        elif provider_type == ProviderType.OPENCODE_GO.value:
+            obj = OpenCodeGoProvider(**provider_config)
         else:
             raise ValueError(f"Unknown provider type: {provider_type}")
 
@@ -145,6 +150,7 @@ __all__ = [
     "LLMToolCall",
     "LocalProvider",
     "OpenAIProvider",
+    "OpenCodeGoProvider",
     "OpenRouterProvider",
     "StructuredOutput",
     "StructuredOutputType",

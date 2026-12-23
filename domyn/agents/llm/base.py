@@ -7,6 +7,7 @@ import inspect
 import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Callable
+from contextvars import ContextVar
 from enum import StrEnum, auto
 from typing import Any, ClassVar
 
@@ -592,6 +593,11 @@ def token_usage_metadata(usage: TokenUsage | None) -> dict[str, Any]:
     return {TOKEN_USAGE_METADATA_KEY: usage.as_metadata()}
 
 
+_request_conversation_id: ContextVar[str | None] = ContextVar(
+    "llm_request_conversation_id", default=None
+)
+
+
 class LLMRequest(BaseModel):
     """The HTTP request a provider is about to send, as ``pre_llm_call`` hooks see it.
 
@@ -606,6 +612,7 @@ class LLMRequest(BaseModel):
     model_name: str = ""
     url: str | None = None
     stream: bool = False
+    conversation_id: str | None = None
     headers: dict[str, str] = Field(default_factory=dict)
     payload: dict[str, Any] = Field(default_factory=dict)
 
@@ -891,6 +898,7 @@ class BaseLLMProvider(BaseModel, ABC):
             model_name=self.model_name,
             url=getattr(self, "url", None),
             stream=stream,
+            conversation_id=_request_conversation_id.get(),
             headers=headers,
             payload=payload,
         )
