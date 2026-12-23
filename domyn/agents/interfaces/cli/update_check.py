@@ -68,9 +68,9 @@ def latest_version() -> str | None:
 def _refresh_latest() -> None:
     """Ask PyPI and save the answer, for the next run to show."""
     latest = latest_version()
-    # Changed under the lock, from what the file holds then, so an `/update-check` given
-    # while PyPI was answering is kept. Saved even when the check failed, so an offline
-    # machine asks once a day.
+    # Changed from what the file holds after the request, so an `/update-check` given while
+    # PyPI was answering is kept. Saved even when the check failed, so an offline machine
+    # asks once a day.
     _FILE.update(
         lambda checks: {
             **checks,
