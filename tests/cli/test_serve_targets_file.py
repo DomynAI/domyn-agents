@@ -1150,6 +1150,52 @@ class TestALocalModel:
         await sup.close()
 
     @pytest.mark.asyncio
+    async def test_a_space_that_needs_a_download_is_refused_without_asking(
+        self, files: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """On a terminal, with the real `prepare_local_providers`: it used to ask "Download
+        now?" on the event loop, which held every space until somebody answered."""
+        from domyn.agents.cli.commands.serve.command import _local_engine_scope
+        from domyn.agents.interfaces.cli import local_engine as ui
+        from domyn.agents.llm import LocalProvider
+        from domyn.agents.llm.engines import Download, DownloadNotAllowedError
+
+        needed: list[Download] = []
+        asked: list[str] = []
+
+        async def prepare(provider: Any, *, allow_download: bool, **_: Any) -> Any:
+            if needed and not allow_download:
+                raise DownloadNotAllowedError(self.MESSAGE)
+            provider.url = LOCAL_URL
+            return MagicMock(started_here=False)
+
+        def read_line(_console: Console, message: str, **_: Any) -> str:
+            asked.append(message)
+            return "n"
+
+        engine = MagicMock(pending=lambda _quant: list(needed), current=lambda: None)
+        monkeypatch.setattr(ui, "LocalEngine", lambda: engine)
+        monkeypatch.setattr(ui, "interactive_terminal", lambda: True)
+        monkeypatch.setattr("domyn.agents.interfaces.cli.prompt.read_line", read_line)
+        monkeypatch.setattr(LocalProvider, "prepare", prepare)
+        agent, targets = files
+        self._write(targets, "a")
+        output = self._output(monkeypatch)
+
+        with _local_engine_scope(allow_download=False, stop_on_exit=False):
+            sup = self._served_by_the_command(agent, targets, output)
+            await sup.start()
+            needed.append(Download("Domyn Edge (q4_k_m)", 1))
+            self._write(targets, "a", "b")
+            await sup.reload()
+
+            assert asked == []
+            assert [t.channel_id for t in sup.serving] == ["a"]
+            shown = " ".join(output.export_text().split())
+            assert f"space s-b (b): not started: {self.MESSAGE}" in shown
+            await sup.close()
+
+    @pytest.mark.asyncio
     async def test_a_space_started_again_at_every_poll_says_why_once(
         self,
         files: tuple[Path, Path],

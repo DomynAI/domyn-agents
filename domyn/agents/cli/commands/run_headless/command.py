@@ -535,7 +535,7 @@ def run_headless_command(
             single_turn=True,
             steering=False,
             local_engine=LocalEnginePolicy(
-                allow_download=allow_local_download, stop_on_exit=stop_local_engine
+                allow_download=allow_local_download, stop_on_exit=stop_local_engine, ask=False
             ),
         )
     )

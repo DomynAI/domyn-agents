@@ -126,7 +126,7 @@ from domyn.agents.integrations.domyn_platform_sdk import (
 )
 from domyn.agents.interfaces.cli.local_engine import (
     ALLOW_DOWNLOAD_ENV,
-    ALLOW_DOWNLOAD_HELP,
+    SERVICE_ALLOW_DOWNLOAD_HELP,
     STOP_ENGINE_ENV,
     STOP_ENGINE_HELP,
     LocalEnginePolicy,
@@ -174,7 +174,7 @@ def _parse_target_spec(spec: str) -> dict[str, str]:
     return fields
 
 
-_policy = LocalEnginePolicy()
+_policy = LocalEnginePolicy(ask=False)
 _servers: list[RunningServer] = []
 
 
@@ -184,7 +184,7 @@ def _local_engine_scope(allow_download: bool, stop_on_exit: bool) -> Iterator[No
     done about its server when the service ends: nobody is there to ask, so downloading
     needs ``--allow-local-download`` (or ``domyn engine install`` beforehand)."""
     global _policy
-    _policy = LocalEnginePolicy(allow_download=allow_download, stop_on_exit=stop_on_exit)
+    _policy = LocalEnginePolicy(allow_download=allow_download, stop_on_exit=stop_on_exit, ask=False)
     _servers.clear()
     try:
         yield
@@ -308,7 +308,7 @@ def serve_command(
         min=0.0,
     ),
     allow_local_download: bool = typer.Option(
-        False, "--allow-local-download", envvar=ALLOW_DOWNLOAD_ENV, help=ALLOW_DOWNLOAD_HELP
+        False, "--allow-local-download", envvar=ALLOW_DOWNLOAD_ENV, help=SERVICE_ALLOW_DOWNLOAD_HELP
     ),
     stop_local_engine: bool = typer.Option(
         False, "--stop-local-engine", envvar=STOP_ENGINE_ENV, help=STOP_ENGINE_HELP
@@ -443,7 +443,7 @@ def connect_command(
         min=0.0,
     ),
     allow_local_download: bool = typer.Option(
-        False, "--allow-local-download", envvar=ALLOW_DOWNLOAD_ENV, help=ALLOW_DOWNLOAD_HELP
+        False, "--allow-local-download", envvar=ALLOW_DOWNLOAD_ENV, help=SERVICE_ALLOW_DOWNLOAD_HELP
     ),
     stop_local_engine: bool = typer.Option(
         False, "--stop-local-engine", envvar=STOP_ENGINE_ENV, help=STOP_ENGINE_HELP

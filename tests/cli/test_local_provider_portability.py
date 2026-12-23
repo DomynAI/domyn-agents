@@ -161,30 +161,45 @@ def policy_of(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, t
 
 
 class TestTheFlagsReachEveryCommand:
-    def test_without_them_nothing_may_be_downloaded_and_nothing_is_stopped(self, policy_of) -> None:  # type: ignore[no-untyped-def]
-        assert policy_of([], {}) == LocalEnginePolicy(allow_download=False, stop_on_exit=False)
+    @pytest.mark.parametrize(
+        ("flags", "env", "allow_download", "stop_on_exit"),
+        [
+            pytest.param([], {}, False, False, id="neither"),
+            pytest.param(["--allow-local-download"], {}, True, False, id="allow"),
+            pytest.param(["--stop-local-engine"], {}, False, True, id="stop"),
+            pytest.param(
+                ["--allow-local-download", "--stop-local-engine"], {}, True, True, id="both"
+            ),
+            pytest.param(
+                [], {ALLOW_DOWNLOAD_ENV: "1", STOP_ENGINE_ENV: "1"}, True, True, id="variables"
+            ),
+            pytest.param(
+                [],
+                {ALLOW_DOWNLOAD_ENV: "0", STOP_ENGINE_ENV: "false"},
+                False,
+                False,
+                id="variables-set-to-false",
+            ),
+        ],
+    )
+    def test_the_flags_and_their_variables(  # type: ignore[no-untyped-def]
+        self,
+        policy_of,
+        flags: list[str],
+        env: dict[str, str],
+        allow_download: bool,
+        stop_on_exit: bool,
+    ) -> None:
+        policy = policy_of(flags, env)
 
-    def test_allow_local_download(self, policy_of) -> None:  # type: ignore[no-untyped-def]
-        assert policy_of(["--allow-local-download"], {}) == LocalEnginePolicy(
-            allow_download=True, stop_on_exit=False
-        )
+        assert policy.allow_download is allow_download
+        assert policy.stop_on_exit is stop_on_exit
 
-    def test_stop_local_engine(self, policy_of) -> None:  # type: ignore[no-untyped-def]
-        assert policy_of(["--stop-local-engine"], {}) == LocalEnginePolicy(
-            allow_download=False, stop_on_exit=True
-        )
+    def test_only_run_may_ask(self, policy_of, request: pytest.FixtureRequest) -> None:  # type: ignore[no-untyped-def]
+        """`serve` and `connect` never ask: the question would hold every space served."""
+        command = request.node.callspec.params["policy_of"]
 
-    def test_both_together(self, policy_of) -> None:  # type: ignore[no-untyped-def]
-        flags = ["--allow-local-download", "--stop-local-engine"]
-        assert policy_of(flags, {}) == LocalEnginePolicy(allow_download=True, stop_on_exit=True)
-
-    def test_the_environment_variables_stand_for_the_flags(self, policy_of) -> None:  # type: ignore[no-untyped-def]
-        env = {ALLOW_DOWNLOAD_ENV: "1", STOP_ENGINE_ENV: "1"}
-        assert policy_of([], env) == LocalEnginePolicy(allow_download=True, stop_on_exit=True)
-
-    def test_a_variable_set_to_false_is_off(self, policy_of) -> None:  # type: ignore[no-untyped-def]
-        env = {ALLOW_DOWNLOAD_ENV: "0", STOP_ENGINE_ENV: "false"}
-        assert policy_of([], env) == LocalEnginePolicy(allow_download=False, stop_on_exit=False)
+        assert policy_of([], {}).ask is (command == "run")
 
 
 class TestRunHeadlessDownloadsByDefault:
@@ -197,7 +212,7 @@ class TestRunHeadlessDownloadsByDefault:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         assert _headless_policy(monkeypatch, [], {}, tmp_path) == LocalEnginePolicy(
-            allow_download=True, stop_on_exit=False
+            allow_download=True, stop_on_exit=False, ask=False
         )
 
     def test_ask_local_download_turns_the_download_off(
@@ -205,19 +220,19 @@ class TestRunHeadlessDownloadsByDefault:
     ) -> None:
         assert _headless_policy(
             monkeypatch, ["--ask-local-download"], {}, tmp_path
-        ) == LocalEnginePolicy(allow_download=False, stop_on_exit=False)
+        ) == LocalEnginePolicy(allow_download=False, stop_on_exit=False, ask=False)
 
     def test_stop_local_engine_turns_the_stop_on(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         assert _headless_policy(
             monkeypatch, ["--stop-local-engine"], {}, tmp_path
-        ) == LocalEnginePolicy(allow_download=True, stop_on_exit=True)
+        ) == LocalEnginePolicy(allow_download=True, stop_on_exit=True, ask=False)
 
     def test_a_variable_set_to_false_turns_them_off(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         env = {ALLOW_DOWNLOAD_ENV: "0", STOP_ENGINE_ENV: "false"}
         assert _headless_policy(monkeypatch, [], env, tmp_path) == LocalEnginePolicy(
-            allow_download=False, stop_on_exit=False
+            allow_download=False, stop_on_exit=False, ask=False
         )

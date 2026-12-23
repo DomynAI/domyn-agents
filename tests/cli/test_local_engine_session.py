@@ -244,6 +244,24 @@ class TestPreparing:
 
         assert len(prepare_calls) == 1
 
+    @pytest.mark.asyncio
+    async def test_a_policy_that_does_not_ask_refuses_on_a_terminal_too(
+        self, prepare_calls: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A service: the question would hold the event loop until somebody answered."""
+        monkeypatch.setattr(ui, "interactive_terminal", lambda: True)
+
+        def never(*_: Any, **__: Any) -> str:
+            raise AssertionError("asked by a policy that does not ask")
+
+        monkeypatch.setattr("domyn.agents.interfaces.cli.prompt.read_line", never)
+        console, _ = _console()
+
+        monkeypatch.setattr(ui, "LocalEngine", lambda: _Engine(PENDING))
+        await prepare_local_providers(_local_agent(), console, THEME, LocalEnginePolicy(ask=False))
+
+        assert prepare_calls[0]["allow_download"] is False
+
     def test_a_question_the_engine_cannot_answer_asks_about_nothing(self) -> None:
         class Failing(_Engine):
             def pending(self, quant: str) -> list[Download]:
