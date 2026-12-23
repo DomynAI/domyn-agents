@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     PrivateAttr,
@@ -25,6 +24,7 @@ from pydantic import (
 )
 
 from domyn.agents.core.links import is_link
+from domyn.agents.core.tagged import TaggedModel
 from domyn.agents.instructions.discovery import (
     AGENTS_FILENAMES,
     AUTODISCOVERY_DIRS,
@@ -44,24 +44,12 @@ from domyn.agents.skills.sources import (
 )
 
 
-class InstructionsSource(BaseModel, ABC):
+class InstructionsSource(TaggedModel, ABC):
     """Base class for instruction sources."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     _registry: ClassVar[dict[str, type[InstructionsSource]]] = {}
-
-    type: str
-
-    @classmethod
-    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
-        # After the model is built, so `model_fields` is populated — see
-        # SkillSource.__pydantic_init_subclass__ for why it is read here.
-        super().__pydantic_init_subclass__(**kwargs)
-        field = cls.model_fields.get("type")
-        tag = getattr(field, "default", None)
-        if isinstance(tag, str) and tag:
-            InstructionsSource._registry[tag] = cls
 
     @abstractmethod
     async def load(self) -> AgentInstructions:
@@ -79,7 +67,7 @@ class InstructionsSource(BaseModel, ABC):
 class InMemoryInstructionsSource(InstructionsSource):
     """Instructions provided programmatically: no filesystem involved."""
 
-    type: str = "memory"
+    type: ClassVar[str] = "memory"
     soul: str = ""
     agent: str = ""
     task: str = ""
@@ -146,8 +134,8 @@ class LocalDirInstructionsSource(InstructionsSource):
     would send that file to the model on every turn.
     """
 
-    type: str = "local_dir"
-    paths: list[Path] = []
+    type: ClassVar[str] = "local_dir"
+    paths: list[Path] = Field(default_factory=list)
 
     soul_filename: ClassVar[str] = SOUL_FILENAME
     agents_filenames: ClassVar[tuple[str, ...]] = AGENTS_FILENAMES
@@ -266,7 +254,7 @@ class ResourceInstructionsSource(InstructionsSource):
     soul is the soul, every ``AGENTS.md`` is read.
     """
 
-    type: str = "resource"
+    type: ClassVar[str] = "resource"
     resource: list[ResourceRef] = Field(
         description="Resource ids, or {id, path, walk} entries, in order (earlier wins)"
     )

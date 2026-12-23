@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 import posixpath
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator
@@ -47,7 +47,7 @@ _EXTRAS: dict[str, tuple[str, str]] = {
 class RemoteStoreResource(Resource):
     """A remote store reached through ``fsspec``."""
 
-    type: str = "remote_store"
+    type: ClassVar[str] = "remote_store"
     uri: str = Field(min_length=1, description="Where it is, e.g. s3://bucket/prefix")
     storage_options: dict[str, Any] = Field(
         default_factory=dict,

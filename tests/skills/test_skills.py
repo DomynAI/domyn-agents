@@ -4,7 +4,7 @@ import asyncio
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -948,7 +948,7 @@ class TestSkillViewSpendsTheTurnLoad:
     class _CountingSource(SkillSource):
         """Records every read, so "the preload was used" is asserted, not hoped."""
 
-        type: str = "counting_view"
+        type: ClassVar[str] = "counting_view"
         loads: int = 0
         fetches: int = 0
         with_bodies: bool = True

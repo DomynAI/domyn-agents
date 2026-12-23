@@ -13,37 +13,27 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from domyn.agents.audio.models import Transcript
+from domyn.agents.core.tagged import TaggedModel
 
 AudioSource = str | Path | bytes
 """A path to an audio file, or its bytes."""
 
 
-class Transcriber(BaseModel, ABC):
+class Transcriber(TaggedModel, ABC):
     """Speech to text."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     _registry: ClassVar[dict[str, type[Transcriber]]] = {}
 
-    type: str
     language: str | None = Field(
         default=None,
         description="ISO 639-1 code of the speech (`it`, `en`); None detects it. "
         "Engines that always detect it themselves ignore it.",
     )
-
-    @classmethod
-    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
-        # After the model is built, so `model_fields` is populated: see
-        # SkillSource.__pydantic_init_subclass__.
-        super().__pydantic_init_subclass__(**kwargs)
-        field = cls.model_fields.get("type")
-        tag = getattr(field, "default", None)
-        if isinstance(tag, str) and tag:
-            Transcriber._registry[tag] = cls
 
     @abstractmethod
     async def transcribe(self, audio: AudioSource, *, filename: str | None = None) -> Transcript:

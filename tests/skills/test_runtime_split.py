@@ -9,6 +9,8 @@ must see the trimmed index, and the "excluded" warning should fire once), while
 the expansion and body budgets belong to the selection.
 """
 
+from typing import ClassVar
+
 import pytest
 
 from domyn.agents.skills import (
@@ -31,7 +33,7 @@ from domyn.agents.skills import (
 class PreloadingSource(SkillSource):
     """Local-shaped: hands back bodies with the index, and refuses to be fetched."""
 
-    type: str = "preloading"
+    type: ClassVar[str] = "preloading"
     fetches: int = 0
 
     async def index(self, query: SkillQuery) -> SkillIndex:
@@ -53,7 +55,7 @@ class PreloadingSource(SkillSource):
 class RemoteShapedSource(SkillSource):
     """Remote-shaped: an index up front, bodies only on request."""
 
-    type: str = "remote_shaped"
+    type: ClassVar[str] = "remote_shaped"
     fetches: int = 0
 
     async def index(self, query: SkillQuery) -> SkillIndex:
@@ -96,7 +98,7 @@ class TestPreloadedBodiesAreUsed:
         class SectionSelector(SkillSelector):
             """No stock selector emits a section ref, so this is the way in."""
 
-            type: str = "section_only"
+            type: ClassVar[str] = "section_only"
 
             async def select(self, index: SkillIndex, query: SkillQuery) -> Selection:
                 return Selection(
@@ -135,7 +137,7 @@ class TestBudgetsSplitWithTheHalves:
         and applied here it hid skills from the selector and ``skill_view`` too."""
 
         class ManySource(SkillSource):
-            type: str = "many"
+            type: ClassVar[str] = "many"
 
             async def index(self, query: SkillQuery) -> SkillIndex:
                 return SkillIndex(
@@ -157,14 +159,14 @@ class TestBudgetsSplitWithTheHalves:
         seen: list[int] = []
 
         class RecordingSelector(SkillSelector):
-            type: str = "recording"
+            type: ClassVar[str] = "recording"
 
             async def select(self, index: SkillIndex, query: SkillQuery):
                 seen.append(len(index.skills))
                 return await AllSkillsSelector().select(index, query)
 
         class ManySource(SkillSource):
-            type: str = "many_2"
+            type: ClassVar[str] = "many_2"
 
             async def index(self, query: SkillQuery) -> SkillIndex:
                 return SkillIndex(
@@ -186,7 +188,7 @@ class TestBudgetsSplitWithTheHalves:
     @pytest.mark.asyncio
     async def test_the_expansion_cap_applies_at_select_time(self) -> None:
         class TwoSource(SkillSource):
-            type: str = "two"
+            type: ClassVar[str] = "two"
 
             async def load(self, query: SkillQuery) -> LoadedSkills:
                 names = ["a", "b", "c"]

@@ -3,6 +3,8 @@
 This is a placeholder implementation that raises `NotImplementedError` for all operations.
 """
 
+from typing import ClassVar
+
 from domyn.agents.skills.models import SkillContent, SkillIndex, SkillQuery, SkillRef
 from domyn.agents.skills.sources import SkillSource
 
@@ -10,7 +12,7 @@ from domyn.agents.skills.sources import SkillSource
 class RemoteSkillSource(SkillSource):
     """Placeholder for an HTTP-backed skill source."""
 
-    type: str = "remote"
+    type: ClassVar[str] = "remote"
 
     async def index(self, query: SkillQuery) -> SkillIndex:
         raise NotImplementedError("RemoteSkillSource is not implemented")

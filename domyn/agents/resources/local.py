@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 from pathlib import Path
+from typing import ClassVar
 
 from pydantic import Field, field_validator
 
@@ -30,7 +31,7 @@ from domyn.agents.resources.base import (
 class LocalDirResource(Resource):
     """Folders on this machine, the first one primary."""
 
-    type: str = "local_dir"
+    type: ClassVar[str] = "local_dir"
     paths: builtins.list[str] = Field(min_length=1)
 
     mountable = True

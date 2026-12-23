@@ -122,6 +122,29 @@ class TestBinding:
         config = ConfigurationV1.from_dict(_config(tmp_path, _agent("Main")))
         assert [r["id"] for r in config.to_dict()["resources"]] == ["project", "sub_files"]
 
+    def test_to_dict_writes_what_loads_again(self, tmp_path: Path) -> None:
+        raw = _config(tmp_path, _agent("Main"))
+        written = ConfigurationV1.from_dict(raw).to_dict()["resources"]
+        assert written == [
+            {
+                "id": "project",
+                "type": "local_dir",
+                "read_only": False,
+                "paths": [str(tmp_path / "work")],
+            },
+            {
+                "id": "sub_files",
+                "type": "local_dir",
+                "read_only": False,
+                "paths": [str(tmp_path / "sub")],
+            },
+        ]
+        # from_dict replaces references in the mapping it is given: a fresh one.
+        reloaded = ConfigurationV1.from_dict(
+            {**_config(tmp_path, _agent("Main")), "resources": written}
+        )
+        assert [r.id for r in reloaded.resources] == ["project", "sub_files"]
+
     @pytest.mark.parametrize("bundles", [["shell"], ["files", "browser"]])
     def test_an_execution_bundle_may_work_in_a_read_only_resource(
         self, tmp_path: Path, bundles: list[str]
@@ -198,6 +221,12 @@ class TestRefused:
     def test_an_id_that_is_an_agents_name(self, tmp_path: Path) -> None:
         raw = _config(tmp_path, _agent("project"))
         with pytest.raises(ResourceError, match="'project' is also an agent's name"):
+            ConfigurationV1.from_dict(raw)
+
+    def test_a_key_the_type_does_not_have(self, tmp_path: Path) -> None:
+        raw = _config(tmp_path, _agent("Main"))
+        raw["resources"][0]["readonly"] = True
+        with pytest.raises(Exception, match="readonly"):
             ConfigurationV1.from_dict(raw)
 
     @pytest.mark.parametrize(
@@ -376,4 +405,9 @@ class TestAnUnknownType:
         raw = self._with_unknown(tmp_path, _agent("Main"))
         raw["resources"].append({"id": "future", "type": "local_dir", "paths": ["."]})
         with pytest.raises(ResourceError, match="declared twice"):
+            ConfigurationV1.from_dict(raw)
+
+    def test_its_id_is_still_not_an_agents_name(self, tmp_path: Path) -> None:
+        raw = self._with_unknown(tmp_path, _agent("Main"), _agent("future"))
+        with pytest.raises(ResourceError, match="'future' is also an agent's name"):
             ConfigurationV1.from_dict(raw)

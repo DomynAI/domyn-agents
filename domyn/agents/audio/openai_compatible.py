@@ -10,7 +10,7 @@ import mimetypes
 import os
 import time
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 import httpx
 from pydantic import Field, SecretStr
@@ -42,7 +42,7 @@ _AUDIO_TYPES = {
 class OpenAICompatibleTranscriber(Transcriber):
     """Speech to text by an OpenAI-compatible endpoint: OpenAI, vLLM, a gateway."""
 
-    type: str = "openai"
+    type: ClassVar[str] = "openai"
     url: str = Field(
         default="https://api.openai.com/v1/audio/transcriptions",
         description="The full transcriptions URL, `.../v1/audio/transcriptions`",

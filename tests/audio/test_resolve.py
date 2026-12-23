@@ -1,12 +1,14 @@
 """resolve_transcriber, and a transcriber of one's own."""
 
+from typing import ClassVar
+
 import pytest
 
 from domyn.agents.audio import Transcriber, Transcript, resolve_transcriber
 
 
 class EchoTranscriber(Transcriber):
-    type: str = "echo-test"
+    type: ClassVar[str] = "echo-test"
 
     async def transcribe(self, audio, *, filename=None):  # type: ignore[no-untyped-def]
         return Transcript(text=f"{filename}:{len(audio)}")

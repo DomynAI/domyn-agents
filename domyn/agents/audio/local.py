@@ -19,7 +19,7 @@ import uuid
 import wave
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import Field, PrivateAttr
 
@@ -57,7 +57,7 @@ def _default_models_dir() -> Path:
 class LocalTranscriber(Transcriber):
     """Speech to text on this machine: no audio leaves it."""
 
-    type: str = "local"
+    type: ClassVar[str] = "local"
     model: str = Field(
         default=DEFAULT_MODEL,
         description="An onnx-asr model name (`nemo-parakeet-tdt-0.6b-v3`, "

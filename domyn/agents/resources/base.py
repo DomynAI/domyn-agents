@@ -29,7 +29,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
+
+from domyn.agents.core.tagged import TaggedModel
 
 
 class ResourceError(ValueError):
@@ -96,7 +98,7 @@ def relative_path(path: str) -> str:
     return "" if normalized == "." else normalized
 
 
-class Resource(BaseModel, ABC):
+class Resource(TaggedModel, ABC):
     """Base class of every resource type."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
@@ -110,7 +112,6 @@ class Resource(BaseModel, ABC):
             "renaming an agent must not move its files."
         ),
     )
-    type: str
     read_only: bool = False
     """Enforced by the resource, not by the bundles bound to it: its file-store view
     refuses to write, and its mount view says so (``MountSpec.read_only``) to
@@ -120,15 +121,6 @@ class Resource(BaseModel, ABC):
     mountable: ClassVar[bool] = False
     """Whether :meth:`materialize` gives a local directory. Read at load time, where
     an execution bundle bound to a resource without one is refused."""
-
-    @classmethod
-    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
-        # After the model is built, so `model_fields` is populated — see
-        # SkillSource.__pydantic_init_subclass__ for why it is read here.
-        super().__pydantic_init_subclass__(**kwargs)
-        tag = getattr(cls.model_fields.get("type"), "default", None)
-        if isinstance(tag, str) and tag:
-            Resource._registry[tag] = cls
 
     # -- load time ---------------------------------------------------------
 
