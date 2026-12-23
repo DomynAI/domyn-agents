@@ -371,3 +371,105 @@ class TestStartingWithAutoBackend:
         line = buffer.getvalue()
         assert "tools: docker" in line
         assert "browser: this machine" not in line  # it runs in the container too
+
+
+class TestARebuiltAgentWithoutDocker:
+    """`/model` and a changed config file rebuild the agent, and with it an ``auto``
+    backend that has not decided yet. It decides before the prompt comes back and a
+    fallback is said as the startup warning: decided by the warm-up in the background,
+    the notice was printed over the prompt, where it read as something typed."""
+
+    @staticmethod
+    def _falling_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+        from domyn.agents.tools.builtin import DockerBackendOptions, Workspace
+        from domyn.agents.tools.builtin.backends.auto import AutoBackend
+        from domyn.agents.tools.builtin.backends.docker import backend as docker_backend
+
+        # Docker as missing, not as refused, which it is first on Windows.
+        monkeypatch.setattr(docker_backend, "_ON_WINDOWS", False)
+        agent = _agent()
+        agent.builtin_tools.append(
+            BuiltinTools(
+                backend=AutoBackend(
+                    Workspace.at(tmp_path),
+                    docker=DockerBackendOptions(docker_binary="/no/such/docker"),
+                )
+            )
+        )
+        return agent
+
+    @staticmethod
+    def _assert_warned_once_before(text: str, then: str) -> None:
+        flat = " ".join(text.split())  # the console wraps the warning
+        assert flat.count("not in a container") == 1
+        assert "Docker was not found" in flat
+        assert "set `backend: local`" in flat
+        assert flat.index("not in a container") < flat.index(then)
+
+    @pytest.mark.asyncio
+    async def test_model_warns_before_saying_the_new_model(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from domyn.agents.interfaces.cli import config as cfg
+        from domyn.agents.interfaces.cli import repl as repl_mod
+
+        monkeypatch.setattr(cfg, "GLOBAL_DIR", tmp_path / "home" / ".domyn")
+        updated = cfg.configuration_v1_dict_from(
+            cfg.ProviderConfig(type="openai", model_name="m2"),
+            cfg.AgentConfig(),
+            cfg.CompactionConfig(),
+        )
+        monkeypatch.setattr(repl_mod, "run_setup", lambda *args, **kwargs: updated)
+        reloaded = self._falling_back(tmp_path, monkeypatch)
+
+        async def _load(*args: Any, **kwargs: Any) -> Any:
+            return reloaded
+
+        monkeypatch.setattr(repl_mod, "load_application_from_file", _load)
+        repl, out = _repl("/model", config=updated, config_file=cfg.config_path())
+
+        await repl.run()
+        await _settle()
+
+        self._assert_warned_once_before(out.getvalue(), "Now using")
+
+    @pytest.mark.asyncio
+    async def test_a_reload_warns_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reloaded = self._falling_back(tmp_path, monkeypatch)
+        repl, out = _repl()
+
+        async def _reload() -> Any:
+            return reloaded, {}, []
+
+        repl._reload = _reload
+        repl._config_content = b"before"
+        monkeypatch.setattr(repl, "_read_config", lambda: b"after")
+
+        assert await repl._reload_if_changed()
+        await _settle()
+
+        self._assert_warned_once_before(out.getvalue(), "Reloaded")
+
+    @pytest.mark.asyncio
+    async def test_a_usable_backend_is_checked_before_it_is_warmed_and_says_nothing(
+        self,
+    ) -> None:
+        backend = FakeDockerBackend()
+        reloaded = _agent()
+        reloaded.builtin_tools.append(BuiltinTools(backend=backend))
+        repl, out = _repl()
+
+        async def _reload() -> Any:
+            return reloaded, {}, []
+
+        repl._reload = _reload
+        repl._config_content = b"before"
+        repl._read_config = lambda: b"after"  # type: ignore[method-assign]
+
+        assert await repl._reload_if_changed()
+        await _settle()
+
+        assert [name for name, _ in backend.events] == ["check", "warm_up"]
+        assert "not in a container" not in out.getvalue()

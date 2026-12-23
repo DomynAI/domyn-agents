@@ -6,6 +6,7 @@ when nobody can be asked, and the last line about the server when the session en
 """
 
 import io
+from collections.abc import Collection
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -45,6 +46,15 @@ def _server(started_here: bool = True, port: int = 19003) -> RunningServer:
     )  # fmt: skip
 
 
+def _record(pid: int = 42) -> srv.ServerState:
+    """The state file's record of a server with ``pid`` (``_server()``'s by default)."""
+    return srv.ServerState(
+        pid=pid, port=19003, alias="domyn-edge", build=13304, quant="q8_0", context=262144,
+        variant="metal", model_path="/m", idle_seconds=900, started_at=0.0,
+        process_started=0.0,
+    )  # fmt: skip
+
+
 class _Engine:
     """What the session asks of ``LocalEngine``."""
 
@@ -63,8 +73,10 @@ class _Engine:
     def current(self) -> srv.ServerState | None:
         return self.state
 
-    def stop(self) -> bool:
+    def stop(self, *, only: Collection[int] | None = None) -> bool:
         self.stops += 1
+        if only is not None and (self.state is None or self.state.pid not in only):
+            return False
         return self._stopped
 
 
@@ -232,6 +244,24 @@ class TestPreparing:
 
         assert len(prepare_calls) == 1
 
+    @pytest.mark.asyncio
+    async def test_a_policy_that_does_not_ask_refuses_on_a_terminal_too(
+        self, prepare_calls: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A service: the question would hold the event loop until somebody answered."""
+        monkeypatch.setattr(ui, "interactive_terminal", lambda: True)
+
+        def never(*_: Any, **__: Any) -> str:
+            raise AssertionError("asked by a policy that does not ask")
+
+        monkeypatch.setattr("domyn.agents.interfaces.cli.prompt.read_line", never)
+        console, _ = _console()
+
+        monkeypatch.setattr(ui, "LocalEngine", lambda: _Engine(PENDING))
+        await prepare_local_providers(_local_agent(), console, THEME, LocalEnginePolicy(ask=False))
+
+        assert prepare_calls[0]["allow_download"] is False
+
     def test_a_question_the_engine_cannot_answer_asks_about_nothing(self) -> None:
         class Failing(_Engine):
             def pending(self, quant: str) -> list[Download]:
@@ -292,6 +322,31 @@ class TestPreparing:
         warning = ("  Domyn Edge is already running with 256k context", THEME.style("warning"))
         assert warning in printed
 
+    @pytest.mark.asyncio
+    async def test_a_notice_after_a_download_is_printed_under_its_bar(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(ui, "interactive_terminal", lambda: False)
+
+        async def prepare(self: LocalProvider, **kwargs: Any) -> RunningServer:
+            kwargs["on_notice"]("Downloading the model: only this once.")
+            for done in (1_000, 2_000, 4_000):
+                kwargs["on_progress"]("Domyn Edge", done, 4_000)
+            kwargs["on_notice"]("Starting Domyn Edge (q8_0, 64k context)")
+            return _server()
+
+        monkeypatch.setattr(LocalProvider, "prepare", prepare)
+        monkeypatch.setattr(ui, "LocalEngine", lambda: _Engine())
+        buffer = io.StringIO()
+        console = Console(file=buffer, width=200, force_terminal=True)
+        await prepare_local_providers(_local_agent(), console, THEME, LocalEnginePolicy())
+
+        text = buffer.getvalue()
+        downloading = text.index("Downloading the model")
+        bar = text.rindex("Domyn Edge", 0, text.index("Starting Domyn Edge"))
+        assert downloading < bar < text.index("Starting Domyn Edge")
+        assert "4.0/4.0 kB" in text[bar : text.index("Starting Domyn Edge")]
+
 
 class TestTheLastLine:
     def test_a_server_left_running_says_where_and_how_to_stop_it(
@@ -302,6 +357,7 @@ class TestTheLastLine:
         engine.state = srv.ServerState(
             pid=42, port=19003, alias="domyn-edge", build=13304, quant="q8_0", context=262144,
             variant="metal", model_path="/m", idle_seconds=900, started_at=0.0,
+            process_started=0.0,
         )  # fmt: skip
 
         monkeypatch.setattr(ui, "LocalEngine", lambda: engine)
@@ -321,6 +377,7 @@ class TestTheLastLine:
     ) -> None:
         console, shown = _console()
         engine = _Engine()
+        engine.state = _record()
         monkeypatch.setattr(ui, "LocalEngine", lambda: engine)
 
         stopped_or_hint(
@@ -329,6 +386,20 @@ class TestTheLastLine:
 
         assert engine.stops == 1
         assert "Domyn Edge stopped." in shown.getvalue()
+
+    def test_the_stop_flag_leaves_a_server_another_session_started_since_alone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        console, shown = _console()
+        engine = _Engine()
+        engine.state = _record(pid=7)
+        monkeypatch.setattr(ui, "LocalEngine", lambda: engine)
+
+        stopped_or_hint(
+            console, THEME, [_server(started_here=True)], LocalEnginePolicy(stop_on_exit=True)
+        )
+
+        assert "restarted by another session" in shown.getvalue()
 
     def test_the_stop_flag_leaves_a_server_it_did_not_start_alone(
         self, monkeypatch: pytest.MonkeyPatch

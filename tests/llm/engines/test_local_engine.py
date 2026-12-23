@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import os
 import sys
 import threading
 import time
@@ -78,6 +79,24 @@ def _stop_servers(engine: LocalEngine):
     yield
     with contextlib.suppress(LocalEngineError):
         engine.stop()
+
+
+def _record(*, pid: int, port: int, started: float | None = None) -> srv.ServerState:
+    """A state file's record of a q8_0 server at ``pid`` and ``port``, started when ``pid``
+    did unless ``started`` says otherwise."""
+    if started is None:
+        started = srv.process_started(pid) or 0.0
+    return srv.ServerState(
+        pid=pid, port=port, alias="domyn-edge", build=13304, quant="q8_0", context=SMALL,
+        variant="metal", model_path="/m.gguf", idle_seconds=900, started_at=time.time(),
+        process_started=started,
+    )  # fmt: skip
+
+
+def _wait_healthy(port: int) -> None:
+    deadline = time.monotonic() + 10
+    while not srv.healthy(port) and time.monotonic() < deadline:
+        time.sleep(0.05)
 
 
 class TestStartingTheServer:
@@ -322,6 +341,87 @@ class TestSharingTheServer:
         assert f"asks for {quant}, {context // 1024}k context" in message
         assert "domyn engine stop" in message
         assert srv.pid_alive(first.pid) and engine.current() is not None
+
+    @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root owns every pid")
+    def test_a_record_whose_pid_is_another_users_is_not_adopted(self, engine: LocalEngine) -> None:
+        # After a reboot the recorded pid can name another user's process (pid 1, root's,
+        # stands in for it), and anyone can serve the recorded port as `domyn-edge`.
+        impostor = write_fake_llama(engine.engines_dir / "impostor" / "llama-server")
+        port = engine.ports.start
+        pid = srv.spawn(
+            [str(impostor), "--port", str(port), "--alias", "domyn-edge"],
+            engine.engines_dir / "i.log",
+        )
+        try:
+            _wait_healthy(port)
+            srv.write_state(engine.state_file, _record(pid=1, port=port))
+
+            assert engine.current() is None
+            assert not engine.state_file.exists()
+
+            running = engine.ensure_running(**RUN)
+
+            assert running.started_here and running.port != port
+        finally:
+            srv.terminate(pid, grace=5)
+
+    def test_a_record_whose_pid_started_at_another_time_is_not_adopted_or_stopped(
+        self, engine: LocalEngine
+    ) -> None:
+        # After a reboot the recorded pid can name a process of this user's that is not the
+        # server (Windows reuses pids quickly), while anyone serves the recorded port.
+        impostor = write_fake_llama(engine.engines_dir / "impostor" / "llama-server")
+        port = engine.ports.start
+        pid = srv.spawn(
+            [str(impostor), "--port", str(port), "--alias", "domyn-edge"],
+            engine.engines_dir / "i.log",
+        )
+        try:
+            _wait_healthy(port)
+            started = srv.process_started(pid)
+            assert started is not None
+            stale = _record(pid=pid, port=port, started=started - 3600)
+            srv.write_state(engine.state_file, stale)
+
+            assert engine.current() is None
+            assert not engine.state_file.exists()
+
+            srv.write_state(engine.state_file, stale)
+
+            assert engine.stop() is False
+            assert srv.pid_alive(pid)
+            assert not engine.state_file.exists()
+
+            running = engine.ensure_running(**RUN)
+
+            assert running.started_here and running.port != port
+        finally:
+            srv.terminate(pid, grace=5)
+
+    def test_a_record_written_before_start_times_were_recorded_is_not_adopted(
+        self, engine: LocalEngine
+    ) -> None:
+        fake = write_fake_llama(engine.engines_dir / "old" / "llama-server")
+        port = engine.ports.start
+        pid = srv.spawn(
+            [str(fake), "--port", str(port), "--alias", "domyn-edge"],
+            engine.engines_dir / "o.log",
+        )
+        try:
+            _wait_healthy(port)
+            old = dataclasses.asdict(_record(pid=pid, port=port))
+            del old["process_started"]
+            engine.state_file.parent.mkdir(parents=True, exist_ok=True)
+            engine.state_file.write_text(json.dumps(old), encoding="utf-8")
+
+            assert engine.current() is None
+
+            running = engine.ensure_running(**RUN)
+
+            assert running.started_here and running.port != port
+            assert srv.pid_alive(pid)
+        finally:
+            srv.terminate(pid, grace=5)
 
 
 class TestWhatMayNotFit:
@@ -642,6 +742,55 @@ class TestStatusStopRemove:
         finally:
             srv.terminate(pid, grace=5)
 
+    def test_a_stale_record_does_not_kill_the_process_that_took_its_pid(
+        self, engine: LocalEngine
+    ) -> None:
+        # After a reboot the record's pid can name any process of the user's; the server
+        # would be listening on the recorded port, and nothing is.
+        other = srv.spawn(
+            [sys.executable, "-c", "import time; time.sleep(60)"], engine.engines_dir / "o.log"
+        )
+        try:
+            srv.write_state(engine.state_file, _record(pid=other, port=engine.ports.start))
+
+            assert engine.stop() is False
+
+            assert srv.pid_alive(other)
+            assert not engine.state_file.exists()
+        finally:
+            srv.terminate(other, grace=5)
+
+    def test_a_record_whose_port_answers_another_name_is_left_alone(
+        self, engine: LocalEngine
+    ) -> None:
+        stray = write_fake_llama(engine.engines_dir / "stray" / "llama-server")
+        port = engine.ports.start
+        pid = srv.spawn(
+            [str(stray), "--port", str(port), "--alias", "someone-else"],
+            engine.engines_dir / "s.log",
+        )
+        try:
+            _wait_healthy(port)
+            srv.write_state(engine.state_file, _record(pid=pid, port=port))
+
+            with pytest.raises(LocalEngineError, match="does not answer"):
+                engine.stop()
+
+            assert srv.pid_alive(pid)
+            assert engine.state_file.exists()
+        finally:
+            srv.terminate(pid, grace=5)
+            srv.remove_state(engine.state_file)
+
+    def test_stop_only_stops_the_server_it_is_given(self, engine: LocalEngine) -> None:
+        running = engine.ensure_running(**RUN)
+
+        assert engine.stop(only={running.pid + 1}) is False
+        assert srv.healthy(running.port) and engine.state_file.exists()
+
+        assert engine.stop(only={running.pid}) is True
+        assert not srv.pid_alive(running.pid)
+
     def test_remove_stops_and_deletes_the_engine_and_the_model(self, engine: LocalEngine) -> None:
         running = engine.ensure_running(**RUN)
 
@@ -669,3 +818,40 @@ class TestStatusStopRemove:
         engine.remove()
 
         assert (other / "model.onnx").exists()
+
+
+class TestStoppingWhenTheSessionEnds:
+    """``--stop-local-engine``: a session stops the server it started, and no other."""
+
+    def test_a_server_another_session_started_since_is_left_running(
+        self, engine: LocalEngine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import io
+
+        from rich.console import Console
+
+        from domyn.agents.interfaces.cli import Theme
+        from domyn.agents.interfaces.cli import local_engine as session_module
+        from domyn.agents.interfaces.cli.local_engine import LocalEnginePolicy, stopped_or_hint
+
+        monkeypatch.setattr(session_module, "LocalEngine", lambda: engine)
+        shown = io.StringIO()
+        console = Console(file=shown, width=200)
+        theme = Theme.build(allow_animation=False)
+        policy = LocalEnginePolicy(stop_on_exit=True)
+        # This session started a server; `domyn engine stop` ended it, and another
+        # session started a new one, which it is using.
+        mine = engine.ensure_running(**RUN)
+        engine.stop()
+        theirs = engine.ensure_running(**RUN)
+        assert theirs.pid != mine.pid
+
+        stopped_or_hint(console, theme, [mine], policy)
+
+        assert srv.healthy(theirs.port)
+        assert "restarted by another session" in shown.getvalue()
+
+        stopped_or_hint(console, theme, [theirs], policy)
+
+        assert not srv.pid_alive(theirs.pid)
+        assert "Domyn Edge stopped." in shown.getvalue()

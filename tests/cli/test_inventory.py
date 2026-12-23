@@ -285,9 +285,9 @@ class TestTheConfigIsReadEveryTurn:
 
         async def _reload() -> Any:
             calls.append(1)
-            agent, raw = await load_session_agent(config, options or SessionOptions())
+            agent, raw, servers = await load_session_agent(config, options or SessionOptions())
             agent.llm_provider = _Recording(seen=seen if seen is not None else [])
-            return agent, raw
+            return agent, raw, servers
 
         repl._config_file = config
         repl._reload = _reload

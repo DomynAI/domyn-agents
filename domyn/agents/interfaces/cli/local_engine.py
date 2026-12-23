@@ -5,7 +5,9 @@ terminal around it, shared by ``domyn run``, ``run-headless``, ``serve`` and ``c
 
 * find the agents' ``type: local`` providers and prepare each one before the first turn;
 * ask before downloading when a person is there to ask, refuse when nobody is
-  (``--allow-local-download`` is the permission);
+  (``--allow-local-download`` is the permission, which ``run-headless`` has by default).
+  ``domyn run`` asks on a terminal, and so does ``run-headless`` with
+  ``--ask-local-download``; ``serve`` and ``connect`` never do, even on a terminal;
 * say, when the session ends, that the server stays up and how to stop it, or stop it
   when ``--stop-local-engine`` asked for that and this session started it.
 """
@@ -40,10 +42,23 @@ from domyn.agents.llm.local import LocalProvider
 ALLOW_DOWNLOAD_ENV = "DOMYN_ALLOW_LOCAL_DOWNLOAD"
 STOP_ENGINE_ENV = "DOMYN_STOP_LOCAL_ENGINE"
 
-ALLOW_DOWNLOAD_HELP = (
+# The first sentence of the download help is shared; what follows says what the command
+# does by default, which `run-headless` (on, as nobody is there to ask) does not share.
+_ALLOW_DOWNLOAD = (
     "Let a local model (provider type `local`) download what it needs, the llama.cpp "
-    "server and the model, without asking. Without it, an interactive run asks and a "
-    "non-interactive one stops and says what to run."
+    "server and the model, without asking."
+)
+ALLOW_DOWNLOAD_HELP = (
+    f"{_ALLOW_DOWNLOAD} Without it, an interactive run asks and a non-interactive one "
+    "stops and says what to run."
+)
+SERVICE_ALLOW_DOWNLOAD_HELP = (
+    f"{_ALLOW_DOWNLOAD} Without it nothing is downloaded and nothing is asked, on a "
+    "terminal too: it says what to run."
+)
+HEADLESS_ALLOW_DOWNLOAD_HELP = (
+    f"{_ALLOW_DOWNLOAD} On by default; with --ask-local-download it asks before downloading what it needs. "
+    "Without it, it proceeds without asking."
 )
 STOP_ENGINE_HELP = (
     "When this ends, stop the local model's server if this command started it. "
@@ -55,6 +70,10 @@ STOP_ENGINE_HELP = (
 class LocalEnginePolicy:
     allow_download: bool = False
     stop_on_exit: bool = False
+    # Whether a person may be asked, on a terminal. Not in a service (`serve`, `connect`):
+    # nobody is expected to answer, and the question holds the event loop, and with it
+    # every space served, until somebody does.
+    ask: bool = True
 
 
 def local_providers(agent: Any) -> list[LocalProvider]:
@@ -77,31 +96,46 @@ def local_providers(agent: Any) -> list[LocalProvider]:
 
 
 class _Downloads:
-    """Progress bars for the downloads a preparation makes, drawn from its thread."""
+    """Progress bars for the downloads a preparation makes, drawn from its thread.
+
+    One bar per download, live only while it runs: rich prints above a live bar, so a bar
+    left live after its download would sit under every notice that follows (the server
+    starting), where it is missed. Ended, the bar stays in the scrollback above them."""
 
     def __init__(self, console: Console) -> None:
-        self._progress = Progress(
-            TextColumn("  {task.description}"),
-            BarColumn(bar_width=30),
-            DownloadColumn(),
-            TransferSpeedColumn(),
-            console=console,
-            transient=True,
-        )
-        self._tasks: dict[str, TaskID] = {}
+        self._console = console
+        self._progress: Progress | None = None
+        self._what = ""
+        self._task: TaskID | None = None
 
     def __enter__(self) -> "_Downloads":
-        self._progress.start()
         return self
 
     def __exit__(self, *_exc: object) -> None:
-        self._progress.stop()
+        self._end()
 
     def __call__(self, what: str, done: int, total: int) -> None:
-        task = self._tasks.get(what)
-        if task is None:
-            task = self._tasks[what] = self._progress.add_task(what, total=total)
-        self._progress.update(task, completed=done, total=total)
+        if self._progress is None or self._task is None or self._what != what:
+            self._end()
+            self._progress = Progress(
+                TextColumn("  {task.description}"),
+                BarColumn(bar_width=30),
+                DownloadColumn(),
+                TransferSpeedColumn(),
+                console=self._console,
+            )
+            self._progress.start()
+            self._what = what
+            self._task = self._progress.add_task(what, total=total)
+        self._progress.update(self._task, completed=done, total=total)
+        if done >= total:
+            self._end()
+
+    def _end(self) -> None:
+        if self._progress is not None:
+            self._progress.stop()
+        self._progress = None
+        self._task = None
 
 
 async def prepare_local_providers(
@@ -117,7 +151,7 @@ async def prepare_local_providers(
         return []
     engine = LocalEngine()
     allow = policy.allow_download
-    if not allow and interactive_terminal():
+    if not allow and policy.ask and interactive_terminal():
         pending: list[Download] = []
         for quant in dict.fromkeys(provider.quant for provider in providers):
             for item in await asyncio.to_thread(_pending_or_none, engine, quant):
@@ -185,14 +219,20 @@ def stopped_or_hint(
     engine = LocalEngine()
     style = theme.style("meta")
     if policy.stop_on_exit:
-        if any(server.started_here for server in servers):
+        # Only the server this session started: another session may have started a new
+        # one since (after a `domyn engine stop`), and is using it.
+        mine = {server.pid for server in servers if server.started_here}
+        if mine:
             try:
-                stopped = engine.stop()
-                console.print(
-                    "  Domyn Edge stopped." if stopped else "  Domyn Edge was no longer running.",
-                    style=style,
-                    highlight=False,
-                )
+                if engine.stop(only=mine):
+                    message = "  Domyn Edge stopped."
+                elif engine.current() is not None:
+                    message = (
+                        "  Domyn Edge was restarted by another session, so it was left running."
+                    )
+                else:
+                    message = "  Domyn Edge was no longer running."
+                console.print(message, style=style, highlight=False)
             except LocalEngineError as exc:
                 console.print(f"  {exc}", style=theme.style("warning"), highlight=False)
         else:

@@ -34,8 +34,9 @@ PLATFORM: str = sys.platform
 treat the branches for the others as dead code."""
 
 VARIANT_ENV = "DOMYN_LOCAL_ENGINE_VARIANT"
-"""``cpu``, ``vulkan`` or ``metal``: overrides the detected build for a machine whose GPU
-the heuristics below do not see."""
+"""``cpu``, ``vulkan``, ``metal`` or ``opencl``: overrides the detected build for a machine
+whose GPU the heuristics below do not see. ``opencl`` is pinned for Windows on ARM only
+(the Snapdragon Adreno build), where it is the default."""
 
 
 @dataclass(frozen=True)
@@ -47,7 +48,7 @@ class Hardware:
     musl: bool
     total_bytes: int
     variant: str
-    """``metal``, ``vulkan`` or ``cpu``: which llama.cpp build suits the machine."""
+    """``metal``, ``vulkan``, ``opencl`` or ``cpu``: which llama.cpp build suits the machine."""
 
     @property
     def asset_key(self) -> str:
@@ -145,12 +146,23 @@ def _has_vulkan() -> bool:
     return False
 
 
-def detect_variant(system: str) -> str:
+def detect_variant(system: str, machine: str | None = None) -> str:
+    """The build to use: the override, Metal on a Mac, OpenCL on Windows on ARM, else Vulkan if
+    a GPU seems there, else the CPU.
+
+    Windows on ARM (Snapdragon X) takes the OpenCL build for its Adreno GPU, never Vulkan: that
+    driver read a prompt at ~2.7 tokens/s. Measured on a Snapdragon X Elite (q4_k_m, 6000 token
+    prompt, 512 generated): OpenCL 136 tokens/s reading and 66 end to end, the CPU build 103
+    and 49. Where the GPU is not there (a virtual machine) llama.cpp loads no GPU backend and
+    runs on the CPU anyway, as for Vulkan; ``DOMYN_LOCAL_ENGINE_VARIANT=cpu`` picks that build.
+    """
     override = os.environ.get(VARIANT_ENV, "").strip().lower()
-    if override in ("cpu", "vulkan", "metal"):
+    if override in ("cpu", "vulkan", "metal", "opencl"):
         return override
     if system == "macos":
         return "metal"
+    if system == "windows" and machine == "arm64":
+        return "opencl"
     return "vulkan" if _has_vulkan() else "cpu"
 
 
@@ -177,7 +189,7 @@ def detect() -> Hardware:
         machine=machine,
         musl=musl,
         total_bytes=total_memory(),
-        variant=detect_variant(system),
+        variant=detect_variant(system, machine),
     )
 
 

@@ -7,7 +7,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import typer
 import yaml
@@ -51,6 +51,7 @@ from domyn.agents.interfaces.cli.setup import run_setup
 from domyn.agents.interfaces.cli.update_check import update_notice
 from domyn.agents.llm.context_window import has_assumed_window
 from domyn.agents.llm.engines import LocalEngineError
+from domyn.agents.llm.engines.local_engine import RunningServer
 from domyn.agents.loader import load_application_from_config_new, load_from_file
 from domyn.agents.logger import get_logger
 from domyn.agents.resources.source_entries import combine_sources
@@ -69,12 +70,12 @@ from domyn.agents.skills.layout import listed_path_is_linked
 from domyn.agents.skills.sources import local_source_paths
 from domyn.agents.tools.builtin.backends import (
     BackendUnavailableError,
-    CommandBackend,
-    is_docker_backend,
+    command_backends,
+    docker_backends,
+    fallback_text,
+    fallbacks,
+    where,
 )
-
-if TYPE_CHECKING:
-    from domyn.agents.tools.builtin.backends import DockerBackend
 
 # markup=False for the whole session: nothing here writes rich's square-bracket
 # tags, and everything here prints text from somewhere else — tool arguments, a
@@ -275,7 +276,8 @@ async def start_session(
     resume: str | None = None,
     resuming: bool = False,
     run_command: str = "domyn run",
-    reload: Callable[[], Awaitable[tuple[Agent, dict[str, Any]]]] | None = None,
+    reload: Callable[[], Awaitable[tuple[Agent, dict[str, Any], list[RunningServer]]]]
+    | None = None,
     voice: bool = False,
     auto_approve: bool = False,
     single_turn: bool = False,
@@ -307,9 +309,9 @@ async def start_session(
         )
         await agent.close()
         return 1
-    for fallback in _fallbacks(agent):
+    for fallback in fallbacks(agent):
         console.print(
-            _fallback_text(fallback, config_file), style=theme.style("warning"), highlight=False
+            fallback_text(fallback, config_file), style=theme.style("warning"), highlight=False
         )
 
     if _runs_from_home_in_a_container(agent):
@@ -343,6 +345,7 @@ async def start_session(
             prepare_agent=functools.partial(
                 prepare_local_providers, console=console, theme=theme, policy=policy
             ),
+            local_servers=local_servers,
         )
     finally:
         stopped_or_hint(console, theme, local_servers, policy)
@@ -360,13 +363,14 @@ async def _run_session(
     resume: str | None,
     resuming: bool,
     run_command: str,
-    reload: Callable[[], Awaitable[tuple[Agent, dict[str, Any]]]] | None,
+    reload: Callable[[], Awaitable[tuple[Agent, dict[str, Any], list[RunningServer]]]] | None,
     voice: bool,
     auto_approve: bool,
     single_turn: bool,
     steering: bool,
     extra_skills: tuple[Path, ...],
-    prepare_agent: Callable[[Any], Awaitable[object]],
+    prepare_agent: Callable[[Any], Awaitable[list[RunningServer]]],
+    local_servers: list[RunningServer],
 ) -> int:
     # Read once, for the status line and for the warning below: each listed skill file
     # is parsed here once and not once per use.
@@ -413,7 +417,7 @@ async def _run_session(
         if show_status and provider is not None and has_assumed_window(provider):
             console.print(
                 f"  Context window not reported by the provider: {provider.context_window:,} "
-                f"tokens assumed. Set `context_window` on the provider{_where(config_file)}, "
+                f"tokens assumed. Set `context_window` on the provider{where(config_file)}, "
                 "or an answer can be cut off at the model's limit.\n",
                 style=theme.style("meta"),
                 highlight=False,
@@ -446,43 +450,13 @@ async def _run_session(
         enable_steering=steering,
         auto_approve=auto_approve,
         single_turn=single_turn,
+        local_servers=local_servers,
     )
     if resumed is not None:
         conversations.render_history(console, theme, resumed, verbose=verbose)
     if voice:
         await repl.toggle_voice()
     return await repl.run(initial_prompt)
-
-
-def _builtin_bundles(agent: Any) -> list[Any]:
-    """The built-in tool sets of the agent and of every sub-agent that has its own."""
-    found: list[Any] = []
-    seen: set[int] = set()
-
-    def walk(one: Any) -> None:
-        if id(one) in seen:
-            return
-        seen.add(id(one))
-        found.extend(getattr(one, "builtin_tools", None) or [])
-        for sub in getattr(one, "sub_agents", None) or []:
-            walk(sub)
-
-    walk(agent)
-    return found
-
-
-def _command_backends(agent: Any) -> list[CommandBackend]:
-    """The command backends of the agent and of every sub-agent that has its own."""
-    found: list[CommandBackend] = []
-    for built in _builtin_bundles(agent):
-        backend = getattr(built, "backend", None)
-        if backend is not None and all(backend is not b for b in found):
-            found.append(backend)
-    return found
-
-
-def _docker_backends(agent: Any) -> "list[DockerBackend]":
-    return [b for b in _command_backends(agent) if is_docker_backend(b)]
 
 
 async def _unusable_backend(agent: Any) -> BackendUnavailableError | None:
@@ -492,18 +466,14 @@ async def _unusable_backend(agent: Any) -> BackendUnavailableError | None:
     running commands on this machine: someone who chose a container and gets none,
     without being told, has a boundary that is not there. ``backend: auto`` (the
     default) never fails ``check``: it falls back to this machine, which
-    ``_fallbacks`` reports.
+    ``fallbacks`` reports.
     """
-    for backend in _docker_backends(agent):
+    for backend in docker_backends(agent):
         try:
             await backend.check()
         except BackendUnavailableError as exc:
             return exc
     return None
-
-
-def _where(config_file: Path | None) -> str:
-    return f" in {config_file}" if config_file is not None else ""
 
 
 def _refusal_text(problem: BackendUnavailableError, config_file: Path | None) -> str:
@@ -517,7 +487,7 @@ def _refusal_text(problem: BackendUnavailableError, config_file: Path | None) ->
         lines.append(f"\n  To use Docker: {problem.fix} Then run `domyn run` again.")
     lines.append(
         "\n  To run commands on this machine instead (no container), "
-        f"set `backend: local` in the cli tools bundle{_where(config_file)} "
+        f"set `backend: local` in the cli tools bundle{where(config_file)} "
         "(or `backend: auto` for an adaptive choice).\n"
         "  Then, run `domyn run` again."
     )
@@ -527,36 +497,17 @@ def _refusal_text(problem: BackendUnavailableError, config_file: Path | None) ->
 def _tools_status(agent: Any) -> str | None:
     """Where the agent's tools run, for the line under the banner: commands, files and
     the browser go together."""
-    backends = _command_backends(agent)
+    backends = command_backends(agent)
     if not backends:
         return None
     return "tools: docker" if any(b.is_isolated for b in backends) else "tools: this machine"
-
-
-def _fallbacks(agent: Any) -> list[BackendUnavailableError]:
-    """Why each ``backend: auto`` backend that could not use Docker runs commands on this
-    machine instead (``AutoBackend.fallback``)."""
-    found = (getattr(backend, "fallback", None) for backend in _command_backends(agent))
-    return [problem for problem in found if isinstance(problem, BackendUnavailableError)]
-
-
-def _fallback_text(problem: BackendUnavailableError, config_file: Path | None) -> str:
-    lines = [f"\n  {problem.problem} Commands run on this machine, not in a container."]
-    if problem.fix:
-        lines.append(f"  To run them in a container: {problem.fix} Then run `domyn run` again.")
-    lines.append(
-        "  To always run on this machine (and not see this): set `backend: local` "
-        f"in the cli tools bundle{_where(config_file)}.\n"
-    )
-    return "\n".join(lines)
 
 
 def _runs_from_home_in_a_container(agent: Any) -> bool:
     """Whether a container is in use with the user's home folder as its workspace."""
     home = Path.home().resolve()
     return any(
-        b.is_isolated and getattr(b, "workspace_root", None) == home
-        for b in _docker_backends(agent)
+        b.is_isolated and getattr(b, "workspace_root", None) == home for b in docker_backends(agent)
     )
 
 
@@ -565,7 +516,7 @@ def _home_text(config_file: Path | None) -> str:
         "\n  Running in a container from your home folder: its content is mounted, so extra"
         " permissions might be needed\n  for files to be readable. To avoid this, run from a"
         " less restricted folder. To run commands on this\n  machine instead, set"
-        f" `backend: local` in the cli tools bundle{_where(config_file)}.\n"
+        f" `backend: local` in the cli tools bundle{where(config_file)}.\n"
     )
 
 
@@ -931,10 +882,13 @@ def configure_session_agent(
     return agent
 
 
-async def load_session_agent(path: Path, options: SessionOptions) -> tuple[Agent, dict[str, Any]]:
+async def load_session_agent(
+    path: Path, options: SessionOptions
+) -> tuple[Agent, dict[str, Any], list[RunningServer]]:
     """Build the session's agent from the config file ``path`` as startup does, minus
     the setup wizard. For the REPL's reload when the file changes: raises when it
-    cannot be read or loaded, and the session keeps the agent it has."""
+    cannot be read or loaded, and the session keeps the agent it has.
+    Returns a tuple of (agent, raw configuration, local servers)."""
     # Parsed here rather than through `read_raw_config`, which logs a warning of its
     # own: the session reports the failure, once, with where the YAML broke.
     try:
@@ -958,10 +912,10 @@ async def load_session_agent(path: Path, options: SessionOptions) -> tuple[Agent
     # A configuration that changed to (or still names) a local model: bind it to the
     # running server, which is found as it is. Raises with what to do, and the session
     # keeps the agent it has.
-    await prepare_local_providers(
+    local_servers = await prepare_local_providers(
         agent, console, Theme.build(allow_animation=False), options.local_engine
     )
-    return configure_session_agent(agent, options), raw
+    return configure_session_agent(agent, options), raw, local_servers
 
 
 def run_command(

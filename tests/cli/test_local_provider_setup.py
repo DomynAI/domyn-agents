@@ -335,7 +335,7 @@ class TestReloadingASessionThatUsesIt:
             "domyn.agents.interfaces.cli.local_engine.interactive_terminal", lambda: False
         )
 
-        agent, raw = await load_session_agent(
+        agent, raw, servers = await load_session_agent(
             path, SessionOptions(local_engine=LocalEnginePolicy(allow_download=True))
         )
 
@@ -343,3 +343,5 @@ class TestReloadingASessionThatUsesIt:
         assert agent.llm_provider.url.startswith("http://127.0.0.1:19001")
         assert asked[0]["allow_download"] is True
         assert raw["llm_providers"][0]["type"] == "local"
+        # The server is handed back, so the session can stop it on exit.
+        assert [server.port for server in servers] == [19001]

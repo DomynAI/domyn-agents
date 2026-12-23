@@ -128,7 +128,7 @@ class TestAReloadedConfiguration:
         path = cfg.config_path()
         self._save(path)
         with patch("domyn.agents.llm.vllm.VLLMProvider.fetch_context_window", return_value=None):
-            agent, _ = await load_session_agent(path, SessionOptions())
+            agent, _, _ = await load_session_agent(path, SessionOptions())
         assert agent.llm_provider.context_window == cfg.DEFAULT_CONTEXT_WINDOW
         assert agent.llm_provider.max_reply_tokens == cfg.DEFAULT_CONTEXT_WINDOW // 2
 
@@ -138,6 +138,6 @@ class TestAReloadedConfiguration:
 
         path = tmp_path / "other.yaml"
         self._save(path)
-        agent, _ = await load_session_agent(path, SessionOptions())
+        agent, _, _ = await load_session_agent(path, SessionOptions())
         assert agent.llm_provider.context_window is None
         assert agent.llm_provider.max_reply_tokens == 100_000

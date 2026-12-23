@@ -161,6 +161,15 @@ class TestTheCli:
         """
         assert _ok(code, None).strip() == "False"
 
+    def test_runs_where_docker_is_off(self) -> None:
+        """As in our container, where a `domyn` the agent starts has `local` only."""
+        code = f"""
+            import sys
+            import domyn.agents.cli.commands.run.command
+            print({DOCKER!r} in sys.modules)
+        """
+        assert _ok(code, '["local"]').strip() == "False"
+
 
 def test_an_unknown_name_is_an_attribute_error() -> None:
     from domyn.agents.tools import builtin
