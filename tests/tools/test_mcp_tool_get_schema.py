@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastmcp import Client
+from mcp.client.auth import OAuthClientProvider
 from mcp.types import Tool
 
 from domyn.agents.tools import MCPTool
@@ -1151,3 +1152,202 @@ async def test_a_schema_too_large_to_inline_is_capped_and_logged():
     warning = logger.warning.call_args[0][0]
     assert "too large" in warning
     assert "graph" in warning
+
+
+# ---------------------------------------------------------------------------
+# Last known catalog: a failed listing falls back to what was listed before
+# ---------------------------------------------------------------------------
+
+_CATALOG_URL = "https://mcp.example.com"
+_CATALOG_KEY = f"mcp:last_known_catalog:{_CATALOG_URL}"
+
+
+def _search_tool() -> Mock:
+    return _make_mcp_tool_obj(
+        "search",
+        "Search the database.",
+        {
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+    )
+
+
+def _failing_client() -> AsyncMock:
+    from fastmcp.exceptions import ClientError
+
+    client = _mock_client_with_tools()
+    client.list_tools = AsyncMock(side_effect=ClientError("401 Unauthorized"))
+    return client
+
+
+def _catalog_tool(tool_name: str = "search", **kwargs: Any) -> MCPTool:
+    tool = MCPTool(tool_name=tool_name, server_url=_CATALOG_URL, **kwargs)
+    tool._client = _failing_client()
+    return tool
+
+
+async def _store_catalog(*remote_tools: Mock) -> None:
+    lister = MCPTool(tool_name="anything", server_url=_CATALOG_URL)
+    lister._client = _mock_client_with_tools(*remote_tools)
+    await lister.get_tool_schema()
+    # Only the catalog should outlive this listing, not the 5 s per-token result.
+    from cashews import cache
+
+    await cache.delete(f"mcp:list_tools:{_CATALOG_URL}")
+
+
+@pytest.mark.asyncio
+async def test_a_successful_listing_stores_the_catalog():
+    from cashews import cache
+
+    remote = _search_tool()
+    await _store_catalog(remote)
+
+    assert await cache.get(_CATALOG_KEY) == [remote]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_listing_uses_the_stored_catalog():
+    from cashews import cache
+
+    remote = _search_tool()
+    await _store_catalog(remote)
+
+    tool = _catalog_tool()
+    await tool.get_tool_schema()
+
+    assert tool._tool_schema is not None
+    assert tool._tool_schema["description"] == "Search the database."
+    assert tool._tool_schema["properties"]["query"]["type"] == "string"
+    assert tool._tool_schema["required"] == ["query"]
+    assert tool._tool_schema_from_catalog is True
+    # The stored entry is not changed by the enrichment.
+    stored = await cache.get(_CATALOG_KEY)
+    assert stored[0].input_schema == {
+        "properties": {"query": {"type": "string"}},
+        "required": ["query"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_failed_listing_with_nothing_stored_raises():
+    from fastmcp.exceptions import ClientError
+
+    tool = _catalog_tool()
+
+    with pytest.raises(ClientError):
+        await tool.get_tool_schema()
+
+    assert tool._tool_schema is None
+    assert tool._tool_schema_from_catalog is False
+
+
+@pytest.mark.asyncio
+async def test_a_catalog_without_the_tool_leaves_no_schema():
+    await _store_catalog(_make_mcp_tool_obj("other", "Other.", {"properties": {}}))
+
+    tool = _catalog_tool()
+    await tool.get_tool_schema()
+
+    assert tool._tool_schema is None
+    assert tool._tool_schema_from_catalog is False
+
+
+@pytest.mark.asyncio
+async def test_a_later_listing_replaces_the_catalog_schema():
+    from cashews import cache
+
+    await _store_catalog(_search_tool())
+    tool = _catalog_tool()
+    await tool.get_tool_schema()
+    assert tool._tool_schema_from_catalog is True
+
+    await cache.delete(f"mcp:list_tools:{_CATALOG_URL}")  # the failure sentinel
+    tool._client = _mock_client_with_tools(
+        _make_mcp_tool_obj("search", "Search, updated.", {"properties": {}})
+    )
+    await tool.get_tool_schema()
+
+    assert tool._tool_schema is not None
+    assert tool._tool_schema["description"] == "Search, updated."
+    assert tool._tool_schema_from_catalog is False
+
+
+@pytest.mark.asyncio
+async def test_a_later_listing_without_the_tool_clears_the_catalog_schema():
+    from cashews import cache
+
+    await _store_catalog(_search_tool())
+    tool = _catalog_tool()
+    await tool.get_tool_schema()
+
+    await cache.delete(f"mcp:list_tools:{_CATALOG_URL}")
+    tool._client = _mock_client_with_tools(_make_mcp_tool_obj("other", "Other.", {}))
+    await tool.get_tool_schema()
+
+    assert tool._tool_schema is None
+    assert tool._tool_schema_from_catalog is False
+
+
+@pytest.mark.asyncio
+async def test_the_catalog_is_shared_across_tokens():
+    """Listed with one user's token, read by a tool whose own key has another."""
+    with patch(
+        "domyn.agents.tools.mcp.mcp_tool._compute_oauth_cache_key",
+        AsyncMock(return_value="token-a"),
+    ):
+        lister = MCPTool(
+            tool_name="search",
+            server_url=_CATALOG_URL,
+            oauth_provider=Mock(spec=OAuthClientProvider),
+        )
+        lister._client = _mock_client_with_tools(_search_tool())
+        await lister.get_tool_schema()
+
+    with patch(
+        "domyn.agents.tools.mcp.mcp_tool._compute_oauth_cache_key",
+        AsyncMock(return_value="token-b"),
+    ):
+        tool = _catalog_tool(oauth_provider=Mock(spec=OAuthClientProvider))
+        await tool.get_tool_schema()
+
+    assert tool._tool_schema is not None
+    assert tool._tool_schema["description"] == "Search the database."
+    assert tool._tool_schema_from_catalog is True
+
+
+@pytest.mark.asyncio
+async def test_a_failure_to_store_the_catalog_does_not_fail_the_listing():
+    from cashews import cache
+
+    real_set = cache.set
+
+    async def failing_set(key: str, *args: Any, **kwargs: Any) -> Any:
+        if key == _CATALOG_KEY:
+            raise RuntimeError("cache down")
+        return await real_set(key, *args, **kwargs)
+
+    with patch.object(cache, "set", side_effect=failing_set):
+        schema = await _get_schema("search", [_search_tool()])
+
+    assert schema is not None
+    assert schema["description"] == "Search the database."
+
+
+@pytest.mark.asyncio
+async def test_a_failure_to_read_the_catalog_raises_the_listing_error():
+    from cashews import cache
+    from fastmcp.exceptions import ClientError
+
+    await _store_catalog(_search_tool())
+    real_get = cache.get
+
+    async def failing_get(key: str, *args: Any, **kwargs: Any) -> Any:
+        if key == _CATALOG_KEY:
+            raise RuntimeError("cache down")
+        return await real_get(key, *args, **kwargs)
+
+    tool = _catalog_tool()
+    with patch.object(cache, "get", side_effect=failing_get), pytest.raises(ClientError):
+        await tool.get_tool_schema()

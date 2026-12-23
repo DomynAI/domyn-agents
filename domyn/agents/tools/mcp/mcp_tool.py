@@ -68,6 +68,15 @@ def _is_oauth_redirect_error(e: Exception) -> bool:
 _LIST_TOOLS_FAILURE_SENTINEL = "__mcp_list_tools_failure__"
 _LIST_TOOLS_SUCCESS_TTL = timedelta(seconds=5)
 _LIST_TOOLS_FAILURE_TTL = timedelta(seconds=5)
+# The last catalog any user listed from a server, kept so that a tool whose own
+# listing fails (no token for this user, server briefly down) can still be offered
+# with its real description and parameters rather than a bare name.
+_LAST_KNOWN_CATALOG_TTL = timedelta(hours=24)
+
+
+def _last_known_catalog_key(server_url: str) -> str:
+    # No token or client metadata in the key, on purpose: it is shared by every user.
+    return f"mcp:last_known_catalog:{server_url}"
 
 
 async def _compute_oauth_cache_key(oauth_provider: OAuthClientProvider) -> str:
@@ -144,6 +153,9 @@ class MCPTool(FunctionTool):
     # Private attributes
     _client: Client | None = PrivateAttr(default=None)  # type: ignore
     _tool_schema: dict[str, Any] | None = PrivateAttr(default=None)
+    # True while `_tool_schema` was built from the last known catalog rather than
+    # this tool's own listing, so the next `get_tool_schema` tries a real one again.
+    _tool_schema_from_catalog: bool = PrivateAttr(default=False)
     _timeout_ping: float = PrivateAttr(
         default=5.0
     )  # Interval for healthcheck pings during execution
@@ -173,10 +185,41 @@ class MCPTool(FunctionTool):
                 async with client as c:
                     tools = await c.list_tools()
                 await cache.set(key, tools, expire=_LIST_TOOLS_SUCCESS_TTL)
-                return tools
             except Exception:
                 await cache.set(key, _LIST_TOOLS_FAILURE_SENTINEL, expire=_LIST_TOOLS_FAILURE_TTL)
                 raise
+            await MCPTool._store_last_known_catalog(server_url, tools)
+            return tools
+
+    @staticmethod
+    async def _store_last_known_catalog(server_url: str, tools: list[Tool]) -> None:
+        """Keep `tools` as the server's last known catalog; never fails the caller."""
+        logger = get_logger()
+        try:
+            await cache.set(
+                _last_known_catalog_key(server_url), tools, expire=_LAST_KNOWN_CATALOG_TTL
+            )
+        except Exception as e:
+            logger.warning(
+                f"MCP server {url_origin(server_url)}: could not store the last known "
+                f"tool catalog ({type(e).__name__})"
+            )
+            logger.debug(f"MCP server {url_origin(server_url)}: catalog store failed, detail: {e}")
+
+    @staticmethod
+    async def _read_last_known_catalog(server_url: str) -> list[Tool] | None:
+        """The server's last known catalog, or None when there is none or it cannot be read."""
+        logger = get_logger()
+        try:
+            cached = await cache.get(_last_known_catalog_key(server_url))
+        except Exception as e:
+            logger.warning(
+                f"MCP server {url_origin(server_url)}: could not read the last known "
+                f"tool catalog ({type(e).__name__})"
+            )
+            logger.debug(f"MCP server {url_origin(server_url)}: catalog read failed, detail: {e}")
+            return None
+        return cast(list[Tool], cached) if cached is not None else None
 
     async def _build_client(self) -> Client:
         """Create an MCP client with the current authentication configuration."""
@@ -273,60 +316,88 @@ class MCPTool(FunctionTool):
         )
 
     async def get_tool_schema(self) -> None:
+        """Fill `_tool_schema` from the server's listing.
+
+        When the listing fails and a catalog listed earlier from the same server is
+        stored, the schema is built from it instead (and a real listing is tried again
+        on the next call); with nothing stored, the failure is raised as it came.
+        """
         logger = get_logger()
-        if self._tool_schema is None:
+        if self._tool_schema is not None and not self._tool_schema_from_catalog:
+            return
+        try:
             tools = await self._cached_list_tools(
                 server_url=self.server_url, client=self._client, oauth_provider=self.oauth_provider
             )
-            for tool in tools:
-                if tool.name == self.tool_name:
-                    # Server-provided human-readable title (MCP spec 2025-06-18);
-                    # an explicit title from config takes precedence.
-                    if tool.title and isinstance(self.metadata, dict):
-                        self.metadata.setdefault("title", tool.title)
-                    napoleon = (
-                        _parse_napoleon_docstring(tool.description)
-                        if isinstance(tool.description, str)
-                        else None
-                    )
-                    server_schema = tool.input_schema or {}
-                    # A self-contained copy: `tool.input_schema` is shared through the
-                    # `_cached_list_tools` cache, and the enrichment below writes into it.
-                    input_schema = inline_schema_refs(
-                        server_schema,
-                        on_unresolved=lambda ref: logger.warning(
-                            f"MCP tool '{self.tool_name}' on server '{self.group}' "
-                            f"({url_origin(self.server_url)}): schema "
-                            f"reference {ref} does not resolve — dropped from the schema "
-                            f"sent to the model"
-                        ),
-                        on_truncated=lambda cut: logger.warning(
-                            f"MCP tool '{self.tool_name}' on server '{self.group}' "
-                            f"({url_origin(self.server_url)}): schema too "
-                            f"large to inline in full — {cut} references left as "
-                            f"placeholders"
-                        ),
-                    )
-                    napoleon_args_by_name = {}
-                    if napoleon and napoleon.get("args"):
-                        napoleon_args_by_name = {
-                            arg["name"]: arg for arg in napoleon["args"] if "name" in arg
-                        }
-                    # Asked of the server's schema: inlining gives a bare `$ref` parameter
-                    # its definition's description, which `Args:` should still override.
-                    server_properties = server_schema.get("properties", {})
-                    for param_name, param_schema in input_schema.get("properties", {}).items():
-                        if "description" in server_properties.get(param_name, {}):
-                            continue
-                        napoleon_arg = napoleon_args_by_name.get(param_name)
-                        if napoleon_arg and "description" in napoleon_arg:
-                            param_schema["description"] = napoleon_arg["description"]
-                        else:
-                            param_schema.setdefault("description", f"Parameter {param_name}")
-                    self._tool_schema = input_schema
-                    napoleon_desc = napoleon.get("description", None) if napoleon else None
-                    self._tool_schema["description"] = napoleon_desc or tool.description
-                    break
+        except Exception as e:
+            catalog = await self._read_last_known_catalog(self.server_url)
+            if catalog is None:
+                raise
+            logger.warning(
+                f"MCP tool '{self.tool_name}' ({url_origin(self.server_url)}): listing "
+                f"failed ({type(e).__name__}), using the last known catalog"
+            )
+            logger.debug(f"MCP tool '{self.tool_name}': listing failed, detail: {e}")
+            if self._apply_tool_schema(catalog):
+                self._tool_schema_from_catalog = True
+            return
+        self._tool_schema = None
+        self._tool_schema_from_catalog = False
+        self._apply_tool_schema(tools)
+
+    def _apply_tool_schema(self, tools: list[Tool]) -> bool:
+        """Build `_tool_schema` from this tool's entry in `tools`; False when it has none."""
+        logger = get_logger()
+        for tool in tools:
+            if tool.name == self.tool_name:
+                # Server-provided human-readable title (MCP spec 2025-06-18);
+                # an explicit title from config takes precedence.
+                if tool.title and isinstance(self.metadata, dict):
+                    self.metadata.setdefault("title", tool.title)
+                napoleon = (
+                    _parse_napoleon_docstring(tool.description)
+                    if isinstance(tool.description, str)
+                    else None
+                )
+                server_schema = tool.input_schema or {}
+                # A self-contained copy: `tool.input_schema` is shared through the
+                # `_cached_list_tools` cache, and the enrichment below writes into it.
+                input_schema = inline_schema_refs(
+                    server_schema,
+                    on_unresolved=lambda ref: logger.warning(
+                        f"MCP tool '{self.tool_name}' on server '{self.group}' "
+                        f"({url_origin(self.server_url)}): schema "
+                        f"reference {ref} does not resolve — dropped from the schema "
+                        f"sent to the model"
+                    ),
+                    on_truncated=lambda cut: logger.warning(
+                        f"MCP tool '{self.tool_name}' on server '{self.group}' "
+                        f"({url_origin(self.server_url)}): schema too "
+                        f"large to inline in full — {cut} references left as "
+                        f"placeholders"
+                    ),
+                )
+                napoleon_args_by_name = {}
+                if napoleon and napoleon.get("args"):
+                    napoleon_args_by_name = {
+                        arg["name"]: arg for arg in napoleon["args"] if "name" in arg
+                    }
+                # Asked of the server's schema: inlining gives a bare `$ref` parameter
+                # its definition's description, which `Args:` should still override.
+                server_properties = server_schema.get("properties", {})
+                for param_name, param_schema in input_schema.get("properties", {}).items():
+                    if "description" in server_properties.get(param_name, {}):
+                        continue
+                    napoleon_arg = napoleon_args_by_name.get(param_name)
+                    if napoleon_arg and "description" in napoleon_arg:
+                        param_schema["description"] = napoleon_arg["description"]
+                    else:
+                        param_schema.setdefault("description", f"Parameter {param_name}")
+                self._tool_schema = input_schema
+                napoleon_desc = napoleon.get("description", None) if napoleon else None
+                self._tool_schema["description"] = napoleon_desc or tool.description
+                return True
+        return False
 
     @property
     def invocation_json_schema(self) -> dict[str, Any]:
