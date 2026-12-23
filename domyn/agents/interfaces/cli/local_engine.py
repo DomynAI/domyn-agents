@@ -56,8 +56,8 @@ SERVICE_ALLOW_DOWNLOAD_HELP = (
     "terminal too: it says what to run."
 )
 HEADLESS_ALLOW_DOWNLOAD_HELP = (
-    f"{_ALLOW_DOWNLOAD} On by default; with --ask-local-download it stops and says "
-    "what to run instead."
+    f"{_ALLOW_DOWNLOAD} On by default; with --ask-local-download it asks before downloading what it needs. "
+    "Without it, it proceeds without asking."
 )
 STOP_ENGINE_HELP = (
     "When this ends, stop the local model's server if this command started it. "
