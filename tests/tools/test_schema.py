@@ -781,3 +781,14 @@ class TestAsToolParameters:
         parameters["properties"]["tags"]["description"] = "added later"
 
         assert source == {"properties": {"tags": {"type": "array"}}, "anyOf": [{}]}
+
+
+def test_union_of_two_lists():
+    assert python_type_to_json_type("list[int] | list[str]") == {
+        "anyOf": [
+            {"type": "array", "items": {"type": "integer"}},
+            {"type": "array", "items": {"type": "string"}},
+        ]
+    }
+    assert python_type_to_json_type("Optional[int | str]") == {}
+    assert python_type_str_to_python_type("list[int] | list[str]") == list[int] | list[str]
