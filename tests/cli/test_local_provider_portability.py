@@ -212,7 +212,7 @@ class TestRunHeadlessDownloadsByDefault:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         assert _headless_policy(monkeypatch, [], {}, tmp_path) == LocalEnginePolicy(
-            allow_download=True, stop_on_exit=False, ask=False
+            allow_download=True, stop_on_exit=False
         )
 
     def test_ask_local_download_turns_the_download_off(
@@ -220,19 +220,19 @@ class TestRunHeadlessDownloadsByDefault:
     ) -> None:
         assert _headless_policy(
             monkeypatch, ["--ask-local-download"], {}, tmp_path
-        ) == LocalEnginePolicy(allow_download=False, stop_on_exit=False, ask=False)
+        ) == LocalEnginePolicy(allow_download=False, stop_on_exit=False)
 
     def test_stop_local_engine_turns_the_stop_on(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         assert _headless_policy(
             monkeypatch, ["--stop-local-engine"], {}, tmp_path
-        ) == LocalEnginePolicy(allow_download=True, stop_on_exit=True, ask=False)
+        ) == LocalEnginePolicy(allow_download=True, stop_on_exit=True)
 
     def test_a_variable_set_to_false_turns_them_off(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         env = {ALLOW_DOWNLOAD_ENV: "0", STOP_ENGINE_ENV: "false"}
         assert _headless_policy(monkeypatch, [], env, tmp_path) == LocalEnginePolicy(
-            allow_download=False, stop_on_exit=False, ask=False
+            allow_download=False, stop_on_exit=False
         )
