@@ -591,16 +591,16 @@ def _first_turn() -> list[LLMResponse]:
 def _compact_call(
     first: int,
     last: int,
-    focus: str = "",
-    summarize: bool | None = True,
+    keep: str = "",
+    mode: str | None = "summarize",
     call_id: str = "k1",
 ) -> LLMResponse:
-    """A ``compact_context`` call; ``summarize`` ``None`` leaves the argument out."""
+    """A ``compact_context`` call; ``mode`` ``None`` leaves the argument out."""
     arguments: dict[str, Any] = {"first": first, "last": last, "reasoning": "free context"}
-    if focus:
-        arguments["focus"] = focus
-    if summarize is not None:
-        arguments["summarize"] = summarize
+    if keep:
+        arguments["keep"] = keep
+    if mode is not None:
+        arguments["mode"] = mode
     return _calls(_tool_call(call_id, "compact_context", arguments))
 
 
@@ -645,8 +645,8 @@ class TestTheToolThroughARunner:
         provider = _Script(
             replies=[
                 *_first_turn(),
-                # No `summarize`: pruning is the default.
-                _compact_call(1, 1, summarize=None),
+                # No `mode`: pruning is the default.
+                _compact_call(1, 1, mode=None),
                 _answer("Done."),
                 _answer("ok"),
             ]
@@ -675,8 +675,8 @@ class TestTheToolThroughARunner:
         provider = _Script(
             replies=[
                 *_first_turn(),
-                _compact_call(1, 1, summarize=False),
-                _compact_call(1, 1, summarize=False, call_id="k2"),
+                _compact_call(1, 1, mode="prune"),
+                _compact_call(1, 1, mode="prune", call_id="k2"),
                 _answer("Done."),
             ]
         )
@@ -755,11 +755,11 @@ class TestTheToolThroughARunner:
         assert "I had read both files." in str(carrying[0].reasoning_content)
 
     @pytest.mark.asyncio
-    async def test_focus_reaches_the_summarizer(self) -> None:
+    async def test_keep_reaches_the_summarizer(self) -> None:
         provider = _Script(
             replies=[
                 *_first_turn(),
-                _compact_call(1, 1, focus="keep the file names"),
+                _compact_call(1, 1, keep="keep the file names"),
                 _answer(SUMMARIZED),
                 _answer("Done."),
             ]
@@ -769,6 +769,68 @@ class TestTheToolThroughARunner:
         await _turn(runner, agent, "now tidy up", "focus")
 
         assert "keep the file names" in _texts(provider.requests[3])
+
+    @pytest.mark.asyncio
+    async def test_replace_puts_the_models_text_in_place_of_the_stretch(self) -> None:
+        provider = _Script(
+            replies=[
+                *_first_turn(),
+                _compact_call(1, 1, keep="a.txt and b.txt: long lists.", mode="replace"),
+                _answer("Done."),
+                _answer("Still here."),
+            ]
+        )
+        runner, agent = Runner(), _agent(provider)
+        await _turn(runner, agent, "list a and b", "replaced")
+
+        events = await _turn(runner, agent, "now tidy up", "replaced")
+        await _turn(runner, agent, "and now?", "replaced")
+
+        assert len(provider.requests) == 5, "replacing asked a model"
+        for after in provider.requests[3:]:
+            assert "contents of a.txt" not in _texts(after)
+            assert f"{SUMMARY_MARKER}\na.txt and b.txt: long lists." in _texts(after)
+            assert "now tidy up" in _texts(after), "the latest request was replaced"
+        (end,) = [e for e in events if e.event_type == ExecutionEventType.TOOL_END]
+        observation = str(end.action.observation)
+        assert "Replaced call 1 (look, look) (3 messages) with your text" in observation
+        assert "every call keeps its number" in observation
+        assert re.search(r"About [\d,]+ tokens saved, \d+% of the context\.", observation)
+        info = await runner.conversation_manager.get_conversation("agentic", "u", "replaced")
+        (span,) = Ledger().record(info.state, AGENT).summaries
+        assert span.text == "a.txt and b.txt: long lists."
+        assert span.reasoning is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("call", "refusal"),
+        [
+            (_compact_call(1, 1, mode="replace"), 'mode "replace" needs the text'),
+            (_compact_call(1, 1, keep="   ", mode="replace"), 'mode "replace" needs the text'),
+            (
+                _compact_call(1, 1, keep="x" * 60_000, mode="replace"),
+                "your text is no shorter than call 1 (look, look)",
+            ),
+            (_compact_call(1, 1, mode="shorten"), 'Unknown mode "shorten"'),
+        ],
+        ids=["no text", "blank text", "text too long", "unknown mode"],
+    )
+    async def test_a_replace_or_mode_it_cannot_use_is_refused(
+        self, call: LLMResponse, refusal: str
+    ) -> None:
+        provider = _Script(replies=[*_first_turn(), call, _answer("Fine.")])
+        runner, agent = Runner(), _agent(provider)
+        await _turn(runner, agent, "list a and b", "refused replace")
+
+        events = await _turn(runner, agent, "now tidy up", "refused replace")
+
+        assert len(provider.requests) == 4, "a refusal asked a model"
+        (error,) = [e for e in events if e.event_type == ExecutionEventType.TOOL_ERROR]
+        assert refusal in str(error.error_message or error.action.observation)
+        info = await runner.conversation_manager.get_conversation("agentic", "u", "refused replace")
+        record = Ledger().record(info.state, AGENT)
+        assert not record.summaries
+        assert not record.pruned_event_ids
 
     @pytest.mark.asyncio
     async def test_a_refusal_reaches_the_model_and_records_nothing(self) -> None:
@@ -820,7 +882,7 @@ class TestTheToolThroughARunner:
         provider = _Script(
             replies=[
                 *_first_turn(),
-                _compact_call(1, 1, summarize=False),
+                _compact_call(1, 1, mode="prune"),
                 _compact_call(1, 1, call_id="k2"),
                 TimeoutError("slow"),
                 _answer("Fine."),
@@ -850,13 +912,13 @@ class TestTheToolThroughARunner:
             _tool_call(
                 "k1",
                 "compact_context",
-                {"first": 1, "last": 1, "summarize": True, "reasoning": "r"},
+                {"first": 1, "last": 1, "mode": "summarize", "reasoning": "r"},
             ),
             _tool_call(
                 "k2",
                 "compact_context",
                 # The numbers do not change with the first call's summary.
-                {"first": 1, "last": 2, "summarize": True, "reasoning": "r"},
+                {"first": 1, "last": 2, "mode": "summarize", "reasoning": "r"},
             ),
         )
         provider = _Script(

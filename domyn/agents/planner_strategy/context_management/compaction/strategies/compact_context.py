@@ -9,11 +9,13 @@ conversation rendered from its events, before any compaction is put back
 (``numbered_responses``), so they never change: a call compacted keeps its number, and
 so does every call after it.
 
-By default the outputs of the calls named are pruned, as ``two_phase``'s first phase
-prunes; asked for a summary, everything from the first call named to the results of the
-last is summarized by the strategy's ``ConversationSummarizer``, the reasoning included.
-A response is a whole: its assistant message and all its results, so a stretch from one
-response to another never separates a call from its result.
+How is the call's ``mode`` (``CompactionMode``). By default the outputs of the calls
+named are pruned, as ``two_phase``'s first phase prunes. With ``summarize``, everything
+from the first call named to the results of the last is summarized by the strategy's
+``ConversationSummarizer``, the reasoning included. With ``replace``, the same stretch is
+replaced by the text the model gives in ``keep``, and no model is called. A response is
+a whole: its assistant message and all its results, so a stretch from one response to
+another never separates a call from its result.
 
 What is recorded is the events the stretch stands for (``Compactor.persist``), so the
 record holds whatever the conversation becomes later.
@@ -25,6 +27,7 @@ through the reserved ``context_compaction`` argument.
 """
 
 # No `from __future__ import annotations`: FunctionTool reads the annotations.
+from enum import StrEnum
 from itertools import pairwise
 from typing import Any, Protocol, Self, runtime_checkable
 
@@ -80,6 +83,29 @@ class SummarizingStrategy(Protocol):
 
 class CompactionRefusedError(ValueError):
     """The stretch could not be compacted; the message says why, for the model."""
+
+
+class CompactionMode(StrEnum):
+    """How ``compact_context`` compacts the calls it is given (its ``mode``)."""
+
+    PRUNE = "prune"
+    """Their outputs become the pruner's placeholders; no model is called."""
+    SUMMARIZE = "summarize"
+    """The stretch becomes one summary, written by the strategy's summarizer, which is
+    asked to keep what the model gave in ``keep``."""
+    REPLACE = "replace"
+    """The stretch becomes one summary whose text is the model's ``keep``, as written;
+    no model is called."""
+
+    @classmethod
+    def from_argument(cls, value: str) -> Self:
+        """The mode the model's ``mode`` argument names, case and spaces ignored; any
+        other value is a refusal, naming the modes there are, for the model to read."""
+        try:
+            return cls(str(value).strip().lower())
+        except ValueError:
+            names = ", ".join(f'"{mode.value}"' for mode in cls)
+            raise CompactionRefusedError(f'Unknown mode "{value}": it is one of {names}.') from None
 
 
 class CallResponse(BaseModel):
@@ -420,7 +446,9 @@ class ContextCompaction:
         )
         return len(event_ids), saved
 
-    async def compact(self, first: int, last: int, focus: str = "", summarize: bool = False) -> str:
+    async def compact(
+        self, first: int, last: int, mode: str = CompactionMode.PRUNE, keep: str = ""
+    ) -> str:
         agent, context = self._agent, self._context
         planner = getattr(agent, "planner", None)
         manager = getattr(planner, "context_manager", None)
@@ -435,6 +463,13 @@ class ContextCompaction:
         ):
             raise CompactionRefusedError("This agent cannot compact its context.")
         strategy = compactor.strategy
+        how = CompactionMode.from_argument(mode)
+        keep = keep.strip()
+        if how is CompactionMode.REPLACE and not keep:
+            raise CompactionRefusedError(
+                'Nothing was compacted: mode "replace" needs the text that replaces the '
+                'calls, in keep. To have it written for you, use mode "summarize".'
+            )
         state = context.state
         key = compaction_key(agent.name, context)
 
@@ -461,7 +496,7 @@ class ContextCompaction:
         )
         whole = ContextUsage.model_validate(usage[CONTEXT_USAGE_METADATA_KEY]).total_tokens
 
-        if not summarize:
+        if how is CompactionMode.PRUNE:
             positions = _results_of(view, chosen.responses)
             outputs, saved = self._prune(compactor, key, view, positions)
             warning = _warning(first, last, chosen.warnings)
@@ -469,8 +504,9 @@ class ContextCompaction:
                 over = compactor.policy.prune_tool_results_over_chars
                 return (
                     f"Nothing was pruned in {chosen.named()}: none of their outputs is over "
-                    f"{over:,} characters and not pruned already.{warning} Summarize them "
-                    "instead (summarize true), or name calls with long outputs."
+                    f"{over:,} characters and not pruned already.{warning} Summarize or "
+                    'replace them instead (mode "summarize" or "replace"), or name calls '
+                    "with long outputs."
                 )
             return _pruned(outputs, saved, whole, chosen.named(), warning)
 
@@ -494,6 +530,17 @@ class ContextCompaction:
         before = compactor.meter.tokens(view)
 
         new = SummarySpan(text="", event_ids=selection.event_ids, origin=SummaryOrigin.MODEL)
+        if how is CompactionMode.REPLACE:
+            return self._replace(
+                compactor,
+                key,
+                view,
+                new.model_copy(update={"text": keep}),
+                stretch=stretch,
+                notes=notes,
+                whole=whole,
+                warning=_warning(first, last, selection.warnings),
+            )
         provider = strategy.llm_provider or getattr(agent, "llm_provider", None)
         carry = sends_reasoning_back(getattr(agent, "llm_provider", None))
         try:
@@ -501,7 +548,7 @@ class ContextCompaction:
                 with_detached_reasoning(view, selection.begin, selection.end, record),
                 llm_provider=provider,
                 carry_reasoning=carry,
-                focus=focus,
+                focus=keep,
             )
         except Exception as exc:
             get_logger().warning(f"compact_context: summarization failed: {type(exc).__name__}")
@@ -531,6 +578,40 @@ class ContextCompaction:
             f"About {max(saved, 0):,} tokens saved{_share_of(saved, whole)}. From your next "
             "step on, the summary is one message in place of them; every call keeps its "
             "number."
+        )
+
+    def _replace(
+        self,
+        compactor: Compactor,
+        key: str,
+        view: list[LLMMessage],
+        new: SummarySpan,
+        *,
+        stretch: str,
+        notes: str,
+        whole: int,
+        warning: str,
+    ) -> str:
+        """Record ``new``, whose text the model wrote itself, in place of its stretch;
+        refused when it saves nothing, as a text no shorter than what it replaces would
+        only lose the original."""
+        dropped = compactor.meter.tokens(view) - compactor.meter.tokens(
+            restore_summaries(view, [new])
+        )
+        if dropped <= 0:
+            raise CompactionRefusedError(
+                f"Nothing was compacted: your text is no shorter than {stretch}, which it "
+                "would replace. Write a shorter one, or prune the outputs instead."
+            )
+        saved = dropped + compactor.persist(self._context.state, key, dropped, summary=new)
+        get_logger().info(
+            f"compact_context for {self._agent.name}: {stretch} replaced with the model's "
+            f"text, about {saved} tokens saved"
+        )
+        return (
+            f"Replaced {stretch} with your text{notes}.{warning} About {max(saved, 0):,} "
+            f"tokens saved{_share_of(saved, whole)}. From your next step on, your text is one "
+            "message in place of them; every call keeps its number."
         )
 
 
@@ -648,8 +729,8 @@ def with_usage_notice(messages: list[LLMMessage], notice: str) -> list[LLMMessag
 async def compact_context(
     first: int,
     last: int,
-    focus: str = "",
-    summarize: bool = False,
+    mode: str = CompactionMode.PRUNE,
+    keep: str = "",
     context_compaction: ContextCompaction | None = None,
 ) -> str:
     """Compact earlier tool calls of this conversation, to keep context small.
@@ -660,29 +741,32 @@ async def compact_context(
     change: a compacted call keeps its number, and so does every other. Name the calls
     to compact by number, from first to last, both included.
 
-    By default (summarize false) no model is called: each output of those calls is
-    replaced by a line saying what it was and how to read it again, and the calls and
-    every message stay. This saves the output tokens. With summarize true the
-    model summarizes everything from call first to the results of call last into one
-    message, the messages between them included. A summary cannot include the user's
-    latest request: summarize the calls before it and those after it with a range each.
-    This also saves the call tokens: use it for finished work you need only the gist of.
+    The mode says how. "prune" (the default) calls no model: each output of those calls
+    is replaced by a line saying what it was and how to read it again, and the calls and
+    every message stay. This saves the output tokens. "summarize" has another model
+    summarize everything from call first to the results of call last into one message,
+    the messages between them included. "replace" replaces that same stretch with your
+    own small text, given in keep, and calls no model: use it when what you still need of the
+    calls is short and you know it already. Both summarize and replace also save the
+    call tokens: use them for finished work you need only the gist of. Neither can
+    include the user's latest request: compact the calls before it and those after it
+    with a range each.
 
     Compact what you no longer need word for word: long tool outputs, file reads,
     finished sub-tasks, abandoned attempts. A compaction changes earlier messages, so the
     cached prompt is lost from there on: a range that would save little is not worth a
-    call. Pruned calls can be summarized later, when more room is needed. The result
-    says what was compacted.
+    call. Pruned calls can be summarized or replaced later, when more room is needed.
+    The result says what was compacted.
 
     Args:
         first: Number of the first call to compact.
         last: Number of the last call to compact.
-        focus: Optional, for a summary (summarize true), short: the specific facts the summary must keep, such as results, values or decisions you will still need. Not a to-do list, a plan or next steps.
-        summarize: False (default): no model is called and only the outputs are replaced. True: another model summarizes the calls and the messages between them.
+        mode: "prune" (default): only the outputs are replaced, no model is called. "summarize": another model summarizes the calls and the messages between them. "replace": your keep text replaces the calls and the messages between them, no model is called.
+        keep: What of these calls you still need, short: the specific results, values or decisions. With "summarize", optional: what the summary must keep. With "replace", required: the text that replaces the calls, so write it to be read on its own later. Not a to-do list, a plan or next steps. Ignored with "prune".
     """
     if context_compaction is None:
         raise CompactionRefusedError("This agent cannot compact its context.")
-    return await context_compaction.compact(first, last, focus, summarize)
+    return await context_compaction.compact(first, last, mode, keep)
 
 
 COMPACT_CONTEXT = FunctionTool(  # type: ignore[no-untyped-call]
