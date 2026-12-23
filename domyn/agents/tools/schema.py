@@ -86,6 +86,11 @@ def python_type_to_json_type(type_str: str) -> Any:
     # TODO: support Literal (emit enum). The declaration keeps only "Literal", not its values, so
     # the parameter gets no type.
 
+    # Unions first: the list pattern below would read "list[int] | list[str]" as one list.
+    parts = split_union_types(type_str)
+    if len(parts) > 1:
+        return {"anyOf": [python_type_to_json_type(p) for p in parts]}
+
     # List/list (bare or parametrized)
     m = re.fullmatch(r"(?:List|list)(?:\[(.+)\])?", type_str)
     if m:
@@ -102,18 +107,6 @@ def python_type_to_json_type(type_str: str) -> Any:
         value_type = m.group(2).strip()
         additional_properties = python_type_to_json_type(value_type)
         return {"type": "object", "additionalProperties": additional_properties}
-
-    # Unions written with '|'
-    if "|" in type_str:
-        parts = split_union_types(type_str)
-        types = []
-        for p in parts:
-            t = python_type_to_json_type(p)
-            types.append(t)
-
-        if len(types) > 1:
-            return {"anyOf": types}
-        return {"type": types}
 
     # Base types
     t = _PY_TO_JSON_TYPE.get(type_str)
@@ -170,6 +163,16 @@ def python_type_str_to_python_type(type_str: str) -> Any:
     if type_str in _BASE_PY_TYPES:
         return _BASE_PY_TYPES[type_str]
 
+    # X | Y (PEP 604)
+    if "|" in type_str:
+        parts = split_union_types(type_str)
+        if len(parts) > 1:
+            types = [python_type_str_to_python_type(p) for p in parts]
+            result = types[0]
+            for t in types[1:]:
+                result = result | t
+            return result
+
     # list[X] / List[X]
     m = re.fullmatch(r"(?:List|list)\[(.+)\]", type_str)
     if m:
@@ -202,16 +205,6 @@ def python_type_str_to_python_type(type_str: str) -> Any:
         for t in types[1:]:
             result = result | t
         return result
-
-    # X | Y (PEP 604)
-    if "|" in type_str:
-        parts = split_union_types(type_str)
-        if len(parts) > 1:
-            types = [python_type_str_to_python_type(p) for p in parts]
-            result = types[0]
-            for t in types[1:]:
-                result = result | t
-            return result
 
     return str
 
