@@ -487,9 +487,13 @@ class ResourceSkillSource(SkillSource):
                 continue
             folder, name = posixpath.split(file)
             fallback = posixpath.basename(folder) if name in SKILL_FILENAMES else name[:-3]
+            shown = resource.shown_path(file)
             try:
                 descriptor, content = parse_skill_text(
-                    text, fallback_name=fallback or name, source=self.type
+                    text,
+                    fallback_name=fallback or name,
+                    source=self.type,
+                    path=Path(shown) if shown is not None else None,
                 )
             except ValueError as exc:
                 get_logger().warning(f"skipping unparsable skill {file}: {type(exc).__name__}")
@@ -536,30 +540,56 @@ def local_source_paths(source: Any) -> list[Path] | None:
 
 async def _remote_skill_files(resource: Resource, base: str) -> list[str]:
     """The skill files under ``base`` of a resource, in the layout's order: depth
-    first, sorted by name in each folder, hidden and dependency folders skipped."""
-    found: list[str] = []
+    first, sorted by name in each folder, hidden and dependency folders skipped.
 
-    async def walk(folder: str, depth: int) -> None:
-        if depth > REMOTE_SKILL_DEPTH or len(found) >= REMOTE_SKILL_LIMIT:
-            return
-        entries = await resource.list(folder)
-        names = {posixpath.basename(one.path): one for one in entries}
-        own = next((names[n] for n in SKILL_FILENAMES if n in names and not names[n].is_dir), None)
-        if own is not None:
-            # A folder holding its own SKILL.md is one skill, and is not entered.
-            found.append(own.path)
-            return
-        for name in sorted(names):
-            entry = names[name]
-            if name.startswith(".") or name in SKIPPED_DIRS:
-                continue
-            if entry.is_dir:
-                await walk(entry.path, depth + 1)
-            elif depth == 0 and name.lower().endswith(".md"):
-                found.append(entry.path)
+    One :meth:`Resource.find` for the ``SKILL.md`` files, which a type that can search
+    answers in one request, and one listing of ``base`` for the loose ``.md`` files
+    directly in it, both at once.
+    """
+    found, top = await asyncio.gather(
+        resource.find(
+            base,
+            SKILL_FILENAMES,
+            max_depth=REMOTE_SKILL_DEPTH,
+            skip_dirs=SKIPPED_DIRS,
+            limit=REMOTE_SKILL_LIMIT,
+        ),
+        resource.list(base),
+    )
+    # The first spelling in a folder is its skill file.
+    own: dict[str, str] = {}
+    for entry in found:
+        folder, name = posixpath.split(entry.path)
+        held = own.get(folder)
+        if held is None or SKILL_FILENAMES.index(name) < SKILL_FILENAMES.index(
+            posixpath.basename(held)
+        ):
+            own[folder] = entry.path
+    if base in own:
+        # `base` is itself one skill.
+        return [own[base]]
+    # A folder holding its own SKILL.md is one skill, and is not entered.
+    files = [path for folder, path in own.items() if not _below_a_skill(folder, base, own)]
+    files.extend(
+        entry.path
+        for entry in top
+        if not entry.is_dir
+        and not (name := posixpath.basename(entry.path)).startswith(".")
+        and name not in SKIPPED_DIRS
+        and name.lower().endswith(".md")
+    )
+    # Folder by folder, as a walk sorted by name visits them (`a/x` before `a-b`).
+    files.sort(key=lambda path: path.split("/"))
+    return files[:REMOTE_SKILL_LIMIT]
 
-    await walk(base, 0)
-    return found[:REMOTE_SKILL_LIMIT]
+
+def _below_a_skill(folder: str, base: str, skills: Mapping[str, str]) -> bool:
+    """Whether a folder between ``base`` and ``folder`` (``folder`` excluded) is a skill."""
+    while folder and folder != base:
+        folder = posixpath.dirname(folder)
+        if folder in skills:
+            return True
+    return False
 
 
 def _load_skill_file(

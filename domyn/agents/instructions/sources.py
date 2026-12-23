@@ -355,42 +355,40 @@ class ResourceInstructionsSource(InstructionsSource):
         return AgentInstructions.from_parts(parts, superseded=tuple(superseded))
 
     async def _load_remote(self, resource: Resource, subpath: str, walk: bool) -> list[Instruction]:
+        """The instructions under ``subpath`` of a resource: its folder alone, or with
+        ``walk`` every folder below it, breadth first and sorted within a level. In each
+        folder the soul, then the first ``AGENTS`` spelling that has text."""
         top = "" if subpath == "." else subpath
-        folders = await _remote_folders(resource, top) if walk else [top]
-        found: list[Instruction] = []
-        for folder in folders:
-            found.extend(await self._read_remote_folder(resource, folder))
-        return found
-
-    async def _read_remote_folder(self, resource: Resource, folder: str) -> list[Instruction]:
-        found: list[Instruction] = []
-        names = [
-            (LocalDirInstructionsSource.soul_filename, InstructionKind.SOUL),
-            *((name, InstructionKind.AGENT) for name in AGENTS_FILENAMES),
-        ]
-        has_agents = False
-        for name, kind in names:
-            if kind is InstructionKind.AGENT and has_agents:
-                break
-            path = posixpath.join(folder, name) if folder else name
-            try:
-                text = (await resource.read_text(path)).strip()
-            except FileNotFoundError:
-                continue
-            except Exception as exc:  # a remote store fails in its own words
-                get_logger().warning(
-                    f"instructions: could not read {path} in resource {resource.id!r}: "
-                    f"{type(exc).__name__}"
+        names = (LocalDirInstructionsSource.soul_filename, *AGENTS_FILENAMES)
+        if walk:
+            found = await resource.find(top, names, max_depth=REMOTE_INSTRUCTION_DEPTH)
+            paths = [entry.path for entry in found]
+        else:
+            paths = [posixpath.join(top, name) if top else name for name in names]
+        texts = await asyncio.gather(*(_read_remote(resource, path) for path in paths))
+        by_folder: dict[str, dict[str, str]] = {}
+        for path, text in zip(paths, texts, strict=True):
+            if text:
+                folder, name = posixpath.split(path)
+                by_folder.setdefault(folder, {})[name] = text
+        soul_name = LocalDirInstructionsSource.soul_filename
+        found_parts: list[Instruction] = []
+        for folder in sorted(by_folder, key=lambda one: (_depth(one), one)):
+            held = by_folder[folder]
+            picks = [(soul_name, InstructionKind.SOUL)] if soul_name in held else []
+            agents_name = next((name for name in AGENTS_FILENAMES if name in held), None)
+            if agents_name is not None:
+                picks.append((agents_name, InstructionKind.AGENT))
+            for name, kind in picks:
+                path = posixpath.join(folder, name) if folder else name
+                found_parts.append(
+                    Instruction(
+                        text=held[name],
+                        instruction_kind=kind,
+                        path=resource.shown_path(path) or f"{resource.id}:{path}",
+                    )
                 )
-                get_logger().debug(f"instructions read detail: {exc}")
-                continue
-            if not text:
-                continue
-            has_agents = has_agents or kind is InstructionKind.AGENT
-            found.append(
-                Instruction(text=text, instruction_kind=kind, path=f"{resource.id}:{path}")
-            )
-        return found
+        return found_parts
 
     def describe(self) -> str:
         shown = []
@@ -400,24 +398,25 @@ class ResourceInstructionsSource(InstructionsSource):
         return f"{self.type}({', '.join(shown)})"
 
 
-# A walk of a resource that is not on this machine lists one folder per request, so
-# it is bounded like the skills walk.
+# A walk of a resource that is not on this machine may list one folder per request
+# (a type that cannot search), so it is bounded like the skills walk.
 REMOTE_INSTRUCTION_DEPTH = 4
 
 
-async def _remote_folders(resource: Resource, top: str) -> list[str]:
-    """``top`` and the folders below it, breadth first and sorted by name within a
-    level, hidden ones skipped."""
-    found = [top]
-    level = [top]
-    for _ in range(REMOTE_INSTRUCTION_DEPTH):
-        below: list[str] = []
-        for folder in level:
-            for entry in await resource.list(folder):
-                name = posixpath.basename(entry.path)
-                if not entry.is_dir or name.startswith("."):
-                    continue
-                below.append(entry.path)
-        level = sorted(below)
-        found.extend(level)
-    return found
+def _depth(folder: str) -> int:
+    return len(folder.split("/")) if folder else 0
+
+
+async def _read_remote(resource: Resource, path: str) -> str | None:
+    """The text of an instruction file, stripped; ``None`` when there is none or it
+    cannot be read (a remote store fails in its own words: logged, not raised)."""
+    try:
+        return (await resource.read_text(path)).strip()
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        get_logger().warning(
+            f"instructions: could not read {path} in resource {resource.id!r}: {type(exc).__name__}"
+        )
+        get_logger().debug(f"instructions read detail: {exc}")
+        return None

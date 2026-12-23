@@ -20,10 +20,12 @@ from pydantic import Field, field_validator
 
 from domyn.agents.core.links import is_link
 from domyn.agents.resources.base import (
+    FindQuery,
     MountSpec,
     Resource,
     ResourceEntry,
     ResourceError,
+    relative_path,
 )
 
 
@@ -86,6 +88,20 @@ class LocalDirResource(Resource):
                 )
         return target
 
+    def shown_path(self, relative: str) -> str | None:
+        """The file on this machine: under the first root that holds it, as an
+        absolute path (links not resolved, and refused on the way, as a read refuses
+        them). ``None`` when no root holds it."""
+        try:
+            inside = relative_path(relative)
+            for root in self.local_roots():
+                candidate = self._candidate(root, inside)
+                if candidate is not None and candidate.is_file() and not is_link(candidate):
+                    return str(candidate.absolute())
+        except ResourceError:
+            return None
+        return None
+
     def _read_sync(self, relative: str) -> bytes:
         for root in self.local_roots():
             candidate = self._candidate(root, relative)
@@ -135,6 +151,21 @@ class LocalDirResource(Resource):
 
     async def _list(self, relative: str) -> builtins.list[ResourceEntry]:
         return await asyncio.to_thread(self._list_sync, relative)
+
+    async def _find(
+        self,
+        relative: str,
+        names: frozenset[str],
+        max_depth: int | None,
+        skip_dirs: frozenset[str],
+        limit: int | None,
+    ) -> builtins.list[ResourceEntry]:
+        # The default walk, in one thread rather than one hop per folder: the roots
+        # merged as `_list` merges them (earlier wins a path), links never entered.
+        query = FindQuery(
+            base=relative, names=names, max_depth=max_depth, skip_dirs=skip_dirs, limit=limit
+        )
+        return await asyncio.to_thread(query.walk_with, self._list_sync)
 
     async def _read(self, relative: str) -> bytes:
         return await asyncio.to_thread(self._read_sync, relative)

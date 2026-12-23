@@ -8,6 +8,7 @@ registers is skipped when a configuration loads, with everything that names it.
 """
 
 from domyn.agents.resources.base import (
+    FindQuery,
     MountSpec,
     Resource,
     ResourceEntry,
@@ -20,6 +21,7 @@ from domyn.agents.resources.local import LocalDirResource
 from domyn.agents.resources.remote import RemoteStoreResource
 
 __all__ = [
+    "FindQuery",
     "LocalDirResource",
     "MountSpec",
     "RemoteStoreResource",
