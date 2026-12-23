@@ -259,10 +259,35 @@ def _alive(pid: str) -> str:
     and has init reaping for it. Builtins only, as ``build_discover`` runs it
     once per process and every program costs tens of milliseconds under Git Bash.
     """
+    # An empty pid is never alive. bash refuses `kill -0 ""`, but busybox reads it as
+    # pid 0, its own process group, and succeeds: a command whose pid file was not
+    # there yet was alive there for ever, and dead here (see `STARTUP_GRACE_S`).
     return (
-        f'{{ kill -0 "{pid}" 2>/dev/null && '
+        f'{{ [ -n "{pid}" ] && kill -0 "{pid}" 2>/dev/null && '
         f"{{ Z=; [ -r /proc/{pid}/stat ] && read -r Z < /proc/{pid}/stat; "
         f'Z=${{Z##*") "}}; [ "${{Z%% *}}" != Z ]; }}; }}'
+    )
+
+
+# How long a launched command may have no pid file yet and still count as starting.
+# The wrapper writes `run.pid` as its first line, but only once its shell is up:
+# `nohup setsid bash run.sh &` returns at once, and under Git Bash on a loaded
+# Windows runner that start took longer than the 0.2 s a launch waits. In that gap
+# there is no pid, so "alive" was false, and with no exit file either the report
+# said a command that had not started yet had finished, with no exit code. Bounded,
+# because a wrapper that never starts (see `_SHELL`) must not look alive for ever.
+STARTUP_GRACE_S = 20
+
+
+def _starting(pid: str, exit_code: str, started: str) -> str:
+    """Shell test: no pid and no exit yet, but launched less than the grace ago.
+
+    ``pid``, ``exit_code`` and ``started`` are shell variables holding what
+    `run.pid`, `run.exit` (``-`` without it) and `run.started` contained.
+    """
+    return (
+        f'[ -z "${pid}" ] && [ "${exit_code}" = - ] && '
+        f"[ $(( {_NOW} - ${{{started}:-0}} )) -lt {STARTUP_GRACE_S} ]"
     )
 
 
@@ -436,7 +461,10 @@ def _report(record: ProcessRecord, *, from_cursor: bool) -> str:
         # that line — so a report that trusted the file alone would call it
         # "still running" forever.
         f"{_read('PID', f'{d}/run.pid', '')}"
-        f'if {_alive("$PID")}; then echo "alive=1"; else echo "alive=0"; fi; '
+        f"{_read('EX', exit_file, '-')}"
+        f"{_read('ST', f'{d}/run.started', '0')}"
+        f"if {_alive('$PID')} || {{ {_starting('PID', 'EX', 'ST')}; }}; "
+        'then echo "alive=1"; else echo "alive=0"; fi; '
         f"if [ -f {exit_file} ]; then {_read('E', exit_file, '')}"
         'echo "exit_code=$E"; fi; '
         f'if [ -f {d}/run.killed ]; then echo "killed=1"; else echo "killed=0"; fi; '
@@ -762,10 +790,11 @@ def build_sweep(records: list[ProcessRecord]) -> str:
         d = shlex.quote(record.dir)
         parts.append(
             f"{_read('P', f'{d}/run.pid', '')}"
-            f"if {_alive('$P')}; then A=1; else A=0; fi; "
             f"{_read('E', f'{d}/run.exit', '-')}"
-            f"if [ -f {d}/run.killed ]; then K=1; else K=0; fi; "
             f"{_read('T', f'{d}/run.started', '0')}"
+            f"if {_alive('$P')} || {{ {_starting('P', 'E', 'T')}; }}; "
+            "then A=1; else A=0; fi; "
+            f"if [ -f {d}/run.killed ]; then K=1; else K=0; fi; "
             f"{_log_stats(f'{d}/out.log', f'{d}/err.log')}"
             f'echo "{record.handle} $A ${{E:--}} $K $T {_NOW} $OM $OUTB"'
         )
