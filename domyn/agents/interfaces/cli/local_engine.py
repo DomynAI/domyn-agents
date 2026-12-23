@@ -5,8 +5,9 @@ terminal around it, shared by ``domyn run``, ``run-headless``, ``serve`` and ``c
 
 * find the agents' ``type: local`` providers and prepare each one before the first turn;
 * ask before downloading when a person is there to ask, refuse when nobody is
-  (``--allow-local-download`` is the permission). Only ``domyn run`` asks:
-  ``run-headless``, ``serve`` and ``connect`` never do, even on a terminal;
+  (``--allow-local-download`` is the permission, which ``run-headless`` has by default).
+  ``domyn run`` asks on a terminal, and so does ``run-headless`` with
+  ``--ask-local-download``; ``serve`` and ``connect`` never do, even on a terminal;
 * say, when the session ends, that the server stays up and how to stop it, or stop it
   when ``--stop-local-engine`` asked for that and this session started it.
 """
@@ -69,9 +70,9 @@ STOP_ENGINE_HELP = (
 class LocalEnginePolicy:
     allow_download: bool = False
     stop_on_exit: bool = False
-    # Whether a person may be asked. Not in a service or a headless run, even on a
-    # terminal: nobody is expected to answer, and in a service the question holds the
-    # event loop, and with it every space served, until somebody does.
+    # Whether a person may be asked, on a terminal. Not in a service (`serve`, `connect`):
+    # nobody is expected to answer, and the question holds the event loop, and with it
+    # every space served, until somebody does.
     ask: bool = True
 
 
