@@ -30,6 +30,8 @@ from pydantic.dataclasses import dataclass as pydantic_dataclass
 from domyn.agents.core import Part
 from domyn.agents.core.tool_context import TOOL_CONTEXT_ARG, is_tool_context_annotation
 from domyn.agents.core.utils import dict_to_part
+from domyn.agents.tools.arguments import signature_arguments
+from domyn.agents.tools.schema import python_type_to_json_type
 
 _TOOL_NAME_SANITIZE_RE: re.Pattern[str] = re.compile(r"[^a-zA-Z0-9_-]")
 
@@ -329,6 +331,20 @@ class Param:
     description: str | None = None
     is_required: bool = True
     default: Any = _MISSING
+    # The parameter's whole JSON Schema, from the function's signature: the constraints a
+    # type name cannot hold. None: the schema is what `type` says.
+    json_schema: dict[str, Any] | None = field(default=None, compare=False)
+    # Whether `type` was read from the function's docstring, which a call is then checked
+    # against. Not so in a declaration written by hand.
+    type_from_docstring: bool = field(default=False, compare=False)
+
+    @property
+    def schema_for_model(self) -> dict[str, Any]:
+        """The parameter as it appears in the tool's schema."""
+        schema = (
+            python_type_to_json_type(self.type) if self.json_schema is None else self.json_schema
+        )
+        return {"description": self.description, **schema}
 
     @model_serializer(mode="plain")
     def _serialize(self) -> dict[str, Any]:
@@ -337,6 +353,8 @@ class Param:
             value = getattr(self, f.name)
             if f.name == "default" and isinstance(value, _Missing):
                 continue  # omit default if it's the sentinel _MISSING
+            if f.name == "type_from_docstring" or (f.name == "json_schema" and value is None):
+                continue
             out[f.name] = value
         return out
 
@@ -414,6 +432,14 @@ class BaseTool(BaseModel):
         callers ask ``hasattr(tool, "tool_definition")`` to skip such a tool.
         """
         raise AttributeError(f"{type(self).__name__} has no tool_definition")
+
+    def invalid_arguments(self, arguments: Mapping[str, Any]) -> str | None:
+        """What is wrong with the values of a call, for the model to correct, or None.
+
+        Asked before the approval gate, so nobody is asked to approve a call that would
+        then be refused. A missing argument is not reported: a pre-hook may supply it.
+        """
+        return None
 
     def alias_targets(self) -> dict[str, str]:
         """Other names a model may send for this tool's arguments, as alias -> the name
@@ -586,11 +612,7 @@ class FunctionDeclaration:
         if parse_napoleon:
             # Defaults aren't expressible in Google-style docstrings — read them from
             # the signature and merge so napoleon-driven Params still carry is_required/default.
-            signature_defaults = {
-                p.name: p.default
-                for p in sig.parameters.values()
-                if p.default is not inspect.Parameter.empty
-            }
+            signature_params = {p.name: p for p in _create_params_from_signature(sig)}
 
             # Types come from the signature when the docstring does not state
             # one. Google style makes the type optional — `path: what it is` is
@@ -600,10 +622,8 @@ class FunctionDeclaration:
             # name and description and nothing else, and duly sent `"30"` for an
             # integer. The signature is authoritative about types; the docstring
             # about meaning. A docstring that *does* declare a type still wins,
-            # so nothing that used to work changes.
-            signature_types = {
-                param.name: param.type for param in _create_params_from_signature(sig)
-            }
+            # so nothing that used to work changes; its constraints come with the
+            # signature's schema, unless the two disagree on the type.
 
             # A docstring may describe an injected parameter: it stays out of the schema
             # all the same.
@@ -617,18 +637,24 @@ class FunctionDeclaration:
                 if arg.get("name") in injected:
                     continue
                 param = Param(**arg)
-                if param.type in (None, "", "any"):
-                    param.type = signature_types.get(param.name, param.type)
-                if param.name in signature_defaults:
-                    param.is_required = False
-                    param.default = signature_defaults[param.name]
+                declared = signature_params.get(param.name or "")
+                if declared is not None:
+                    if param.type in (None, "", "any"):
+                        param.type = declared.type
+                        param.json_schema = declared.json_schema
+                    elif _signature_says_more(param.type, declared):
+                        param.json_schema = declared.json_schema
+                    else:
+                        param.type_from_docstring = True
+                    param.is_required = declared.is_required
+                    param.default = declared.default
                 if param.name not in ignore_params:
                     list_parameters.append(param)
 
             # check if there is a mismatch
-            joined_params = (
-                {c.name for c in _create_params_from_signature(sig)} - set(ignore_params)
-            ).difference({param.name for param in list_parameters})
+            joined_params = (set(signature_params) - set(ignore_params)).difference(
+                {param.name for param in list_parameters}
+            )
             if joined_params:
                 raise ValueError("There is mismatch between docstring and signature of function.")
             return cls(
@@ -638,7 +664,7 @@ class FunctionDeclaration:
                 returns=Param(**parse_napoleon["returns"]) if parse_napoleon["returns"] else None,
             )
         else:
-            description = callable_func.__doc__ or f"Function {name}"
+            description = inspect.cleandoc(callable_func.__doc__ or "") or f"Function {name}"
 
             # Parse function signature
             parameters = list(
@@ -724,8 +750,24 @@ def __get_param_type(param_type):
     return param_type.__name__
 
 
+def _signature_says_more(docstring_type: str, declared: Param) -> bool:
+    """Whether the annotation's schema stands for a parameter whose docstring names a type:
+    it says the same, or adds what a type name cannot hold (a range, the allowed values)
+    without contradicting it."""
+    if declared.json_schema is None:
+        return False
+    stated = python_type_to_json_type(docstring_type)
+    if stated in ({}, declared.json_schema):  # {}: not a type we know (`string`, a class)
+        return True
+    if declared.json_schema == python_type_to_json_type(declared.type):
+        return False
+    types_named = (stated.get("type"), declared.json_schema.get("type"))
+    return None in types_named or types_named[0] == types_named[1]
+
+
 def _create_params_from_signature(sig: inspect.Signature) -> list[Param]:
     params = []
+    arguments = signature_arguments(sig)
     for param_name, param in sig.parameters.items():
         # Injected by the runner, by name or (a `ToolContext`) by type: never part of
         # the schema, so never something the model is asked for.
@@ -736,16 +778,18 @@ def _create_params_from_signature(sig: inspect.Signature) -> list[Param]:
         if isinstance(param_type, _AnnotatedAlias):
             param_type = param_type.__origin__
 
-        has_default = param.default is not inspect.Parameter.empty
+        argument = arguments[param_name]
+        json_schema = argument.json_schema
+        # An Enum's or a model's own docstring, when the parameter has no words of its own.
+        own_description = json_schema.pop("description", None) if json_schema else None
         params.append(
             Param(
                 type=__get_param_type(param_type) if param_type else "any",
                 name=param_name,
-                description=param.annotation.__metadata__[0]
-                if isinstance(param.annotation, _AnnotatedAlias)
-                else f"Parameter {param_name}",
-                is_required=not has_default,
-                default=param.default if has_default else _MISSING,
+                description=argument.description or own_description or f"Parameter {param_name}",
+                is_required=argument.is_required,
+                default=_MISSING if argument.is_required else argument.default,
+                json_schema=json_schema,
             )
         )
     return params

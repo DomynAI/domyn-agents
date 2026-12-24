@@ -17,6 +17,7 @@ import json
 from typing import Any
 
 import pytest
+from pydantic import Field
 
 from domyn.agents import Agent, Runner
 from domyn.agents.approvals import (
@@ -483,3 +484,92 @@ class TestBackwardsCompatibility:
         assert not any(e.event_type is ExecutionEventType.TOOL_NEEDS_FEEDBACK for e in events), (
             "a user-scoped grant should survive a new conversation"
         )
+
+
+class TestACallThatCannotRunIsNotAskedAbout:
+    @staticmethod
+    def _booking(booked: list[int], guests: int, hooks: list | None = None) -> Agent:
+        def book(guests: int = Field(2, ge=1, le=10)) -> str:
+            """Book a table."""
+            booked.append(guests)
+            return "booked"
+
+        return Agent(
+            name="Assistant",
+            description="d",
+            instruction="i",
+            llm_provider=_AsksForTheTool(tool_name="book", arguments={"guests": guests}),
+            planner=PlannerStrategyFactory.from_config(
+                {"type": "tool_use"}, save_in_registry=False
+            ),
+            tools=[
+                FunctionTool(func=book, approval_type=ApprovalType.PARAMS_UPDATE, hooks=hooks or [])
+            ],
+        )
+
+    @staticmethod
+    def _at_most(limit: int, hook_type: HookType = HookType.UPDATER) -> FunctionHook:
+        def cap(tool: Any, tool_args: dict[str, Any]) -> dict[str, Any] | None:
+            if hook_type is HookType.LISTENER:
+                return None
+            return {"new_tool_args": {**tool_args, "guests": min(tool_args["guests"], limit)}}
+
+        return FunctionHook(name="cap", fun=cap, trigger=HookPhase.PRE_TOOL_CALL, type=hook_type)
+
+    @pytest.mark.asyncio
+    async def test_the_model_reads_the_reason_and_the_turn_goes_on(self) -> None:
+        booked: list[int] = []
+        events = await _turn(Runner(), self._booking(booked, 99), conversation_id="c1")
+        kinds = [e.event_type for e in events]
+        assert ExecutionEventType.TOOL_NEEDS_FEEDBACK not in kinds
+        error = next(e for e in events if e.event_type is ExecutionEventType.TOOL_ERROR)
+        assert "less than or equal to 10" in error.action.observation
+        assert error.action.call_id == "c1"
+        assert ExecutionEventType.RESPONSE in kinds
+        assert booked == []
+
+    @pytest.mark.asyncio
+    async def test_a_valid_call_is_still_asked_about(self) -> None:
+        booked: list[int] = []
+        events = await _turn(Runner(), self._booking(booked, 4), conversation_id="c1")
+        assert ExecutionEventType.TOOL_NEEDS_FEEDBACK in [e.event_type for e in events]
+        assert booked == [4]
+
+    @pytest.mark.asyncio
+    async def test_an_edit_that_breaks_a_constraint_does_not_run(self) -> None:
+        booked: list[int] = []
+        runner, agent = Runner(), self._booking(booked, 4)
+        asked = await _start(runner, agent)
+        edited = asked.action.model_copy(
+            update={"parameters": [FeedbackParameters(name="guests", value=50)]}
+        )
+        events = await _send(runner, agent, _approve(edited))
+        assert ExecutionEventType.TOOL_ERROR in [e.event_type for e in events]
+        assert booked == []
+
+    @pytest.mark.asyncio
+    async def test_a_value_a_pre_hook_corrects_is_not_refused_before_it(self) -> None:
+        booked: list[int] = []
+        agent = self._booking(booked, 99, [self._at_most(8)])
+        events = await _turn(Runner(), agent, conversation_id="c1")
+        assert ExecutionEventType.TOOL_ERROR not in [e.event_type for e in events]
+        assert booked == [8]
+
+    @pytest.mark.asyncio
+    async def test_one_the_pre_hook_leaves_wrong_still_never_runs(self) -> None:
+        booked: list[int] = []
+        agent = self._booking(booked, 99, [self._at_most(50)])
+        events = await _turn(Runner(), agent, conversation_id="c1")
+        error = next(e for e in events if e.event_type is ExecutionEventType.TOOL_ERROR)
+        assert "less than or equal to 10, got 50" in error.action.observation
+        assert booked == []
+
+    @pytest.mark.asyncio
+    async def test_a_hook_that_only_listens_changes_nothing(self) -> None:
+        booked: list[int] = []
+        agent = self._booking(booked, 99, [self._at_most(8, HookType.LISTENER)])
+        events = await _turn(Runner(), agent, conversation_id="c1")
+        kinds = [e.event_type for e in events]
+        assert ExecutionEventType.TOOL_NEEDS_FEEDBACK not in kinds
+        assert ExecutionEventType.TOOL_ERROR in kinds
+        assert booked == []

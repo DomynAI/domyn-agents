@@ -37,12 +37,15 @@ not a longer blocklist.
 # of each tool at construction time and cannot resolve string annotations. The
 # tools are defined in this module, so the import has to stay off.
 
+import math
 import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import AliasChoices, BeforeValidator, Field
 
 from domyn.agents.core import ApprovalType
 from domyn.agents.tools.base import UpdateToolResult
@@ -164,6 +167,23 @@ def _seconds(value: object, fallback: float) -> float:
     return seconds if seconds > 0 else fallback
 
 
+def _whole_seconds(value: object) -> object:
+    """``30.5``, ``"30.5"`` included, as the whole second after it: an ``int`` refuses it.
+    Anything else is left for the type to judge."""
+    try:
+        return math.ceil(float(value))  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return value
+
+
+# How long to wait, as a model gives it. The `Field` first: after the validator, pydantic
+# writes `ge` in the schema instead of `minimum`.
+Seconds = Annotated[int, Field(ge=0), BeforeValidator(_whole_seconds)]
+
+# Names models send for a background command's handle.
+_HANDLE_ALIASES = AliasChoices("id", "command_id", "process_id", "task_id", "shell_id", "bash_id")
+
+
 def flag(value: object) -> bool:
     """Read a boolean the model supplied, ``"true"`` included.
 
@@ -233,10 +253,42 @@ def build_run_command(
     home = backend.processes_dir
 
     async def run_command(
-        command: str,
-        timeout: int = 0,
-        stdin: str = "",
-        background: bool = False,
+        command: Annotated[
+            str,
+            Field(
+                description="The command line to run, exactly as you would type it.",
+                validation_alias=AliasChoices("Command", "CommandLine", "cmd"),
+            ),
+        ],
+        timeout: Annotated[
+            Seconds,
+            Field(
+                description=(
+                    "Seconds to wait before handing back a handle and letting it continue, "
+                    f"at most {processes.MAX_BLOCK_S}. 0 uses the default."
+                ),
+                validation_alias=AliasChoices("timeout_s", "timeout_seconds", "timeout_secs"),
+            ),
+        ] = 0,
+        stdin: Annotated[
+            str,
+            Field(
+                description=(
+                    "Input handed to the command, all of it, before it starts. Use it to answer "
+                    'prompts you know are coming — `"y\\n"`, or `"y\\n2\\n"` for two of them.'
+                )
+            ),
+        ] = "",
+        background: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Hand back a handle at once and leave the command running, instead of waiting"
+                    " `timeout` for it."
+                ),
+                alias="run_in_background",
+            ),
+        ] = False,
         conversation_id: str = "",
         state: dict[str, Any] | None = None,
     ) -> Any:
@@ -262,16 +314,6 @@ def build_run_command(
         (`-y`, `--yes`, `DEBIAN_FRONTEND=noninteractive`) or answer it in
         advance: pass `stdin`, or pipe it — `yes | some-command`. Several
         answers work the same way, one per line, in the order it asks.
-
-        Args:
-            command: The command line to run, exactly as you would type it.
-            timeout: Seconds to wait before handing back a handle and letting it
-                continue. 0 uses the default.
-            stdin: Input handed to the command, all of it, before it starts.
-                Use it to answer prompts you know are coming — `"y\n"`, or
-                `"y\n2\n"` for two of them.
-            background: Hand back a handle at once and leave the command
-                running, instead of waiting `timeout` for it.
         """
         asked = BACKGROUND_YIELD_S if flag(background) else _seconds(timeout, timeout_s)
         limit = processes.block_seconds(asked, timeout_s)
@@ -362,8 +404,23 @@ def build_check_command(backend: CommandBackend) -> Callable[..., Any]:
     home = backend.processes_dir
 
     async def check_command(
-        handle: str,
-        wait: int = 0,
+        handle: Annotated[
+            str,
+            Field(
+                description="The handle you were given when the command did not finish.",
+                validation_alias=_HANDLE_ALIASES,
+            ),
+        ],
+        wait: Annotated[
+            Seconds,
+            Field(
+                description=(
+                    f"Seconds to wait for it to finish before answering, at most {processes.MAX_BLOCK_S}. 0 looks and "
+                    "returns at once."
+                ),
+                validation_alias=AliasChoices("timeout", "wait_s", "wait_seconds"),
+            ),
+        ] = 0,
         conversation_id: str = "",
         state: dict[str, Any] | None = None,
     ) -> Any:
@@ -384,11 +441,6 @@ def build_check_command(backend: CommandBackend) -> Callable[..., Any]:
         While waiting, what the command prints is shown to the person watching.
         Do not use it to sit through a long run: say what you have seen, let them
         read it, and look again later.
-
-        Args:
-            handle: The handle you were given when the command did not finish.
-            wait: Seconds to wait for it to finish before answering. 0 looks and
-                returns at once.
         """
         await backend.start()
         known = processes.registry(state, home=home)
@@ -402,7 +454,7 @@ def build_check_command(backend: CommandBackend) -> Callable[..., Any]:
             )
             return
 
-        allowed, remaining = processes.wait_allowance(state, int(wait or 0))
+        allowed, remaining = processes.wait_allowance(state, int(_seconds(wait, 0)))
         began = time.monotonic()
         observed = None
         left = allowed
@@ -534,15 +586,19 @@ def build_stop_command(
     home = backend.processes_dir
 
     async def stop_command(
-        handle: str, conversation_id: str = "", state: dict[str, Any] | None = None
+        handle: Annotated[
+            str,
+            Field(
+                description="The handle of the command to stop.", validation_alias=_HANDLE_ALIASES
+            ),
+        ],
+        conversation_id: str = "",
+        state: dict[str, Any] | None = None,
     ) -> Any:
         """Stop a command you started earlier, and everything it started.
 
         Use it when a run is going nowhere — stuck, diverging, or no longer
         needed. What it produced stays readable in its log afterwards.
-
-        Args:
-            handle: The handle of the command to stop.
         """
         await backend.start()
         known = processes.registry(state, home=home)
@@ -632,7 +688,7 @@ def stop_command_tool(backend: CommandBackend, grace_s: int | None = None) -> An
     from domyn.agents.tools.function_tool import FunctionTool
 
     return FunctionTool(
-        func=build_stop_command(backend, grace_s=grace_s or processes.DEFAULT_GRACE_S)
+        func=build_stop_command(backend, grace_s=grace_s or processes.DEFAULT_GRACE_S),
     )
 
 
@@ -662,8 +718,6 @@ def run_command_tool(
         # person can reason about, "let it run this exact URL" is not one they
         # will ever hit twice.
         approval_pattern=lambda command, **_: _pattern_for(command),
-        # Names models send for the command line, accepted when `command` is absent.
-        argument_aliases={"command": ["Command", "CommandLine", "cmd"]},
     )
 
 

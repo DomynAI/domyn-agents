@@ -2993,6 +2993,17 @@ class Runner:
                             # make approvals bypassable by delegating to an external
                             # agent, which is a hole rather than an omission.
                             if known_tool.approval_type:
+                                invalid = self._refuse_invalid_arguments(
+                                    known_tool, event, state, context
+                                )
+                                if invalid is not None:
+                                    await self._add_event(state, invalid, context=context)
+                                    if state.current_agent.transport is not None:
+                                        await state.current_agent.transport.send_result(
+                                            invalid, conversation_id=state.conversation_id
+                                        )
+                                    yield invalid
+                                    continue
                                 verdict, decision_events = await self._resolve_approval(
                                     known_tool, event, state, context
                                 )
@@ -3733,6 +3744,11 @@ class Runner:
             yield "event", call  # forward TOOL_START (with its thought) before any feedback gate
 
             if tool.approval_type:
+                invalid = self._refuse_invalid_arguments(tool, call, state, context)
+                if invalid is not None:
+                    await self._add_event(state, invalid, context=context)
+                    yield "event", invalid
+                    continue
                 verdict, decision_events = await self._resolve_approval(tool, call, state, context)
                 for decision_event in decision_events:
                     yield "event", decision_event
@@ -4602,6 +4618,34 @@ class Runner:
         return (
             self._build_policy_refusal(call, state, context, verdict) if verdict.is_deny else None
         )
+
+    def _refuse_invalid_arguments(
+        self,
+        tool: FunctionTool | DelegateTool,
+        call: BaseEvent,
+        state: RunnerState,
+        context: InteractionContext,
+    ) -> BaseEvent | None:
+        """The TOOL_ERROR for a gated call whose arguments the tool refuses, or None.
+
+        Before the gate: nobody should be asked to approve a call that cannot run. A tool
+        without a gate refuses it itself when it runs, and so does one with a pre-hook that
+        may still correct the arguments.
+        """
+        if any(hook.type == HookType.UPDATER for hook in tool.pre_hooks):
+            return None
+        # Any: see `_handle_tool_feedback`.
+        requested: Any = call.action
+        arguments, _ = model_arguments(tool, requested.parameters)
+        problem = tool.invalid_arguments(arguments)
+        if problem is None:
+            return None
+        action = requested.model_copy()
+        action.observation = problem
+        error = self._build_tool_error_event(state, context, action)
+        error.error_code = "TypeError"  # as `FunctionTool.execute` reports it
+        error.error_message = problem
+        return self._ensure_event_identifiers(state=state, context=context, event=error)
 
     def _build_policy_refusal(
         self,

@@ -127,6 +127,20 @@ async def test_a_call_the_policy_refuses_sends_the_refusal_back() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_gated_call_with_invalid_arguments_sends_the_error_back_without_asking() -> None:
+    start = _tool_start()
+    start.action.parameters = {"a": "three", "b": 4}
+    transport = _ScriptedWebSocketTransport([start, _answer()])
+
+    events = await _run(Runner(), _agent(transport, ApprovalType.USER_CONFIRM), _user_input())
+
+    assert ExecutionEventType.TOOL_NEEDS_FEEDBACK not in [e.event_type for e in events]
+    error = await _queued(transport)
+    assert error.event_type == ExecutionEventType.TOOL_ERROR
+    assert error.action.call_id == "c1"
+
+
+@pytest.mark.asyncio
 async def test_a_call_approved_by_the_user_sends_its_result_back() -> None:
     transport = _ScriptedWebSocketTransport([_tool_start()], [_answer()])
     runner = Runner()

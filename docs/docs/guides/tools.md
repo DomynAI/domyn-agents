@@ -32,25 +32,165 @@ tool = FunctionTool(func=search_documents)
 
 Then pass it to an agent with `Agent(..., tools=[tool])`.
 
-What the model sees is built from the function:
+The model sees the function's name, `search_documents`, and what its signature and its docstring say. The function can be sync or async, and what it returns is what the model reads as the tool's result.
 
-- **Name**: the function's name, `search_documents`.
-- **Description**: the first part of the docstring, before the `Args:` section.
-- **Arguments**: one per parameter, with the type taken from its annotation. A parameter without a default value is required.
-- **Argument descriptions**: taken from the `Args:` section of the docstring, written in the Google style shown above. Once a docstring has an `Args:` section, it must describe every parameter: a parameter missing from it makes `FunctionTool(...)` raise a `ValidationError`. Without an `Args:` section, each parameter gets a generic description.
+### Signature and docstring
 
-Instead of the `Args:` section, you can describe a parameter next to its type with `Annotated`:
+The signature says what an argument **is**, the docstring says what it is **for**:
+
+| What the model is told | Where it comes from |
+|---|---|
+| What the tool does | The docstring, up to the `Args:` section |
+| An argument's type | The annotation: `max_results: int` |
+| Its limits or allowed values | The annotation: `Field(ge=1)`, `Literal`, `Enum`, `BaseModel` (see [Constraints on the arguments](#constraints-on-the-arguments)) |
+| Whether it is required | The signature: an argument without a default value is required |
+| What it means | Its line under `Args:` in the docstring |
+
+The two are merged into one description of the argument. **If both give the same information, a type or a description, the docstring has priority**: see [Which one has priority](#which-one-has-priority).
+
+For `search_documents` above, the model is given:
+
+```json
+{
+  "name": "search_documents",
+  "description": "Search the document store for relevant content.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "query": {"type": "string", "description": "The search query in natural language."},
+      "max_results": {"type": "integer", "description": "Maximum number of results to return."}
+    },
+    "required": ["query"]
+  }
+}
+```
+
+To see it for a tool of yours, print `tool.tool_definition`.
+
+Things to know when you write a tool:
+
+- **Always write the type in the annotation.** The docstring does not need it: `query: The search query` is enough. You can repeat it there for whoever reads the code, `query (str): The search query`, as long as the two are the same (see [below](#which-one-has-priority)).
+- **Do not use `from __future__ import annotations`** in the file that defines a tool: it turns the annotations into text, and `FunctionTool(...)` raises an `AttributeError`.
+- **Describe every argument or none.** Once a docstring has an `Args:` section, an argument missing from it makes `FunctionTool(...)` raise a `ValidationError`. The arguments the model never sees, those [the runner gives](#what-the-runner-gives-a-tool) and the [config parameters](#config-parameters), can be left out. Without an `Args:` section the model only reads `Parameter query`.
+- **Say what happens when an argument is left out.** The model is told that `max_results` is optional, but not that its default is 5, unless the argument has a `Field`. When it matters, write it: `Maximum number of results to return, 5 when not given.`
+
+#### Everything in the signature
+
+An argument can also be described entirely in the signature, with no `Args:` section: type, limits, [other names](#other-names-for-an-argument) and description sit together in its `Field`. This is how the built-in tools are written:
 
 ```python
 from typing import Annotated
 
+from pydantic import Field
 
-def get_forecast(city: Annotated[str, "The city name"], days: int = 1) -> str:
+
+def get_forecast(
+    city: Annotated[str, Field(description="The city name.", alias="town")],
+    days: Annotated[int, Field(ge=1, le=7, description="How many days to return.")] = 1,
+) -> str:
     """Get the weather forecast for a city."""
     ...
 ```
 
-The function can be sync or async. What it returns is what the model reads as the tool's result.
+- The docstring then only says what the tool does. **Leave out the `Args:` section**: what it says of an argument has priority over the signature.
+- For a description alone, `Annotated[str, "The city name."]` is enough.
+- With a `Field`, the model is also told the default value: here, 1 for `days`.
+
+Choose one style per tool. The signature is best when arguments have limits or other names, the docstring when they only need a few words.
+
+#### Optional arguments
+
+An argument is optional when the signature gives it a default value:
+
+| Signature | Left out | The model sends `null` |
+|---|---|---|
+| `days: int = 5` | `5` | `5` |
+| `days: Annotated[int, Field(ge=1)] = 5` | `5` | `5` |
+| `days: int \| None = None` | `None` | `None` |
+
+Use `int | None = None` when the function has to know that the argument was not given. The docstring can say it too, `days (int, optional): How many days`, but it does not decide: without a default in the signature the argument stays required.
+
+#### Which one has priority
+
+The docstring can state a type too, in brackets: `max_results (int): Maximum number of results`. When the signature and the docstring disagree:
+
+- **Type and description**: the docstring has priority.
+- **Limits and allowed values**: only the signature can give them. They are kept unless the docstring states a different type.
+- **Required or not, and the default**: always the signature.
+
+For example:
+
+| Signature | Docstring | The model sees |
+|---|---|---|
+| `size: int` | `size: How big` | `integer` |
+| `size` | `size (int): How big` | `integer` |
+| `size: Annotated[int, Field(ge=1)]` | `size (int): How big` | `integer`, at least 1: they agree, so the limit is kept |
+| `size: int` | `size (str): How big` | `string` |
+| `size: Annotated[int, Field(ge=1)]` | `size (str): How big` | `string`, **without the limit** |
+| `size: Annotated[int, Field(description="Width")]` | `size: How big` | `integer`, described as "How big" |
+| `size` | nothing | no type |
+
+The type the model sees is also the one its calls are checked against. With `size: int` and `size (str)`, the function receives a string: a docstring left behind when the signature changes gives the function the wrong type, with no error. If you write the type in both places, change both together.
+
+### Constraints on the arguments
+
+What the annotation says about an argument is given to the model and checked when it calls the tool: pydantic's `Field` constraints, the values of a `Literal` or an `Enum`, the fields of a `BaseModel`.
+
+```python
+from typing import Literal
+
+from pydantic import Field
+
+
+def book_table(
+    guests: int = Field(2, ge=1, le=10, description="How many people"),
+    area: Literal["inside", "terrace"] = "inside",
+) -> str:
+    """Book a table."""
+    ...
+```
+
+`Annotated[int, Field(ge=1, le=10)]` works in the same way. When a value is not valid the function does not run: the model reads what is wrong (`invalid argument "guests": Input should be less than or equal to 10, got 99`) and can call the tool again. For a tool that asks for [approval](approvals.md), this happens before the user is asked, unless the tool has an updater `PRE_TOOL_CALL` [hook](hooks.md): the hook may correct the arguments, so they are checked after it.
+
+What the function receives:
+
+- **Plain values** are converted to the annotated type: `"3"` for an `int` arrives as `3`.
+- **A `BaseModel`** arrives as a `dict`, checked and with the defaults of its fields filled in, not as an instance. Call `Room(**room)` for one.
+- **An `Enum`, a `date` and other types** arrive as the model sent them, for example the string `"red"`.
+- **`null`** for an argument with a default arrives as the default, unless its type accepts `None`. So does an empty string for a number or a boolean.
+
+A docstring can only give a type: write a range or the allowed values in the annotation. An argument with no type in either place, or of a type pydantic does not know, is not checked. To check nothing, create the tool with `FunctionTool(func=..., validate_arguments=False)`.
+
+### Other names for an argument
+
+Models sometimes send an argument under a name they know from other tools: `town` instead of `city`. List those names in the annotation, and the call works instead of failing:
+
+```python
+from typing import Annotated
+
+from pydantic import AliasChoices, Field
+
+
+def get_forecast(
+    city: Annotated[str, Field(validation_alias=AliasChoices("town", "location"))],
+    days: Annotated[int, Field(alias="num_days")] = 1,
+) -> str:
+    """Get the weather forecast for a city.
+
+    Args:
+        city: The city name.
+        days: How many days, 1 when not given.
+    """
+    ...
+```
+
+- `alias` takes one name, a string. For more than one, use `validation_alias=AliasChoices("town", "location")`.
+- The model is only told the parameter's own name, `city`. The function always receives that one, and so does the [approval](approvals.md) request.
+- If a call has both names, the parameter's own wins.
+- Aliases match exactly, uppercase and lowercase included. One that is already the name of another argument, or of [a value the runner gives](#what-the-runner-gives-a-tool), is ignored.
+- Only list names that mean the same thing. `timeout_ms` is not an alias of a `timeout` in seconds: the value would be read in the wrong unit.
+
+For a function you cannot change, give them to the tool: `FunctionTool(func=get_forecast, argument_aliases={"city": ["town", "location"]})`. The two ways add up.
 
 ### What the runner gives a tool
 

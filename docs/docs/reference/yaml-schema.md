@@ -65,7 +65,7 @@ The other options (`max_iterations`, `compactor`, …) are listed in [Planner st
 | `approval_type` | `user_confirm` \| `params_update` | none | Each call waits for approval. See [Tool approvals](../guides/approvals.md). |
 | `hooks` | list of `str` | `[]` | Names of `pre_tool_approval`, `pre_tool_call` and `post_tool_call` hooks. |
 
-The description the model reads is the function's docstring.
+The description the model reads is the function's docstring. Its arguments, their types and their limits come from the function's signature: see [Signature and docstring](../guides/tools.md#signature-and-docstring).
 
 ### `type: mcp`
 

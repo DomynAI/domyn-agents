@@ -49,11 +49,14 @@ import sys
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any, TypedDict
 
 import anydoc
+from pydantic import AliasChoices, BeforeValidator, Field
+from pydantic.json_schema import SkipJsonSchema
 
 from domyn.agents.core import ApprovalType, documents
+from domyn.agents.tools.arguments import ZERO_IS_THE_FIRST
 from domyn.agents.tools.builtin.workspace import Workspace, WorkspaceError, is_ignored
 
 if TYPE_CHECKING:
@@ -638,6 +641,30 @@ def _megabytes(size: int) -> str:
     return f"{size / (1024 * 1024):.1f} MB"
 
 
+# One replacement of an `edit_file` call. No docstring: it would reach the model.
+class Edit(TypedDict):
+    old: Annotated[str, Field(description="Exact text to replace.")]
+    new: Annotated[str, Field(description="Text to put in its place; empty deletes old.")]
+
+
+def _edits_as_sent(value: object) -> object:
+    """The ``edits`` of a call in the shape ``Edit`` describes: read from JSON text, which
+    some models send for a list, with ``old_string`` and the like under their own names.
+    Anything else is left for the type to judge."""
+    if isinstance(value, str):
+        with contextlib.suppress(ValueError):
+            value = json.loads(value)
+    if not isinstance(value, list):
+        return value
+    names = (("old", _OLD_ALIASES), ("new", _NEW_ALIASES))
+    return [
+        {name: text for name, also in names if (text := _first_of(item, name, also)) is not None}
+        if isinstance(item, dict)
+        else item
+        for item in value
+    ]
+
+
 def _first_of(item: Mapping[str, Any], name: str, aliases: Sequence[str]) -> Any:
     """``item[name]``, else the value of the first alias it has, else None."""
     if name in item:
@@ -771,7 +798,39 @@ def build_tools(
     tool the session has.
     """
 
-    def read_file(path: str, start_line: int = 1, max_lines: int = 0, start_char: int = 0) -> str:
+    def read_file(
+        path: Annotated[
+            str,
+            Field(
+                description="Path to the file, relative to the workspace root.",
+                validation_alias=_PATH_ALIASES,
+            ),
+        ],
+        start_line: Annotated[
+            int,
+            Field(ge=1, description="First line to return, counting from 1.", alias="offset"),
+            ZERO_IS_THE_FIRST,
+        ] = 1,
+        max_lines: Annotated[
+            int,
+            Field(
+                ge=0,
+                description=f"How many lines to return. 0 returns up to {DEFAULT_READ_LINES}.",
+                alias="limit",
+            ),
+        ] = 0,
+        start_char: Annotated[
+            int,
+            Field(
+                ge=0,
+                description=(
+                    "Where to start inside start_line, in characters from its start. Only for a "
+                    "line cut because it was too long for one read: the note after it gives the "
+                    "value."
+                ),
+            ),
+        ] = 0,
+    ) -> str:
         """Read a text file or a document, or a range of lines from it.
 
         Large files come back in pieces: read a window, then call again with
@@ -788,14 +847,6 @@ def build_tools(
         line in [brackets] saying why, and the first lines say what was left
         out. A document cannot be changed with write_file, append_file or
         edit_file, which write plain text.
-
-        Args:
-            path: Path to the file, relative to the workspace root.
-            start_line: First line to return, counting from 1.
-            max_lines: How many lines to return. 0 uses the default.
-            start_char: Where to start inside start_line, in characters from its
-                start. Only for a line cut because it was too long for one read:
-                the note after it gives the value.
         """
         resolved = workspace.resolve(path, must_exist=True)
         if resolved.is_dir():
@@ -845,12 +896,19 @@ def build_tools(
             note = f"\n\n[{span}, end of file]"
         return body.rstrip("\n") + note
 
-    def list_dir(path: str = ".") -> str:
-        """List the contents of a directory.
-
-        Args:
-            path: Directory to list, relative to the workspace root.
-        """
+    def list_dir(
+        path: Annotated[
+            str,
+            Field(
+                description=(
+                    "Directory to list, relative to the workspace root. The root itself when not "
+                    "given."
+                ),
+                validation_alias=_FOLDER_ALIASES,
+            ),
+        ] = ".",
+    ) -> str:
+        """List the contents of a directory."""
         resolved = workspace.resolve(path, must_exist=True)
         if not resolved.is_dir():
             raise WorkspaceError(f"'{path}' is not a directory.")
@@ -867,14 +925,26 @@ def build_tools(
             lines.append(f"... and {len(entries) - MAX_LISTED} more")
         return "\n".join(lines) or "(empty)"
 
-    def glob_files(pattern: str, path: str = ".") -> str:
-        """Find files by name pattern, e.g. '**/*.py' or 'src/*.ts'.
-
-        Args:
-            pattern: Glob pattern, relative to `path`. Not an absolute path and no '..'.
-            path: Folder to search in, relative to the workspace root or an absolute
-                path inside one of the allowed folders.
-        """
+    def glob_files(
+        pattern: Annotated[
+            str,
+            Field(
+                description="Glob pattern, relative to `path`. Not an absolute path and no '..'.",
+                validation_alias=AliasChoices("glob", "glob_pattern"),
+            ),
+        ],
+        path: Annotated[
+            str,
+            Field(
+                description=(
+                    "Folder to search in, relative to the workspace root or an absolute path "
+                    "inside one of the allowed folders. The whole workspace when not given."
+                ),
+                validation_alias=_FOLDER_ALIASES,
+            ),
+        ] = ".",
+    ) -> str:
+        """Find files by name pattern, e.g. '**/*.py' or 'src/*.ts'."""
         base = workspace.resolve(path, must_exist=True)
         if not base.is_dir():
             raise WorkspaceError(f"'{path}' is not a directory.")
@@ -889,19 +959,40 @@ def build_tools(
             return "\n".join(found[:MAX_LISTED]) + f"\n... and {len(found) - MAX_LISTED} more"
         return "\n".join(found)
 
-    def grep(pattern: str, path: str = ".", glob: str = "**/*") -> str:
+    def grep(
+        pattern: Annotated[
+            str,
+            Field(
+                description="Regular expression to search for.",
+                validation_alias=AliasChoices("query", "regex"),
+            ),
+        ],
+        path: Annotated[
+            str,
+            Field(
+                description=(
+                    "The directory to search in, or one file, relative to the workspace root. The"
+                    " whole workspace when not given."
+                ),
+                validation_alias=_FOLDER_ALIASES,
+            ),
+        ] = ".",
+        glob: Annotated[
+            str,
+            Field(
+                description=(
+                    "Which files under path to search. Without a '/' it matches the file name at "
+                    "any depth, e.g. '*.py'; with one, the path from the workspace root, e.g. "
+                    "'src/**/*.py'. Every file when not given. Not used when path is a file."
+                ),
+                validation_alias=AliasChoices("file_pattern", "include"),
+            ),
+        ] = "**/*",
+    ) -> str:
         """Search file contents for a regular expression.
 
         Only text files are searched: PDF, Word, Excel and other documents are
         not, so read those with read_file instead.
-
-        Args:
-            pattern: Regular expression to search for.
-            path: The directory to search in, or one file, relative to the
-                workspace root.
-            glob: Which files under path to search. Without a '/' it matches the
-                file name at any depth, e.g. '*.py'; with one, the path from the
-                workspace root, e.g. 'src/**/*.py'. Not used when path is a file.
         """
         try:
             regex = re.compile(pattern)
@@ -939,13 +1030,22 @@ def build_tools(
         files = "1 file" if searched == 1 else f"{searched} files"
         return f"No matches for {pattern!r} in {files} under {where!r}."
 
-    def write_file(path: str, content: str) -> str:
-        """Create a file or replace its entire contents.
-
-        Args:
-            path: Path to write, relative to the workspace root.
-            content: The full new contents of the file.
-        """
+    def write_file(
+        path: Annotated[
+            str,
+            Field(
+                description="Path to write, relative to the workspace root.",
+                validation_alias=_PATH_ALIASES,
+            ),
+        ],
+        content: Annotated[
+            str,
+            Field(
+                description="The full new contents of the file.", validation_alias=_CONTENT_ALIASES
+            ),
+        ],
+    ) -> str:
+        """Create a file or replace its entire contents."""
         workspace.refuse_write(path)
         resolved = workspace.resolve(path)
         _refuse_hard_link(path, resolved)
@@ -956,15 +1056,22 @@ def build_tools(
         verb = "Overwrote" if existed else "Created"
         return f"{verb} {workspace.display(resolved)} ({len(content)} characters)."
 
-    def append_file(path: str, content: str) -> str:
+    def append_file(
+        path: Annotated[
+            str,
+            Field(
+                description="Path to append to, relative to the workspace root.",
+                validation_alias=_PATH_ALIASES,
+            ),
+        ],
+        content: Annotated[
+            str, Field(description="Text to add at the end.", validation_alias=_CONTENT_ALIASES)
+        ],
+    ) -> str:
         """Add text to the end of a file, creating it if needed.
 
         Use this to write a long file in several smaller pieces instead of one
         large call.
-
-        Args:
-            path: Path to append to, relative to the workspace root.
-            content: Text to add at the end.
         """
         workspace.refuse_write(path)
         resolved = workspace.resolve(path)
@@ -976,10 +1083,33 @@ def build_tools(
         return f"Appended {len(content)} characters to {workspace.display(resolved)}."
 
     def edit_file(
-        path: str,
-        old: str | None = None,
-        new: str | None = None,
-        edits: list[dict[str, str]] | None = None,
+        path: Annotated[
+            str,
+            Field(
+                description="File to edit, relative to the workspace root.",
+                validation_alias=_PATH_ALIASES,
+            ),
+        ],
+        # Null is taken but not offered: it only means the argument was left out.
+        old: Annotated[
+            str | SkipJsonSchema[None],
+            Field(
+                description="Exact text to replace, for a single edit.",
+                validation_alias=AliasChoices(*_OLD_ALIASES),
+            ),
+        ] = None,
+        new: Annotated[
+            str | SkipJsonSchema[None],
+            Field(
+                description="Text to put in its place, for a single edit.",
+                validation_alias=AliasChoices(*_NEW_ALIASES),
+            ),
+        ] = None,
+        edits: Annotated[
+            list[Edit] | SkipJsonSchema[None],
+            Field(description='Several replacements, each an object with "old" and "new".'),
+            BeforeValidator(_edits_as_sent),
+        ] = None,
     ) -> str:
         """Replace exact pieces of text in a file, several in one call.
 
@@ -989,13 +1119,6 @@ def build_tools(
         context to make it unique, and the edits must not overlap. It is all or
         nothing: if one edit fails, none is written. A single replacement may
         still be given as old and new.
-
-        Args:
-            path: File to edit, relative to the workspace root.
-            old (str): Exact text to replace, for a single edit.
-            new (str): Text to put in its place, for a single edit.
-            edits (list[dict[str, str]]): Several replacements, each an object
-                with "old" and "new".
         """
         workspace.refuse_write(path)
         resolved = workspace.resolve(path, must_exist=True)
@@ -1048,24 +1171,13 @@ def host_path(path: object, workspace: Workspace) -> object:
 _WRITE_OPERATIONS = frozenset({"write_file", "append_file", "edit_file"})
 
 # Names models send for a file tool's arguments, accepted when the declared name is
-# absent. Each tool declares its own: only the arguments it has.
-_PATH_ALIASES = ["file_path", "filePath", "filename", "file"]
-_OLD_ALIASES = ["old_string", "old_str"]
-_NEW_ALIASES = ["new_string", "new_str"]
-_CONTENT_ALIASES = ["contents", "text"]
-_FILE_ALIASES: dict[str, dict[str, list[str]]] = {
-    "read_file": {"path": _PATH_ALIASES},
-    "list_dir": {"path": _PATH_ALIASES},
-    "glob_files": {"path": _PATH_ALIASES},
-    "grep": {"path": _PATH_ALIASES},
-    "write_file": {"path": _PATH_ALIASES, "content": _CONTENT_ALIASES},
-    "append_file": {"path": _PATH_ALIASES, "content": _CONTENT_ALIASES},
-    "edit_file": {
-        "path": _PATH_ALIASES,
-        "old": _OLD_ALIASES,
-        "new": _NEW_ALIASES,
-    },
-}
+# absent; those of a single argument are in the tool's signature.
+_PATH_NAMES = ["file_path", "filePath", "filename", "file"]
+_PATH_ALIASES = AliasChoices(*_PATH_NAMES)
+_FOLDER_ALIASES = AliasChoices(*_PATH_NAMES, "directory", "dir", "dir_path")
+_OLD_ALIASES = ["old_string", "old_str", "old_text", "oldText"]
+_NEW_ALIASES = ["new_string", "new_str", "new_text", "newText"]
+_CONTENT_ALIASES = AliasChoices("contents", "text")
 
 
 def _hosted(
@@ -1199,7 +1311,6 @@ def file_tools(
                 # The path, so "keep editing this file" is expressible and
                 # "write anywhere" is not.
                 approval_subject=["path"] if name in gated else None,
-                argument_aliases=_FILE_ALIASES.get(name, {}),
             )
         )
     return tools

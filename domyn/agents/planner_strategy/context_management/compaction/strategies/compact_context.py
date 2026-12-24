@@ -26,7 +26,7 @@ through the reserved ``context_compaction`` argument.
 
 # No `from __future__ import annotations`: FunctionTool reads the annotations.
 from itertools import pairwise
-from typing import Any, Protocol, Self, runtime_checkable
+from typing import Annotated, Any, Protocol, Self, runtime_checkable
 
 from pydantic import BaseModel, Field
 
@@ -63,6 +63,7 @@ from domyn.agents.planner_strategy.context_management.compaction.usage import (
     CONTEXT_USAGE_METADATA_KEY,
     ContextUsage,
 )
+from domyn.agents.tools.arguments import ZERO_IS_THE_FIRST
 from domyn.agents.tools.function_tool import FunctionTool
 
 # How many characters of a message a description of it quotes.
@@ -646,10 +647,33 @@ def with_usage_notice(messages: list[LLMMessage], notice: str) -> list[LLMMessag
 
 
 async def compact_context(
-    first: int,
-    last: int,
-    focus: str = "",
-    summarize: bool = False,
+    first: Annotated[
+        int,
+        Field(ge=1, description="Number of the first call to compact.", alias="start"),
+        ZERO_IS_THE_FIRST,
+    ],
+    last: Annotated[
+        int, Field(ge=1, description="Number of the last call to compact.", alias="end")
+    ],
+    focus: Annotated[
+        str,
+        Field(
+            description=(
+                "Optional, for a summary (summarize true), short: the specific facts the "
+                "summary must keep, such as results, values or decisions you will still need."
+                " Not a to-do list, a plan or next steps."
+            )
+        ),
+    ] = "",
+    summarize: Annotated[
+        bool,
+        Field(
+            description=(
+                "False (default): no model is called and only the outputs are replaced. True:"
+                " another model summarizes the calls and the messages between them."
+            )
+        ),
+    ] = False,
     context_compaction: ContextCompaction | None = None,
 ) -> str:
     """Compact earlier tool calls of this conversation, to keep context small.
@@ -673,12 +697,6 @@ async def compact_context(
     cached prompt is lost from there on: a range that would save little is not worth a
     call. Pruned calls can be summarized later, when more room is needed. The result
     says what was compacted.
-
-    Args:
-        first: Number of the first call to compact.
-        last: Number of the last call to compact.
-        focus: Optional, for a summary (summarize true), short: the specific facts the summary must keep, such as results, values or decisions you will still need. Not a to-do list, a plan or next steps.
-        summarize: False (default): no model is called and only the outputs are replaced. True: another model summarizes the calls and the messages between them.
     """
     if context_compaction is None:
         raise CompactionRefusedError("This agent cannot compact its context.")
@@ -686,5 +704,6 @@ async def compact_context(
 
 
 COMPACT_CONTEXT = FunctionTool(  # type: ignore[no-untyped-call]
-    func=compact_context, concurrency_key="context"
+    func=compact_context,
+    concurrency_key="context",
 )

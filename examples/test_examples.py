@@ -24,6 +24,7 @@ from domyn.agents.cli.commands.run.command import (
 )
 from domyn.agents.loader import load_application_from_config_new, load_from_file
 from domyn.agents.skills import SkillQuery
+from domyn.agents.tools import FunctionTool
 
 EXAMPLES = Path(__file__).parent
 FOLDERS = sorted(p for p in EXAMPLES.iterdir() if p.is_dir() and not p.name.startswith((".", "_")))
@@ -89,6 +90,24 @@ async def test_config_builds_an_agent(example: Path):
         if instructions := getattr(agent, "standing_instructions", None):
             loaded = await instructions.load()
             assert loaded.soul or loaded.agent or loaded.task, f"{agent.name}: no instruction found"
+
+
+# A value of each type, as a model would send it.
+_SENT = {"string": "text", "integer": 1, "number": 1, "boolean": True, "array": [], "object": {}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("example", FOLDERS, ids=[f.name for f in FOLDERS], indirect=True)
+async def test_every_tool_tells_its_types_and_takes_them(example: Path):
+    if (example / "config.py").exists():
+        root = find_main_agent(collect_all_agents(load_module_from_path("config.py")))
+    else:
+        root = await load_application_from_config_new(load_from_file("config.yaml"), mcp_init=False)
+    for tool in [t for agent in _tree(root) for t in agent.tools if type(t) is FunctionTool]:
+        properties = tool.tool_definition["function"]["parameters"]["properties"]
+        assert all(p.get("type") in _SENT for p in properties.values()), tool.name
+        sent = {name: _SENT[p["type"]] for name, p in properties.items() if "enum" not in p}
+        assert tool.invalid_arguments(sent) is None
 
 
 @pytest.mark.parametrize(

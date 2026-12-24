@@ -337,6 +337,8 @@ The verdict can also be returned as `{"approval": verdict}`. A hook that raises 
 
 In a [YAML configuration](configuration.md), the hook is declared under `hooks` with `trigger: pre_tool_approval` and attached by name in the tool's `hooks` list, like any other tool hook.
 
+A call whose arguments are [not valid](tools.md#constraints-on-the-arguments) is refused before any of these checks and nobody is asked, unless a `PRE_TOOL_CALL` hook may still correct them.
+
 The order of the checks is fixed: the built-in list, then deny rules, then remembered approvals, then hooks (the first that allows or denies decides), and otherwise the person is asked. A deny at any step wins over an allow at a later one. See [Hooks](hooks.md) for hooks in general.
 
 ## In the interactive CLI
