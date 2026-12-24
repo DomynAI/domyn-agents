@@ -71,6 +71,18 @@ class ServerState:
     process_started: float
     """When the process ``pid`` names started, as the operating system says (``psutil``'s
     ``create_time``): what tells the server from a later process given the same pid."""
+    process_start_ticks: int | None = None
+    """On Linux, field 22 of ``/proc/<pid>/stat``: the start time in clock ticks since
+    boot. Unlike ``create_time`` it does not move when the system clock is set."""
+    boot_id: str | None = None
+    """On Linux, ``/proc/sys/kernel/random/boot_id`` when the server started, so a
+    record from before a reboot never matches a process with the same ticks."""
+
+    @property
+    def process_identity(self) -> tuple[int, str] | None:
+        if self.process_start_ticks is None or self.boot_id is None:
+            return None
+        return (self.process_start_ticks, self.boot_id)
 
     @property
     def url(self) -> str:
@@ -145,7 +157,29 @@ def process_started(pid: int) -> float | None:
         return None
 
 
-def pid_alive(pid: int, started: float | None = None) -> bool:
+def process_identity(pid: int) -> tuple[int, str] | None:
+    """A clock-proof identity for ``pid`` on Linux, or ``None`` elsewhere/unreadable.
+
+    Field 22 of ``/proc/<pid>/stat`` counts clock ticks since boot, so setting the
+    system clock cannot move it the way it moves ``create_time`` (which adds the
+    boot wall-clock time). The boot id keeps a pre-reboot record from matching.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        boot_id = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
+        # comm (field 2) is parenthesised and may contain spaces or parentheses;
+        # fields after it start at field 3, so field 22 is index 19 of the rest.
+        ticks = int(stat.rsplit(")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+    return (ticks, boot_id) if boot_id else None
+
+
+def pid_alive(
+    pid: int, started: float | None = None, identity: tuple[int, str] | None = None
+) -> bool:
     """Whether ``pid`` is a running process of this user's, and, given ``started``, the one
     that started then.
 
@@ -163,7 +197,7 @@ def pid_alive(pid: int, started: float | None = None) -> bool:
             _exit_codes[pid] = code
             del _children[pid]
             return False
-        if started is None:
+        if started is None and identity is None:
             return True
     try:
         process = psutil.Process(pid)
@@ -171,6 +205,8 @@ def pid_alive(pid: int, started: float | None = None) -> bool:
             return False
         if _owner(process) != _owner(psutil.Process()):
             return False
+        if identity is not None:
+            return process_identity(pid) == identity
         return started is None or abs(process.create_time() - started) <= START_TIME_TOLERANCE
     except psutil.Error:
         return False

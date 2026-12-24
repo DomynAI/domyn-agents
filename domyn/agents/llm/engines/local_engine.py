@@ -330,7 +330,9 @@ class LocalEngine:
         running, is the one holding the port."""
         state = srv.read_state(self.state_file)
         if state is not None:
-            alive = srv.pid_alive(state.pid, started=state.process_started)
+            alive = srv.pid_alive(
+                state.pid, started=state.process_started, identity=state.process_identity
+            )
             found = srv.probe(state.port) if alive else None
             if found is not None and found.alias == state.alias:
                 return state
@@ -572,6 +574,7 @@ class LocalEngine:
             # timeout here is not another session's request: it fails the start too.
             srv.check_answers(port, ENGINE_NAME, self.log_file)
             started = srv.process_started(pid)
+            identity = srv.process_identity(pid)
             if started is None:
                 raise srv.ServerError(
                     f"the server stopped right after starting; its log is {self.log_file}"
@@ -591,6 +594,8 @@ class LocalEngine:
             idle_seconds=srv.IDLE_SECONDS,
             started_at=time.time(),
             process_started=started,
+            process_start_ticks=identity[0] if identity else None,
+            boot_id=identity[1] if identity else None,
         )
         srv.write_state(self.state_file, state)
         return RunningServer(
@@ -670,7 +675,9 @@ class LocalEngine:
                 return False
             if only is not None and state.pid not in only:
                 return False
-            if not state.pid or not srv.pid_alive(state.pid, started=state.process_started):
+            if not state.pid or not srv.pid_alive(
+                state.pid, started=state.process_started, identity=state.process_identity
+            ):
                 srv.remove_state(self.state_file)
                 return False
             found = srv.probe(state.port, timeout=self.STOP_PROBE_SECONDS)
