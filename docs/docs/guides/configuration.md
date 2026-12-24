@@ -129,7 +129,7 @@ tools:
     path: tools/orders.py
 ```
 
-- `name` is the name of the function in that file, and it is also the name the model sees. The model reads the function's docstring as the description.
+- `name` is the name of the function in that file, and it is also the name the model sees. The model reads the function's docstring as the description, and its arguments from the signature: see [Signature and docstring](tools.md#signature-and-docstring).
 - `path` is resolved against the current directory, not against the YAML file: run from the directory the paths are written for.
 - `approval_type: user_confirm` makes every call wait for a person's approval. See [Tool approvals](approvals.md).
 

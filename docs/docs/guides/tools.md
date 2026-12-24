@@ -70,6 +70,7 @@ To see it for a tool of yours, print `tool.tool_definition`.
 Things to know when you write a tool:
 
 - **Always write the type in the annotation.** The docstring does not need it: `query: The search query` is enough. You can repeat it there for whoever reads the code, `query (str): The search query`, as long as the two are the same (see [below](#which-one-has-priority)).
+- **Do not use `from __future__ import annotations`** in the file that defines a tool: it turns the annotations into text, and `FunctionTool(...)` raises an `AttributeError`.
 - **Describe every argument or none.** Once a docstring has an `Args:` section, an argument missing from it makes `FunctionTool(...)` raise a `ValidationError`. The arguments the model never sees, those [the runner gives](#what-the-runner-gives-a-tool) and the [config parameters](#config-parameters), can be left out. Without an `Args:` section the model only reads `Parameter query`.
 - **Say what happens when an argument is left out.** The model is told that `max_results` is optional, but not that its default is 5, unless the argument has a `Field`. When it matters, write it: `Maximum number of results to return, 5 when not given.`
 
@@ -149,7 +150,7 @@ def book_table(
     ...
 ```
 
-`Annotated[int, Field(ge=1, le=10)]` works in the same way. When a value is not valid the function does not run: the model reads what is wrong (`invalid argument "guests": Input should be less than or equal to 10, got 99`) and can call the tool again. For a tool that asks for [approval](approvals.md), this happens before the user is asked.
+`Annotated[int, Field(ge=1, le=10)]` works in the same way. When a value is not valid the function does not run: the model reads what is wrong (`invalid argument "guests": Input should be less than or equal to 10, got 99`) and can call the tool again. For a tool that asks for [approval](approvals.md), this happens before the user is asked, unless the tool has an updater `PRE_TOOL_CALL` [hook](hooks.md): the hook may correct the arguments, so they are checked after it.
 
 What the function receives:
 

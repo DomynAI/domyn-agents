@@ -4629,8 +4629,11 @@ class Runner:
         """The TOOL_ERROR for a gated call whose arguments the tool refuses, or None.
 
         Before the gate: nobody should be asked to approve a call that cannot run. A tool
-        without a gate refuses it itself when it runs.
+        without a gate refuses it itself when it runs, and so does one with a pre-hook that
+        may still correct the arguments.
         """
+        if any(hook.type == HookType.UPDATER for hook in tool.pre_hooks):
+            return None
         # Any: see `_handle_tool_feedback`.
         requested: Any = call.action
         arguments, _ = model_arguments(tool, requested.parameters)

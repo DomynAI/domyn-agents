@@ -79,7 +79,7 @@ The message reaches the user as a `response` event, also when the agent streams,
 
 ### Tool hooks
 
-An updater `PRE_TOOL_CALL` hook returns `{"new_tool_args": tool_args}`. Besides the model's arguments, `tool_args` holds the values the runner passes to the tool itself, such as `state`, `run_config` and `conversation_id`, so change the dictionary you received and return all of it, as in `clean_args` above.
+An updater `PRE_TOOL_CALL` hook returns `{"new_tool_args": tool_args}`. Besides the model's arguments, `tool_args` holds the values the runner passes to the tool itself, such as `state`, `run_config` and `conversation_id`, so change the dictionary you received and return all of it, as in `clean_args` above. The arguments are [checked](tools.md#constraints-on-the-arguments) after the hook, so it can correct a value the tool would refuse.
 
 An updater `POST_TOOL_CALL` hook returns the new `ToolResult`, or `{"new_result": ...}` with a `ToolResult` or a dictionary of its fields. The model reads the new result:
 
