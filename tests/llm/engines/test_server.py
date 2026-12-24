@@ -367,6 +367,32 @@ class TestProcesses:
         finally:
             srv.terminate(pid, grace=5)
 
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc identity")
+    def test_a_clock_change_does_not_disown_the_recorded_process(self, tmp_path: Path) -> None:
+        # create_time() is boot wall-clock plus ticks since boot, so setting the
+        # clock shifts it; the recorded ticks and boot id do not move.
+        pid = srv.spawn([sys.executable, "-c", "import time; time.sleep(60)"], tmp_path / "x.log")
+        try:
+            started = srv.process_started(pid)
+            identity = srv.process_identity(pid)
+            assert started is not None and identity is not None
+
+            assert not srv.pid_alive(pid, started=started + 60)
+            assert srv.pid_alive(pid, started=started + 60, identity=identity)
+            assert not srv.pid_alive(pid, identity=(identity[0] + 1, identity[1]))
+            assert not srv.pid_alive(pid, identity=(identity[0], "another-boot"))
+        finally:
+            srv.terminate(pid, grace=5)
+
+    def test_an_old_record_without_identity_still_reads(self, tmp_path: Path) -> None:
+        # Records written before the identity fields existed keep the create_time check.
+        old = dataclasses.asdict(_state())
+        del old["process_start_ticks"], old["boot_id"]
+        path = tmp_path / "state.json"
+        path.write_text(json.dumps(old))
+        state = srv.read_state(path)
+        assert state is not None and state.process_identity is None
+
     def test_a_process_that_is_gone_has_no_start_time(self, tmp_path: Path) -> None:
         pid = srv.spawn([sys.executable, "-c", "pass"], tmp_path / "x.log")
         deadline = time.monotonic() + 5
