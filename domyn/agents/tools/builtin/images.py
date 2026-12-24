@@ -21,9 +21,10 @@ Anything else Pillow opens is scaled down and sent as JPEG.
 import asyncio
 import base64
 import io
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from PIL import ExifTags, Image, ImageOps, UnidentifiedImageError
+from pydantic import AliasChoices, Field
 
 from domyn.agents.logger import get_logger
 from domyn.agents.tools.builtin.workspace import Workspace, WorkspaceError
@@ -124,7 +125,31 @@ def image_tools(
     """``read_image``, bound to one workspace and to the model that answers."""
     from domyn.agents.tools.function_tool import FunctionTool
 
-    async def read_image(path: str, query: str, conversation_id: str = "") -> str:
+    async def read_image(
+        path: Annotated[
+            str,
+            Field(
+                description=(
+                    "Path to the image, relative to the workspace root, or the path of an image "
+                    "the user attached, as the message gives it."
+                ),
+                validation_alias=AliasChoices(
+                    "file", "filePath", "file_path", "filename", "image", "image_path"
+                ),
+            ),
+        ],
+        query: Annotated[
+            str,
+            Field(
+                description=(
+                    'What to find out about the image, for example "Transcribe all the text" or '
+                    '"What does the error dialog say?".'
+                ),
+                validation_alias=AliasChoices("prompt", "question"),
+            ),
+        ],
+        conversation_id: str = "",
+    ) -> str:
         """Look at an image file and answer a question about it.
 
         The image is not shown to you: a separate request looks at it, and what
@@ -132,12 +157,6 @@ def image_tools(
         text in it, the values in a chart or the layout of a screen, and call again
         with another question for more detail. Reads PNG, JPEG, GIF, WebP and the
         other common image formats. Not for PDF or other documents: use read_file.
-
-        Args:
-            path: Path to the image, relative to the workspace root, or the path
-                of an image the user attached, as the message gives it.
-            query: What to find out about the image, for example "Transcribe all
-                the text" or "What does the error dialog say?".
         """
 
         if backend is not None:

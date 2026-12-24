@@ -14,7 +14,7 @@ import re
 from collections import deque
 from collections.abc import Callable
 from copy import deepcopy
-from typing import Any
+from typing import Any, Union
 
 
 def split_union_types(type_str: str) -> list[str]:
@@ -82,10 +82,6 @@ def json_type_to_python_type(json_type: Any) -> str:
 def python_type_to_json_type(type_str: str) -> Any:
     type_str = type_str.strip()
 
-    # --- Literal ---
-    # TODO: support Literal (emit enum). The declaration keeps only "Literal", not its values, so
-    # the parameter gets no type.
-
     # List/list (bare or parametrized)
     m = re.fullmatch(r"(?:List|list)(?:\[(.+)\])?", type_str)
     if m:
@@ -120,6 +116,31 @@ def python_type_to_json_type(type_str: str) -> Any:
     if t is None:
         return {}
     return {"type": t}
+
+
+def type_of_schema(schema: Any) -> Any:
+    """The Python type taking what a schema from :func:`python_type_to_json_type` takes;
+    ``Any`` where it says nothing (a type name it does not know)."""
+    if not isinstance(schema, dict):
+        return Any
+    if "anyOf" in schema:
+        return Union[tuple(type_of_schema(part) for part in schema["anyOf"])]  # noqa: UP007
+    match schema.get("type"):
+        case "string":
+            return str
+        case "integer":
+            return int
+        case "number":
+            return float
+        case "boolean":
+            return bool
+        case "null":
+            return type(None)
+        case "array":
+            return list[type_of_schema(schema.get("items"))]  # type: ignore[misc]
+        case "object":
+            return dict[str, type_of_schema(schema.get("additionalProperties"))]  # type: ignore[misc]
+    return Any
 
 
 _BASE_PY_TYPES: dict[str, Any] = {
@@ -430,6 +451,37 @@ def as_tool_parameters(schema: dict[str, Any]) -> dict[str, Any]:
     parameters.setdefault("properties", {})
     parameters.setdefault("required", [])
     return parameters
+
+
+def from_pydantic(schema: dict[str, Any]) -> dict[str, Any]:
+    """The schema pydantic writes for one parameter, as a tool's schema holds it: no refs,
+    no titles, an ``items`` on every array."""
+    cleaned: dict[str, Any] = _with_array_items(_without_titles(inline_schema_refs(schema)))
+    return cleaned
+
+
+def _without_titles(schema: Any) -> Any:
+    """Copy ``schema`` without pydantic's titles (each a field's own name again) and
+    ``discriminator``, whose mapping points at definitions already inlined. A map of no
+    constraint is written ``{}``, as :func:`python_type_to_json_type` does."""
+    if not isinstance(schema, dict):
+        return deepcopy(schema)
+
+    copy: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in ("title", "discriminator"):
+            continue
+        if key in _SUBSCHEMA_LIST_KEYWORDS and isinstance(value, list):
+            copy[key] = [_without_titles(v) for v in value]
+        elif key in _SUBSCHEMA_MAP_KEYWORDS and isinstance(value, dict):
+            copy[key] = {name: _without_titles(v) for name, v in value.items()}
+        elif key == "additionalProperties" and value is True:
+            copy[key] = {}
+        elif key in _SUBSCHEMA_KEYWORDS:
+            copy[key] = _without_titles(value)
+        else:
+            copy[key] = deepcopy(value)
+    return copy
 
 
 def _with_array_items(schema: Any) -> Any:

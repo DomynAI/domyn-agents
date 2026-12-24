@@ -43,7 +43,7 @@ import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote, unquote
 
 from pydantic import Field, PrivateAttr, field_validator
@@ -356,10 +356,17 @@ class FilesystemMemoryManager(BaseMemoryManager):
         return matching[0] if matching else None
 
     async def forget(
-        self, agent: BaseAgent, memory_id: str, run_config: dict[str, Any] | None = None
+        self,
+        agent: BaseAgent,
+        memory_id: Annotated[
+            str, Field(description="The fact's id, as shown with it.", alias="id")
+        ],
+        run_config: dict[str, Any] | None = None,
     ) -> str:
-        """Remove one remembered fact, by the id shown with it; one in a file only read
-        is refused, saying where it is."""
+        """Remove one remembered fact, when the user asks to forget it or it is no longer true.
+
+        A fact kept in a read-only memory file cannot be removed: the answer names the file.
+        """
         if (run_config or {}).get("user_id"):
             try:
                 found = await self.get_memory(memory_id.strip())

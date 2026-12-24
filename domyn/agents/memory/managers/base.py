@@ -6,9 +6,9 @@ from collections import OrderedDict
 from collections.abc import Sequence
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, ClassVar
+from typing import Annotated, Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PrivateAttr
 
 from domyn.agents.core import BaseAgent, ExecutionEventType, InteractionContext
 from domyn.agents.decisions import runtime_of
@@ -229,20 +229,26 @@ class BaseMemoryManager(BaseModel, ABC):
         return cls.model_validate({k: v for k, v in config.items() if k != "type"})
 
     async def remember(
-        self, agent: BaseAgent, memory_content: str, run_config: dict[str, Any] | None = None
+        self,
+        agent: BaseAgent,
+        memory_content: Annotated[
+            str,
+            Field(
+                description=(
+                    "The fact to store, complete and self-contained ('The user lives in Italy', "
+                    "not just 'Italy')."
+                ),
+                validation_alias=AliasChoices("content", "fact", "memory", "text"),
+            ),
+        ],
+        run_config: dict[str, Any] | None = None,
     ) -> str:
+        """Store a fact about the user for future conversations.
+
+        Use it whenever the user says something about themselves, their preferences,
+        interests or opinions, even in passing.
+        """
         logger = get_logger()
-        """
-        Store information about the user for future interactions.
-
-        Args:
-            agent (BaseAgent): The agent instance that created this memory.
-            memory_content (str): The content of the memory to store. Should be a complete,
-                self-contained fact (e.g. 'The user lives in Italy' not just 'Italy').
-
-        Returns:
-            str: Confirmation message.
-        """
         user_id = run_config.get("user_id") if run_config else None
         if not user_id:
             logger.warning("remember called without user_id in run_config — memory not stored")
@@ -647,14 +653,21 @@ class BaseMemoryManager(BaseModel, ABC):
     async def recall(
         self,
         agent: BaseAgent,
-        query: str = "",
-        cursor: str = "",
+        query: Annotated[
+            str,
+            Field(
+                description="Words to look for. Empty for the most recent facts.", alias="question"
+            ),
+        ] = "",
+        cursor: Annotated[
+            str, Field(description="Where the next page starts, as the previous answer gives it.")
+        ] = "",
         run_config: dict[str, Any] | None = None,
     ) -> str:
         """Read what is remembered about the user, a page at a time.
 
-        Without arguments: the most recent. With a ``query``: the best matches. With
-        the ``cursor`` of a previous answer: the next page.
+        Without arguments: the most recent. With a query: the best matches. With the
+        cursor of a previous answer: the next page.
         """
         user_id = run_config.get("user_id") if run_config else None
         if not user_id:
@@ -673,10 +686,15 @@ class BaseMemoryManager(BaseModel, ABC):
         return render_block(page.items, total=page.total, next_cursor=page.next_cursor, query=asked)
 
     async def forget(
-        self, agent: BaseAgent, memory_id: str, run_config: dict[str, Any] | None = None
+        self,
+        agent: BaseAgent,
+        memory_id: Annotated[
+            str, Field(description="The fact's id, as shown with it.", alias="id")
+        ],
+        run_config: dict[str, Any] | None = None,
     ) -> str:
-        """Remove one remembered fact, by the id shown with it: only one of this user's,
-        or one nobody wrote (an entry added by hand, which every user sees)."""
+        """Remove one remembered fact, when the user asks to forget it or it is no longer true."""
+        # Only one of this user's, or one nobody wrote (added by hand, seen by every user).
         user_id = (run_config or {}).get("user_id")
         if not user_id:
             return "Memory is not available: no user_id."

@@ -278,8 +278,12 @@ class TestTheCommandLine:
 
         before = len(fake.lines)
         for key in ("--auto-connect", "--allow-file-access", "enter", "Shift+Tab"):
-            reply = await _fail(tools, "browser_press", url=f"{SITE}/", key=key)
-            assert reply.startswith(f"Cannot press '{key}': use one of Enter, Tab,")
+            result = await tools["browser_press"].execute(
+                url=f"{SITE}/", key=key, conversation_id="c1"
+            )
+            assert not result.success
+            reply = result.error or ""
+            assert 'invalid argument "key"' in reply and "'Enter', 'Tab'" in reply
         assert len(fake.lines) == before
 
         for key in BrowserSessions.KEYS:

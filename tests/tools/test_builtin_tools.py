@@ -759,12 +759,24 @@ class TestArgumentsArriveInWhateverShapeTheModelSends:
     *optional* argument arrived quoted.
     """
 
-    @pytest.mark.parametrize("timeout", [30, "30", "30.5", 0, "", None, "abc", -5, [1]])
+    @pytest.mark.parametrize("timeout", [30, "30", 30.5, "30.5", 0, "", None])
     @pytest.mark.asyncio
-    async def test_any_timeout_still_runs_the_command(self, tools: dict, timeout: object) -> None:
+    async def test_a_timeout_in_any_spelling_runs_the_command(
+        self, tools: dict, timeout: object
+    ) -> None:
         assert "exit code: 0" in await _call(
             tools, "run_command", command="echo ok", timeout=timeout
         )
+
+    @pytest.mark.parametrize("timeout", ["abc", -5, [1]])
+    @pytest.mark.asyncio
+    async def test_a_timeout_that_is_no_number_is_said_to_the_model(
+        self, tools: dict, timeout: object
+    ) -> None:
+        """Not run with a wait the model did not ask for."""
+        out = await _call(tools, "run_command", command="echo ok", timeout=timeout)
+        assert 'invalid argument "timeout"' in out
+        assert "timeout (integer, optional)" in out
 
     @pytest.mark.asyncio
     async def test_a_quoted_number_is_honoured_not_ignored(self, tools: dict) -> None:
@@ -1503,7 +1515,7 @@ class TestEditsAsModelsSendThem:
     ) -> None:
         (workspace.root / "app.py").write_text("a\n", encoding="utf-8")
         out = await _call(tools, "edit_file", path="app.py", edits="not json")
-        assert "edits must be a list" in out
+        assert 'invalid argument "edits"' in out and "valid list" in out
 
 
 class TestWhatAFileThatIsNotTextSays:

@@ -8,7 +8,7 @@ from copy import deepcopy
 from functools import cached_property
 from typing import Any, Literal
 
-from pydantic import ConfigDict, Field, PrivateAttr
+from pydantic import ConfigDict, Field, PrivateAttr, ValidationError
 
 from domyn.agents.core import ApprovalType
 from domyn.agents.core.tool_context import bind_tool_context
@@ -20,13 +20,19 @@ from domyn.agents.core.utils import (
     serialize_callable,
 )
 from domyn.agents.hooks.base import Hook, HookPhase
+from domyn.agents.tools.arguments import (
+    SignatureArgument,
+    describe_problems,
+    signature_arguments,
+)
 from domyn.agents.tools.base import (
+    NOT_FROM_MODEL,
     BaseTool,
     ConfigParam,
     FunctionDeclaration,
     ToolResult,
 )
-from domyn.agents.tools.schema import python_type_to_json_type
+from domyn.agents.tools.schema import python_type_to_json_type, type_of_schema
 
 
 class FunctionTool(BaseTool):
@@ -82,8 +88,18 @@ class FunctionTool(BaseTool):
         description=(
             "Other names a model may send for an argument, as {declared name: [alias, ...]} "
             "such as {'command': ['Command', 'CommandLine', 'cmd']}. Applied only when the "
-            "declared name is absent, so a call that uses the declared name is unchanged."
+            "declared name is absent, so a call that uses the declared name is unchanged. "
+            "Added to those the function's signature gives with Field(alias=...)."
         ),
+    )
+    validate_arguments: bool = Field(
+        default=True,
+        description=(
+            "Whether a call whose arguments do not match the function's annotations is "
+            "refused, with the reason for the model. False for a function that reads "
+            "whatever a model sends by itself."
+        ),
+        exclude=True,
     )
     reference: str | None = Field(
         default=None, description="Reference tool name on which this tool is based."
@@ -234,10 +250,7 @@ class FunctionTool(BaseTool):
         }
 
         for param in self.declaration.parameters:
-            param_schema = {
-                "description": param.description,
-                **python_type_to_json_type(param.type),
-            }
+            param_schema = param.schema_for_model
 
             parameters_schema["properties"][param.name] = param_schema
             if param.is_required:
@@ -262,10 +275,7 @@ class FunctionTool(BaseTool):
         }
 
         for param in self.declaration.parameters:
-            param_schema = {
-                "description": param.description,
-                **python_type_to_json_type(param.type),
-            }
+            param_schema = param.schema_for_model
             parameters_schema["properties"][param.name] = param_schema
             if param.is_required:
                 parameters_schema["required"].append(param.name)
@@ -291,10 +301,25 @@ class FunctionTool(BaseTool):
         return schema
 
     def alias_targets(self) -> dict[str, str]:
-        """``argument_aliases`` turned around: alias -> the declared name it stands for."""
-        return {
-            alias: target for target, aliases in self.argument_aliases.items() for alias in aliases
-        }
+        """Alias -> the declared name it stands for, from ``argument_aliases`` and the signature.
+
+        Never a name the tool declares, nor one the runner supplies: an alias must not
+        take the value of another argument.
+        """
+        declaration = self.declaration
+        declared = {p.name for p in declaration.parameters} if declaration is not None else set()
+        named = [
+            *self.argument_aliases.items(),
+            *((a.name, a.aliases) for a in self._signature_arguments.values()),
+        ]
+        targets: dict[str, str] = {}
+        for target, aliases in named:
+            if target not in declared:
+                continue  # an argument the model is not offered
+            for alias in aliases:
+                if alias not in declared and alias not in NOT_FROM_MODEL:
+                    targets.setdefault(alias, target)
+        return targets
 
     def _resolve_aliases(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         """The call's arguments with a known alias under the name the tool declares.
@@ -302,20 +327,84 @@ class FunctionTool(BaseTool):
         Only when the declared name is absent: a call that sends both keeps the declared
         one. An alias the tool does not declare is left as it is, to be reported unknown.
         """
-        if not self.argument_aliases:
-            return kwargs
         resolved = dict(kwargs)
-        for target, aliases in self.argument_aliases.items():
-            for alias in aliases:
-                if alias not in resolved:
-                    continue
-                if target in resolved:
-                    # Both sent: the declared name wins, the alias is not an error.
-                    resolved.pop(alias)
-                else:
-                    resolved[target] = resolved.pop(alias)
-                break
+        for alias, target in self.alias_targets().items():
+            if alias in resolved:
+                value = resolved.pop(alias)
+                # Both sent: the declared name wins, the alias is not an error.
+                resolved.setdefault(target, value)
         return resolved
+
+    @cached_property
+    def _signature_arguments(self) -> dict[str, SignatureArgument]:
+        if self._actual_callable is None:
+            return {}
+        return signature_arguments(inspect.signature(self._actual_callable))
+
+    @cached_property
+    def _docstring_arguments(self) -> dict[str, SignatureArgument]:
+        """The parameters whose type the model reads from the docstring, as if annotated so."""
+        declaration = self.declaration
+        return {
+            param.name: SignatureArgument(
+                param.name,
+                type_of_schema(python_type_to_json_type(param.type)),
+                inspect.Parameter.empty if param.is_required else param.default,
+            )
+            for param in (declaration.parameters if declaration is not None else [])
+            if param.type_from_docstring and param.name
+        }
+
+    def _checked_arguments(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        """The arguments to call the function with, and what is wrong with those refused.
+
+        Checked against what the model was told: the annotation, or the docstring's type
+        where that is the one shown. A declaration set by hand (an MCP or REST tool's) did
+        not come from the function and is not checked.
+        """
+        checked = dict(kwargs)
+        problems: list[str] = []
+        if not self.validate_arguments:
+            return checked, problems
+        declaration = self.declaration
+        for param in declaration.parameters if declaration is not None else []:
+            if param.name is None or param.name not in kwargs:
+                continue
+            if param.type_from_docstring:
+                argument = self._docstring_arguments.get(param.name)
+                declared = self._signature_arguments.get(param.name)
+                if kwargs[param.name] is None and declared is not None and declared.null_is_absent:
+                    # `(int, optional)` for an `x: int = 5`: it may be left out, not None.
+                    checked[param.name] = declared.default
+                    continue
+            elif param.json_schema is not None:
+                argument = self._signature_arguments.get(param.name)
+            else:
+                argument = None
+            if argument is None:
+                continue
+            try:
+                checked[argument.name] = argument.check(kwargs[argument.name])
+            except ValidationError as e:
+                problems.append(describe_problems(argument.name, e))
+        return checked, problems
+
+    def _with_field_defaults(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """``kwargs`` with the defaults written in a ``Field``: Python would pass the
+        ``Field`` itself."""
+        defaults = {
+            name: argument.default
+            for name, argument in self._signature_arguments.items()
+            if name not in kwargs and argument.fills_default
+        }
+        return {**kwargs, **defaults}
+
+    def invalid_arguments(self, arguments: Mapping[str, Any]) -> str | None:
+        _, problems = self._checked_arguments(self._resolve_aliases(dict(arguments)))
+        return self._refusal(problems) if problems else None
+
+    def _refusal(self, problems: list[str]) -> str:
+        return f"{self.name}: {'. '.join(problems)}. {self.name} takes: {self.parameters_line()}."
 
     def _argument_error(self, kwargs: Mapping[str, Any]) -> str | None:
         """The message for a call missing a required argument, or None.
@@ -334,14 +423,21 @@ class FunctionTool(BaseTool):
         ]
         if not missing:
             return None
-        problems = ". ".join(f'missing required argument "{name}"' for name in missing)
-        return f"{self.name}: {problems}. {self.name} takes: {self.parameters_line()}."
+        return self._refusal([f'missing required argument "{name}"' for name in missing])
+
+    def _prepare_arguments(self, kwargs: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+        """The arguments to run with, or the message refusing them."""
+        kwargs = self._resolve_aliases(kwargs)
+        problem = self._argument_error(kwargs)
+        if problem is None:
+            kwargs, problems = self._checked_arguments(kwargs)
+            problem = self._refusal(problems) if problems else None
+        return self._with_field_defaults(kwargs), problem
 
     async def execute(self, **kwargs: Any) -> ToolResult:
         """Execute the function with given parameters."""
         try:
-            kwargs = self._resolve_aliases(kwargs)
-            problem = self._argument_error(kwargs)
+            kwargs, problem = self._prepare_arguments(kwargs)
             if problem is not None:
                 raise TypeError(problem)
             incoming = kwargs

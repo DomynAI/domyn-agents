@@ -17,6 +17,7 @@ import json
 from typing import Any
 
 import pytest
+from pydantic import Field
 
 from domyn.agents import Agent, Runner
 from domyn.agents.approvals import (
@@ -483,3 +484,54 @@ class TestBackwardsCompatibility:
         assert not any(e.event_type is ExecutionEventType.TOOL_NEEDS_FEEDBACK for e in events), (
             "a user-scoped grant should survive a new conversation"
         )
+
+
+class TestACallThatCannotRunIsNotAskedAbout:
+    @staticmethod
+    def _booking(booked: list[int], guests: int) -> Agent:
+        def book(guests: int = Field(2, ge=1, le=10)) -> str:
+            """Book a table."""
+            booked.append(guests)
+            return "booked"
+
+        return Agent(
+            name="Assistant",
+            description="d",
+            instruction="i",
+            llm_provider=_AsksForTheTool(tool_name="book", arguments={"guests": guests}),
+            planner=PlannerStrategyFactory.from_config(
+                {"type": "tool_use"}, save_in_registry=False
+            ),
+            tools=[FunctionTool(func=book, approval_type=ApprovalType.PARAMS_UPDATE)],
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_model_reads_the_reason_and_the_turn_goes_on(self) -> None:
+        booked: list[int] = []
+        events = await _turn(Runner(), self._booking(booked, 99), conversation_id="c1")
+        kinds = [e.event_type for e in events]
+        assert ExecutionEventType.TOOL_NEEDS_FEEDBACK not in kinds
+        error = next(e for e in events if e.event_type is ExecutionEventType.TOOL_ERROR)
+        assert "less than or equal to 10" in error.action.observation
+        assert error.action.call_id == "c1"
+        assert ExecutionEventType.RESPONSE in kinds
+        assert booked == []
+
+    @pytest.mark.asyncio
+    async def test_a_valid_call_is_still_asked_about(self) -> None:
+        booked: list[int] = []
+        events = await _turn(Runner(), self._booking(booked, 4), conversation_id="c1")
+        assert ExecutionEventType.TOOL_NEEDS_FEEDBACK in [e.event_type for e in events]
+        assert booked == [4]
+
+    @pytest.mark.asyncio
+    async def test_an_edit_that_breaks_a_constraint_does_not_run(self) -> None:
+        booked: list[int] = []
+        runner, agent = Runner(), self._booking(booked, 4)
+        asked = await _start(runner, agent)
+        edited = asked.action.model_copy(
+            update={"parameters": [FeedbackParameters(name="guests", value=50)]}
+        )
+        events = await _send(runner, agent, _approve(edited))
+        assert ExecutionEventType.TOOL_ERROR in [e.event_type for e in events]
+        assert booked == []

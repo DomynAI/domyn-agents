@@ -24,14 +24,17 @@ adding another synthetic tool:
 every tool, so the callable has to accept it.
 """
 
-from typing import Any
+from collections.abc import Callable
+from typing import Annotated, Any
+
+from pydantic import AliasChoices, BeforeValidator, Field
 
 from domyn.agents.logger import get_logger
 from domyn.agents.skills.models import LoadedSkills, SkillQuery, SkillRef
 from domyn.agents.skills.runtime import SkillsRuntime
 from domyn.agents.skills.sources import SkillNotFoundError, narrow_to_section
 from domyn.agents.tools import FunctionTool
-from domyn.agents.tools.base import FunctionDeclaration, Param
+from domyn.agents.tools.base import NOT_FROM_MODEL, FunctionDeclaration
 
 _VIEW_DESCRIPTION = (
     "Read one of the available skills in full. The list of skills, with a short "
@@ -39,6 +42,23 @@ _VIEW_DESCRIPTION = (
     "for every skill relevant to it, and during a task, whenever a step might make use "
     "of a skill not read yet. Pass 'section' to read only one section of a long skill."
 )
+
+
+def _described(func: Callable[..., Any], description: str) -> FunctionTool:
+    """The tool of ``func``, whose docstring is for us: the model reads ``description``.
+
+    Not offered: ``reasoning``, which the planner adds (module docstring), and what the
+    runner supplies."""
+    # FunctionTool.__init__ is untyped in the framework; the call is correct.
+    tool = FunctionTool(func=func)  # type: ignore[no-untyped-call]
+    declared = tool.declaration
+    assert declared is not None  # built from `func` just above
+    hidden = NOT_FROM_MODEL | {"reasoning"}
+    offered = [param for param in declared.parameters if param.name not in hidden]
+    tool.set_declaration(
+        FunctionDeclaration(name=declared.name, description=description, parameters=offered)
+    )
+    return tool
 
 
 def build_skill_view_tool(
@@ -55,7 +75,18 @@ def build_skill_view_tool(
     """
 
     async def skill_view(
-        name: str, section: str = "", reasoning: str = "", loaded_skills: LoadedSkills | None = None
+        name: Annotated[
+            str,
+            Field(
+                description="Name of the skill to read.",
+                validation_alias=AliasChoices("skill", "skill_name"),
+            ),
+        ],
+        section: Annotated[
+            str, Field(description="Optional: read only this section of the skill.")
+        ] = "",
+        reasoning: str = "",
+        loaded_skills: LoadedSkills | None = None,
     ) -> str:
         """Return a skill body, or a readable error the model can act on.
 
@@ -86,25 +117,7 @@ def build_skill_view_tool(
 
         return f"{content.header()}\n{content.body}"
 
-    # FunctionTool.__init__ is untyped in the framework; the call is correct.
-    tool = FunctionTool(func=skill_view, name="skill_view", description="")  # type: ignore[no-untyped-call]
-    tool.set_declaration(
-        FunctionDeclaration(
-            name="skill_view",
-            description=_VIEW_DESCRIPTION,
-            parameters=[
-                Param(name="name", type="str", description="Name of the skill to read."),
-                Param(
-                    name="section",
-                    type="str",
-                    description="Optional: read only this section of the skill.",
-                    is_required=False,
-                    default="",
-                ),
-            ],
-        )
-    )
-    return tool
+    return _described(skill_view, _VIEW_DESCRIPTION)
 
 
 _SEARCH_DESCRIPTION = (
@@ -119,6 +132,14 @@ _SEARCH_DESCRIPTION = (
 MAX_SEARCH_RESULTS = 10
 
 
+def _at_most(value: object) -> object:
+    """More results than there can be, ``"50"`` included, as the most there can be."""
+    try:
+        return MAX_SEARCH_RESULTS if float(value) > MAX_SEARCH_RESULTS else value  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return value
+
+
 def build_skill_search_tool(
     runtime: SkillsRuntime,
     query_factory: Any = None,
@@ -131,8 +152,17 @@ def build_skill_search_tool(
     """
 
     async def skill_search(
-        query: str,
-        limit: int = 5,
+        query: Annotated[str, Field(description="What to look for, as keywords.", alias="q")],
+        limit: Annotated[
+            int,
+            Field(
+                ge=1,
+                le=MAX_SEARCH_RESULTS,
+                description=f"How many matches to return, at most {MAX_SEARCH_RESULTS}.",
+                alias="max_results",
+            ),
+            BeforeValidator(_at_most),
+        ] = 5,
         reasoning: str = "",
         loaded_skills: LoadedSkills | None = None,
     ) -> str:
@@ -172,25 +202,7 @@ def build_skill_search_tool(
             )
         return "\n".join(lines)
 
-    # FunctionTool.__init__ is untyped in the framework; the call is correct.
-    tool = FunctionTool(func=skill_search, name="skill_search", description="")  # type: ignore[no-untyped-call]
-    tool.set_declaration(
-        FunctionDeclaration(
-            name="skill_search",
-            description=_SEARCH_DESCRIPTION,
-            parameters=[
-                Param(name="query", type="str", description="What to look for, as keywords."),
-                Param(
-                    name="limit",
-                    type="int",
-                    description=f"How many matches to return, at most {MAX_SEARCH_RESULTS}.",
-                    is_required=False,
-                    default=5,
-                ),
-            ],
-        )
-    )
-    return tool
+    return _described(skill_search, _SEARCH_DESCRIPTION)
 
 
 SKILL_TOOL_NAMES = ("skill_view", "skill_search")

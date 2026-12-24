@@ -20,7 +20,7 @@ import socket
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, ClassVar, Literal, NoReturn
+from typing import Any, ClassVar, Literal, NoReturn, get_args
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -38,6 +38,11 @@ INSTALL_HINT = (
     "It ships with the standalone build of domyn. Otherwise install it with "
     "`npm install -g agent-browser` (or `brew install agent-browser`)."
 )
+
+
+# What the model may ask for; also the values its tools' schemas list.
+Direction = Literal["up", "down"]
+Key = Literal["Enter", "Tab", "Escape", "ArrowDown", "Control+a"]
 
 
 class BrowserOptions(BaseModel):
@@ -467,7 +472,7 @@ class BrowserSessions:
     # model. Not a looser pattern: agent-browser reads a value spelt like one of
     # its own flags (`--auto-connect`) as that flag wherever it stands on the
     # line, and `--` does not end its options.
-    KEYS: ClassVar[tuple[str, ...]] = ("Enter", "Tab", "Escape", "ArrowDown", "Control+a")
+    KEYS: ClassVar[tuple[str, ...]] = get_args(Key)
     # Text `browser_type` refuses: one word starting with `-`, the only shape
     # agent-browser reads as an option (`--version`, `-h`; `git commit --amend`
     # or ` --version` is typed, measured on 0.38.1). Not a list of its flags,
@@ -993,7 +998,7 @@ class BrowserSessions:
         return await self.shown(session, "page", str(reply.data.get(text_key) or ""), url)
 
     async def scroll(self, direction: str, session: Session | str = "") -> str:
-        if direction not in ("up", "down"):
+        if direction not in get_args(Direction):
             raise BrowserError(f"Cannot scroll '{direction}': use up or down.")
         before = await self.where(session)
         reply = await self.call(session, "scroll", direction)

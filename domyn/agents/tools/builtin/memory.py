@@ -8,7 +8,8 @@ capability a config switches on by itself and is bound to a workspace, while the
 exist only with a memory manager, which is what declares them.
 
 Each is a thin wrapper over a :class:`BaseMemoryManager` method, which reads the
-user from the call's ``run_config`` and the agent from the ``agent`` config param.
+user from the call's ``run_config`` and the agent from the ``agent`` config param. What
+the model is told of each is that method's docstring.
 """
 
 from typing import Any
@@ -27,30 +28,16 @@ def memory_tools(manager: BaseMemoryManager, agent: Any) -> list[FunctionTool]:
     return [
         FunctionTool(
             name=MemoryAsset.REMEMBER_TOOL,
-            description=(
-                "Store relevant information to the agent's memory for future use. Use this "
-                "proactively whenever the user reveals information about themselves, their "
-                "preferences, interests, or opinions — even if mentioned in passing."
-            ),
             func=manager.remember,  # type: ignore[arg-type]
             config_params=bound_to_agent,
         ),
         FunctionTool(
             name=MemoryAsset.RECALL_TOOL,
-            description=(
-                "Read what is remembered about the user. Without arguments it returns the "
-                "most recent facts; with a query, the ones that match it; with the cursor "
-                "from a previous answer, the next page."
-            ),
             func=manager.recall,  # type: ignore[arg-type]
             config_params=bound_to_agent,
         ),
         FunctionTool(
             name=MemoryAsset.FORGET_TOOL,
-            description=(
-                "Remove one remembered fact, by the id shown with it. Use it when the user "
-                "asks you to forget something or says a fact is no longer true."
-            ),
             func=manager.forget,  # type: ignore[arg-type]
             config_params=bound_to_agent,
         ),

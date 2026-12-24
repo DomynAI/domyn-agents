@@ -23,7 +23,9 @@ with tools of its own or agents to hand off to, none of its tools by that name;
 # No `from __future__ import annotations`: FunctionTool reads the annotations.
 import json
 from collections.abc import Callable, Iterable
-from typing import Any, Self
+from typing import Annotated, Any, Self
+
+from pydantic import Field
 
 from domyn.agents.core import (
     METADATA_CONVERTED_TO_AGENT_END,
@@ -132,9 +134,19 @@ class ToolResults:
 
 
 def read_tool_result(
-    result_id: str,
-    offset: int = 0,
-    find: str = "",
+    result_id: Annotated[
+        str, Field(description="The result's id, as the note gives it.", alias="id")
+    ],
+    offset: Annotated[
+        int, Field(ge=0, description="Where to start, in characters from the start of the result.")
+    ] = 0,
+    find: Annotated[
+        str,
+        Field(
+            description="Text to look for instead of reading, matched exactly as written.",
+            alias="query",
+        ),
+    ] = "",
     tool_results: ToolResults | None = None,
 ) -> str:
     """Read a tool result that was cut or dropped to save context.
@@ -144,11 +156,6 @@ def read_tool_result(
     note with the call that reads on. With find it searches instead, from offset
     on, and lists the offset of each place the text occurs, with its line around
     it.
-
-    Args:
-        result_id: The result's id, as the note gives it.
-        offset: Where to start, in characters from the start of the result.
-        find: Text to look for instead of reading, matched exactly as written.
     """
     if tool_results is None:
         raise ValueError("This agent has no tool results to read back.")

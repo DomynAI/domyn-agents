@@ -97,14 +97,18 @@ Lightpanda 1.0.0-nightly, macOS arm64, every command through
 
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlsplit
+
+from pydantic import Field
 
 from domyn.agents.core import ApprovalType
 from domyn.agents.tools.builtin.backends import CommandBackend
 from domyn.agents.tools.builtin.browser_sessions import (
     BrowserOptions,
     BrowserSessions,
+    Direction,
+    Key,
     Session,
     UrlPolicy,
     _ref_key,
@@ -217,7 +221,13 @@ def browser_tools(
         browser_dir=f"{backend.state_dir}/{StateFolders.BROWSER}",
     )
 
-    async def browser_open(url: str, conversation_id: str = "", agent_call_id: str = "") -> str:
+    async def browser_open(
+        url: Annotated[
+            str, Field(description="The address to open, e.g. https://example.com/docs.")
+        ],
+        conversation_id: str = "",
+        agent_call_id: str = "",
+    ) -> str:
         """Open a web page in your browser and show its interactive elements.
 
         The page stays open between calls, with its cookies, so you can act on it
@@ -225,16 +235,18 @@ def browser_tools(
         or type into, each with a ref (e5). To read the page's text, use
         browser_read. Only http and https pages on public addresses can be
         opened.
-
-        Args:
-            url: The address to open, e.g. https://example.com/docs.
         """
         session = Session(conversation_id, agent_call_id)
         async with sessions.exclusive(session):
             return await sessions.open(url=url, session=session)
 
     async def browser_snapshot(
-        full: bool = False, conversation_id: str = "", agent_call_id: str = ""
+        full: Annotated[
+            bool,
+            Field(description="Include every element, not only interactive ones. Much longer."),
+        ] = False,
+        conversation_id: str = "",
+        agent_call_id: str = "",
     ) -> str:
         """Show the elements on the current page, each with a ref to act on.
 
@@ -242,40 +254,48 @@ def browser_tools(
         navigated, a form submit - because refs from an older snapshot are no
         longer valid. The default lists only interactive elements (links,
         buttons, fields); for the page's text use browser_read.
-
-        Args:
-            full: Include every element, not only interactive ones. Much longer.
         """
         session = Session(conversation_id, agent_call_id)
         async with sessions.exclusive(session):
             return await sessions.take_snapshot(session, full=flag(full))
 
     async def browser_read(
-        url: str = "", ref: str = "", conversation_id: str = "", agent_call_id: str = ""
+        url: Annotated[
+            str,
+            Field(
+                description=(
+                    "The page's url, as the latest browser_snapshot shows it. Needed with ref, "
+                    "which only means something on that page."
+                )
+            ),
+        ] = "",
+        ref: Annotated[
+            str,
+            Field(
+                description=(
+                    "An element ref from the latest snapshot, to read only that element. Empty "
+                    "reads the whole page."
+                )
+            ),
+        ] = "",
+        conversation_id: str = "",
+        agent_call_id: str = "",
     ) -> str:
         """Read the current page's text, as markdown, or the text of one element.
 
         Use it to find out what a page says; use browser_snapshot to find out what
         you can click.
-
-        Args:
-            url: The page's url, as the latest browser_snapshot shows it. Needed
-                with ref, which only means something on that page.
-            ref: An element ref from the latest snapshot, to read only that
-                element. Empty reads the whole page.
         """
         session = Session(conversation_id, agent_call_id)
         async with sessions.exclusive(session):
             return await sessions.read(session=session, url=url, ref=ref)
 
     async def browser_scroll(
-        direction: str, conversation_id: str = "", agent_call_id: str = ""
+        direction: Annotated[Direction, Field(description="Which way to scroll.")],
+        conversation_id: str = "",
+        agent_call_id: str = "",
     ) -> str:
-        """Scroll the page, to load content that only appears when scrolled to.
-
-        Args:
-            direction: up or down.
-        """
+        """Scroll the page, to load content that only appears when scrolled to."""
         session = Session(conversation_id, agent_call_id)
         async with sessions.exclusive(session):
             return await sessions.scroll(direction=direction, session=session)
@@ -287,29 +307,40 @@ def browser_tools(
             return await sessions.back(session=session)
 
     async def browser_click(
-        url: str, ref: str, name: str, conversation_id: str = "", agent_call_id: str = ""
+        url: Annotated[str, Field(description="The page's url, as the snapshot shows it.")],
+        ref: Annotated[str, Field(description="The element's ref, e.g. e5.")],
+        name: Annotated[
+            str,
+            Field(
+                description="The element's name, exactly as the snapshot shows it.", alias="element"
+            ),
+        ],
+        conversation_id: str = "",
+        agent_call_id: str = "",
     ) -> str:
         """Click an element on the current page: a link, a button, a checkbox.
 
         All three arguments come from the latest browser_snapshot, and all three
         are checked before clicking: if the page is not at that url, or the ref
         is not an element with exactly that name, nothing is clicked.
-
-        Args:
-            url: The page's url, as the snapshot shows it.
-            ref: The element's ref, e.g. e5.
-            name: The element's name, exactly as the snapshot shows it.
         """
         session = Session(conversation_id, agent_call_id)
         async with sessions.exclusive(session):
             return await sessions.click(url=url, ref=ref, name=name, session=session)
 
     async def browser_type(
-        url: str,
-        ref: str,
-        name: str,
-        text: str,
-        submit: bool = False,
+        url: Annotated[str, Field(description="The page's url, as the snapshot shows it.")],
+        ref: Annotated[str, Field(description="The field's ref, e.g. e3.")],
+        name: Annotated[
+            str,
+            Field(
+                description="The field's name, exactly as the snapshot shows it.", alias="element"
+            ),
+        ],
+        text: Annotated[str, Field(description="What to type.", alias="value")],
+        submit: Annotated[
+            bool, Field(description="Press Enter afterwards, to submit the form.")
+        ] = False,
         conversation_id: str = "",
         agent_call_id: str = "",
     ) -> str:
@@ -318,13 +349,6 @@ def browser_tools(
         url, ref and name come from the latest browser_snapshot, and are checked
         before typing: if the page is not at that url, or the ref is not a field
         with exactly that name, nothing is typed.
-
-        Args:
-            url: The page's url, as the snapshot shows it.
-            ref: The field's ref, e.g. e3.
-            name: The field's name, exactly as the snapshot shows it.
-            text: What to type.
-            submit: Press Enter afterwards, to submit the form.
         """
         session = Session(conversation_id, agent_call_id)
         async with sessions.exclusive(session):
@@ -338,15 +362,20 @@ def browser_tools(
             )
 
     async def browser_press(
-        url: str, key: str, conversation_id: str = "", agent_call_id: str = ""
+        url: Annotated[
+            str,
+            Field(
+                description=(
+                    "The page's url, as the latest browser_snapshot shows it. If the page is not "
+                    "at that url, nothing is pressed."
+                )
+            ),
+        ],
+        key: Annotated[Key, Field(description="The key to press, spelt exactly as listed above.")],
+        conversation_id: str = "",
+        agent_call_id: str = "",
     ) -> str:
-        """Press one of these keys on the current page: Enter, Tab, Escape, ArrowDown, Control+a.
-
-        Args:
-            url: The page's url, as the latest browser_snapshot shows it. If the
-                page is not at that url, nothing is pressed.
-            key: The key to press, spelt exactly as listed above.
-        """
+        """Press one of these keys on the current page: Enter, Tab, Escape, ArrowDown, Control+a."""
         session = Session(conversation_id, agent_call_id)
         async with sessions.exclusive(session):
             return await sessions.press(url=url, key=key, session=session)
