@@ -351,17 +351,54 @@ _TRANSIENT_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504, 529})
 many requests, an overloaded or restarting backend, a gateway that lost its upstream."""
 
 
+class ProviderStreamError(Exception):
+    """An ``error`` object a provider sent inside a 200 response body.
+
+    A stream can start with 200 and then send an error in place of the next chunk
+    (an overloaded backend, a proxy that lost its upstream). There is no HTTP error
+    to raise, so the server's ``code`` and ``message`` travel on this exception
+    instead, and ``is_transient`` retries it only when ``code`` is one of the
+    statuses in ``_TRANSIENT_STATUS``: a 400 or 401 in the stream is not retried.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: int | str | None = None,
+        provider: str | None = None,
+    ) -> None:
+        self.message = message
+        self.code = code
+        self.provider = provider
+        label = f"{provider} stream error" if provider else "Provider stream error"
+        if code is not None and code != "":
+            label = f"{label} ({code})"
+        super().__init__(f"{label}: {message}")
+
+
+def _is_transient_code(code: int | str | None) -> bool:
+    """Whether a stream error's ``code`` is a status worth sending the request again."""
+    try:
+        return int(code) in _TRANSIENT_STATUS  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+
+
 def is_transient(error: BaseException) -> bool:
     """Whether a provider call failed in a way the same request may not fail again.
 
     A stream the server or a proxy broke off midway (``RemoteProtocolError``: "peer
     closed connection without sending complete message body"), a timeout, a dropped or
-    refused connection, or one of the statuses in ``_TRANSIENT_STATUS``. A rejection of
-    the request itself (400, 401, 413, a context overflow) is not: sending it again gets
-    the same answer.
+    refused connection, or one of the statuses in ``_TRANSIENT_STATUS``. An error
+    event inside a 200 stream (``ProviderStreamError``) is transient only when its
+    code is one of those statuses. A rejection of the request itself (400, 401, 413,
+    a context overflow) is not: sending it again gets the same answer.
     """
     if isinstance(error, httpx.HTTPStatusError):
         return error.response.status_code in _TRANSIENT_STATUS
+    if isinstance(error, ProviderStreamError):
+        return _is_transient_code(error.code)
     return isinstance(
         error, httpx.TimeoutException | httpx.NetworkError | httpx.RemoteProtocolError
     )

@@ -15,6 +15,7 @@ from domyn.agents.llm import (
     StructuredOutputType,
     VLLMProvider,
 )
+from domyn.agents.llm.base import ProviderStreamError, is_transient
 from tests.llm.test_inference_logging import recording_logger
 
 vllm_api_key = os.getenv("VLLM_API_KEY") or os.getenv("VLLM_API_KEY_DEFAULT")
@@ -928,6 +929,71 @@ class TestVLLMGenerateStreaming:
                 [LLMMessage(role="user", content="Hi")]
             ):
                 pass
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_streaming_error_chunk_raises_with_server_code_and_message(self):
+        """An `error` event in place of the next chunk carries the server's code and message.
+
+        It used to hit `KeyError: 'choices'`, which hid the server's message and was
+        never retried. A retryable code (503) makes the error transient, so the
+        planner retries the call; the text streamed before the error stays yielded.
+        """
+        body = _sse(
+            _delta_chunk(content="Hello"),
+            {"error": {"message": "Service overloaded", "type": "server_error", "code": 503}},
+        )
+        respx.post(VLLM_URL).mock(return_value=httpx.Response(200, content=body))
+
+        chunks = []
+        with pytest.raises(ProviderStreamError) as caught:
+            async for r in self.provider.generate_streaming(
+                [LLMMessage(role="user", content="Hi")]
+            ):
+                chunks.append(r)
+
+        assert [c.content for c in chunks if c.content] == ["Hello"]
+        assert caught.value.code == 503
+        assert caught.value.message == "Service overloaded"
+        assert "Service overloaded" in str(caught.value)
+        assert is_transient(caught.value)
+
+    @pytest.mark.asyncio
+    @respx.mock
+    @pytest.mark.parametrize("code", [400, 401, 422])
+    async def test_streaming_error_chunk_with_rejected_request_is_not_transient(self, code):
+        """A 400 or 401 reported inside the stream is the request's fault: do not retry it."""
+        body = _sse(
+            {"error": {"message": "bad request", "type": "invalid_request_error", "code": code}}
+        )
+        respx.post(VLLM_URL).mock(return_value=httpx.Response(200, content=body))
+
+        with pytest.raises(ProviderStreamError) as caught:
+            async for _ in self.provider.generate_streaming(
+                [LLMMessage(role="user", content="Hi")]
+            ):
+                pass
+
+        assert caught.value.code == code
+        assert caught.value.message == "bad request"
+        assert not is_transient(caught.value)
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_streaming_flat_error_object_raises(self):
+        """OpenAI-compatible servers may send the error fields flat with `object: error`."""
+        body = _sse({"object": "error", "message": "Overloaded", "code": 503})
+        respx.post(VLLM_URL).mock(return_value=httpx.Response(200, content=body))
+
+        with pytest.raises(ProviderStreamError) as caught:
+            async for _ in self.provider.generate_streaming(
+                [LLMMessage(role="user", content="Hi")]
+            ):
+                pass
+
+        assert caught.value.code == 503
+        assert caught.value.message == "Overloaded"
+        assert is_transient(caught.value)
 
     # ------------------------------------------------------------------
     # id/type/name update in subsequent chunks (else branch)
