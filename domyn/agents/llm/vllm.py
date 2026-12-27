@@ -10,6 +10,7 @@ from domyn.agents.llm.base import (
     LLMMessage,
     LLMResponse,
     LLMToolCall,
+    ProviderStreamError,
     StructuredOutput,
     StructuredOutputType,
     ToolCallFunction,
@@ -21,6 +22,26 @@ from domyn.agents.llm.http_client import llm_client
 from domyn.agents.logger import get_logger
 from domyn.agents.tools.base import sanitize_tool_names
 from domyn.agents.tracing import inject_trace_headers
+
+
+def _stream_error(data: dict[str, Any]) -> tuple[str, int | str | None] | None:
+    """The server's ``(message, code)`` when a stream chunk is an error object.
+
+    vLLM and gateways in front of it report a failure inside the 200 stream as
+    ``{"error": {"message": ..., "type": ..., "code": ...}}``; some OpenAI-compatible
+    servers send the same fields flat with ``"object": "error"``. Both have no
+    ``choices`` key, so they must be read before the chunk's choices.
+    """
+    error = data.get("error")
+    if error is None and data.get("object") == "error":
+        error = data
+    if error is None:
+        return None
+    if isinstance(error, dict):
+        message = error.get("message") or error.get("type") or str(error)
+        code = error.get("code")
+        return str(message), code if code is not None else data.get("code")
+    return str(error), data.get("code")
 
 
 class VLLMProvider(BaseLLMProvider):
@@ -290,6 +311,14 @@ class VLLMProvider(BaseLLMProvider):
                     continue
                 try:
                     data = json.loads(c)
+                    stream_error = _stream_error(data)
+                    if stream_error is not None:
+                        message, code = stream_error
+                        logger.error(f"vLLM stream error ({code})")
+                        logger.debug(
+                            "vLLM stream error message", payload={"message": message[:2000]}
+                        )
+                        raise ProviderStreamError(message, code=code, provider="vLLM")
                     # Requested with `include_usage`, it closes the stream: in a
                     # chunk with no choices (vLLM) or with an empty delta (LiteLLM).
                     usage = data.get("usage") or usage

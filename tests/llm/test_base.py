@@ -248,3 +248,15 @@ class TestIsTransient:
         for code in (400, 401, 403, 404, 413, 422):
             assert not is_transient(self._status(code)), code
         assert not is_transient(ValueError("bad"))
+
+    def test_a_retryable_stream_error_is_transient(self) -> None:
+        from domyn.agents.llm.base import ProviderStreamError, is_transient
+
+        for code in (429, 500, 503, "503"):
+            assert is_transient(ProviderStreamError("overloaded", code=code)), code
+
+    def test_a_rejected_stream_error_is_not(self) -> None:
+        from domyn.agents.llm.base import ProviderStreamError, is_transient
+
+        for code in (400, 401, 403, 404, 422, "server_error", None):
+            assert not is_transient(ProviderStreamError("bad", code=code)), code
